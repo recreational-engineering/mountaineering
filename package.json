@@ -1,0 +1,23 @@
+{
+  "name": "mountaineering",
+  "private": true,
+  "version": "0.1.0",
+  "description": "High-resolution Alps mountaineering and ski-touring map viewer with slope angle, snow height, avalanche risk, cloud cover, and wind strength layers.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "data:eaws": "node scripts/build-eaws-regions.mjs"
+  },
+  "dependencies": {
+    "maplibre-gl": "^6.23.1"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}
