@@ -30,10 +30,14 @@ VITE_BASE_PATH=/mountaineering/ npm run build  # GitHub Pages build check
 npm run data:eaws   # Regenerate src/data/eaws-alps-regions.json from eaws/eaws-regions
 ```
 
-Before completing any change:
-1. Run `npm run typecheck`, `npm test`, and `VITE_BASE_PATH=/mountaineering/ npm run build`.
-2. Verify UI/map changes in a browser when possible and check console errors.
-3. Confirm `SPEC.md` has **zero** unintended diffs (`git diff SPEC.md`).
+## Self-Review, Merge & Deploy Workflow
+
+On every task, complete this end-to-end loop:
+
+1. **Self-review**: Inspect `git diff` for correctness, cleanliness, attribution/safety compliance, and strict alignment with `SPEC.md` (`SPEC-xxx` IDs). Confirm `git diff SPEC.md` has **zero** unintended diffs.
+2. **Verify locally**: Run `npm run typecheck`, `npm test`, and `VITE_BASE_PATH=/mountaineering/ npm run build`. Verify UI/map changes in a browser when possible and check console errors.
+3. **Merge to `main`**: Commit and push directly to `main` (or, if working on a feature branch/PR, verify CI passes, self-review, merge into `main`, and delete the branch).
+4. **Deploy & verify GitHub Pages**: Confirm `.github/workflows/deploy.yml` runs on `main` and both `build` and `deploy` jobs finish with `conclusion: success`, and verify https://recreational-engineering.github.io/mountaineering/ responds with HTTP 200.
 
 ## Data Attribution & Safety
 
