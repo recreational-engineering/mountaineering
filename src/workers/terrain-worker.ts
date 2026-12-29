@@ -62,8 +62,18 @@ const COARSE_STEP = 16;
 const COARSE_GRID = TILE_SIZE / COARSE_STEP + 1; // 17x17
 const BORDER_MARGIN_DEG = 0.03;
 
+const MAX_CONCURRENT_JOBS = 4;
+const NEIGHBOR_TIMEOUT_MS = 3500;
+
+interface InflightDemWorkerEntry {
+  promise: Promise<Float32Array>;
+  controller: AbortController;
+  waiters: Set<number>;
+}
+
 const demCache = new Map<string, Float32Array>();
-const demInflight = new Map<string, Promise<Float32Array>>();
+const demInflight = new Map<string, InflightDemWorkerEntry>();
+const reqToDemKeys = new Map<number, Set<string>>();
 const cancelledIds = new Set<number>();
 
 let slabsRegions: SlabsRegionSummary[] = [];
@@ -72,9 +82,12 @@ let snowlineMaskEnabled = false;
 let snowGrid: WorkerSnowGrid | null = null;
 let deviceOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 
-// Single persistent OffscreenCanvas prevents iOS Safari canvas backing-store exhaustion
-let decodeCanvas: OffscreenCanvas | null = null;
-let decodeCtx: OffscreenCanvasRenderingContext2D | null = null;
+// Small per-size OffscreenCanvas pool prevents iOS Safari backing-store reallocation
+// when alternating between 512px Mapterhorn and 256px AWS tiles
+const decodeCanvasPool = new Map<
+  string,
+  { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D }
+>();
 
 function tileXToLng(x: number, z: number): number {
   return (x / Math.pow(2, z)) * 360 - 180;
@@ -90,6 +103,39 @@ function cachePut(key: string, elev: Float32Array): void {
   if (demCache.size > MAX_DEM_CACHE) {
     const oldest = demCache.keys().next().value;
     if (oldest !== undefined) demCache.delete(oldest);
+  }
+}
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('Aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function detachReqFromDemFetches(reqId: number): void {
+  const keys = reqToDemKeys.get(reqId);
+  if (!keys) return;
+  reqToDemKeys.delete(reqId);
+  for (const key of keys) {
+    const entry = demInflight.get(key);
+    if (!entry) continue;
+    entry.waiters.delete(reqId);
+    if (entry.waiters.size === 0) {
+      entry.controller.abort();
+      demInflight.delete(key);
+    }
   }
 }
 
@@ -114,22 +160,24 @@ function decodeBitmapTo256Elevations(bitmap: ImageBitmap): Float32Array {
     bitmap.close();
     throw new Error('OFFSCREEN_UNSUPPORTED');
   }
-  if (!decodeCanvas) {
-    decodeCanvas = new OffscreenCanvas(w, h);
-    decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true });
-  } else if (decodeCanvas.width !== w || decodeCanvas.height !== h) {
-    decodeCanvas.width = w;
-    decodeCanvas.height = h;
-    decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true });
-  }
-  if (!decodeCtx) {
-    bitmap.close();
-    throw new Error('OFFSCREEN_UNSUPPORTED');
+
+  const sizeKey = `${w}x${h}`;
+  let pooled = decodeCanvasPool.get(sizeKey);
+  if (!pooled) {
+    const canvas = new OffscreenCanvas(w, h);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      bitmap.close();
+      throw new Error('OFFSCREEN_UNSUPPORTED');
+    }
+    pooled = { canvas, ctx };
+    decodeCanvasPool.set(sizeKey, pooled);
   }
 
-  decodeCtx.clearRect(0, 0, w, h);
-  decodeCtx.drawImage(bitmap, 0, 0);
-  const { data } = decodeCtx.getImageData(0, 0, w, h);
+  const { ctx } = pooled;
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(bitmap, 0, 0);
+  const { data } = ctx.getImageData(0, 0, w, h);
   bitmap.close();
 
   const out = new Float32Array(TILE_SIZE * TILE_SIZE);
@@ -179,7 +227,14 @@ function decodeBitmapTo256Elevations(bitmap: ImageBitmap): Float32Array {
   return out;
 }
 
-async function fetchDemTile(z: number, x: number, y: number): Promise<Float32Array> {
+async function fetchDemTile(
+  z: number,
+  x: number,
+  y: number,
+  reqId: number
+): Promise<Float32Array> {
+  if (cancelledIds.has(reqId)) throw new Error('Aborted');
+
   const key = `${z}/${x}/${y}`;
   const cached = demCache.get(key);
   if (cached) {
@@ -187,28 +242,104 @@ async function fetchDemTile(z: number, x: number, y: number): Promise<Float32Arr
     return cached;
   }
 
-  const inflight = demInflight.get(key);
-  if (inflight) return inflight;
-
-  const promise = (async () => {
-    const primaryUrl = fillTemplate(DEM_PRIMARY_TILES[0], z, x, y);
-    const fallbackUrl = fillTemplate(DEM_FALLBACK_TILES[0], z, x, y);
-    const res = await fetchTileNetworkFirst(primaryUrl, {
-      online: deviceOnline,
-      fallbackUrl,
-      timeoutMs: 6500,
+  let entry = demInflight.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const waiters = new Set<number>();
+    const promise = (async () => {
+      const primaryUrl = fillTemplate(DEM_PRIMARY_TILES[0], z, x, y);
+      const fallbackUrl = fillTemplate(DEM_FALLBACK_TILES[0], z, x, y);
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          await abortableDelay(200, controller.signal);
+        }
+        try {
+          const res = await fetchTileNetworkFirst(primaryUrl, {
+            online: deviceOnline,
+            signal: controller.signal,
+            fallbackUrl,
+            timeoutMs: 6500,
+          });
+          if (controller.signal.aborted) throw new Error('Aborted');
+          const blob = new Blob([res.data], { type: res.contentType });
+          const bitmap = await decodeBlobToBitmap(blob);
+          const elev = decodeBitmapTo256Elevations(bitmap);
+          cachePut(key, elev);
+          return elev;
+        } catch (err) {
+          if (err instanceof Error && err.message === 'OFFSCREEN_UNSUPPORTED') {
+            throw err;
+          }
+          if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            throw new Error('Aborted');
+          }
+          lastErr = err;
+          if (!deviceOnline || (err instanceof Error && err.message.includes('HTTP 404'))) {
+            break;
+          }
+        }
+      }
+      throw lastErr ?? new Error(`Failed to load DEM tile ${key}`);
+    })().finally(() => {
+      if (demInflight.get(key) === entry) {
+        demInflight.delete(key);
+      }
     });
-    const blob = new Blob([res.data], { type: res.contentType });
-    const bitmap = await decodeBlobToBitmap(blob);
-    const elev = decodeBitmapTo256Elevations(bitmap);
-    cachePut(key, elev);
-    return elev;
-  })().finally(() => {
-    demInflight.delete(key);
-  });
 
-  demInflight.set(key, promise);
-  return promise;
+    entry = { promise, controller, waiters };
+    demInflight.set(key, entry);
+  }
+
+  entry.waiters.add(reqId);
+  let reqKeys = reqToDemKeys.get(reqId);
+  if (!reqKeys) {
+    reqKeys = new Set<string>();
+    reqToDemKeys.set(reqId, reqKeys);
+  }
+  reqKeys.add(key);
+
+  try {
+    return await entry.promise;
+  } finally {
+    entry.waiters.delete(reqId);
+    reqToDemKeys.get(reqId)?.delete(key);
+  }
+}
+
+function fetchDemTileWithSoftTimeout(
+  z: number,
+  x: number,
+  y: number,
+  reqId: number,
+  timeoutMs: number
+): Promise<Float32Array | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true;
+        resolve(null);
+      }
+    }, timeoutMs);
+
+    fetchDemTile(z, x, y, reqId).then(
+      (elev) => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve(elev);
+        }
+      },
+      () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve(null);
+        }
+      }
+    );
+  });
 }
 
 async function buildPaddedElevationGrid(
@@ -218,7 +349,7 @@ async function buildPaddedElevationGrid(
   reqId: number
 ): Promise<Float32Array> {
   if (cancelledIds.has(reqId)) throw new Error('Aborted');
-  const center = await fetchDemTile(z, x, y);
+  const center = await fetchDemTile(z, x, y, reqId);
   if (cancelledIds.has(reqId)) throw new Error('Aborted');
 
   const padded = new Float32Array(PADDED_SIZE * PADDED_SIZE);
@@ -231,7 +362,7 @@ async function buildPaddedElevationGrid(
     padded.set(center.subarray(srcOffset, srcOffset + TILE_SIZE), dstOffset);
   }
 
-  // Fetch only the 4 cardinal neighbors (cuts HTTP requests nearly in half; clamp 4 tiny corners)
+  // Fetch only the 4 cardinal neighbors with a soft timeout so slow neighbors clamp cleanly
   const cardinalSpecs: Array<{ dx: number; dy: number }> = [
     { dx: 0, dy: -1 },
     { dx: -1, dy: 0 },
@@ -239,14 +370,14 @@ async function buildPaddedElevationGrid(
     { dx: 0, dy: 1 },
   ];
 
-  const neighborResults = await Promise.allSettled(
+  const neighborResults = await Promise.all(
     cardinalSpecs.map(({ dx, dy }) => {
       const nx = x + dx;
       const ny = y + dy;
       if (nx < 0 || ny < 0 || nx > maxTile || ny > maxTile) {
-        return Promise.reject(new Error('Out of bounds'));
+        return Promise.resolve(null);
       }
-      return fetchDemTile(z, nx, ny);
+      return fetchDemTileWithSoftTimeout(z, nx, ny, reqId, NEIGHBOR_TIMEOUT_MS);
     })
   );
 
@@ -254,8 +385,7 @@ async function buildPaddedElevationGrid(
 
   for (let idx = 0; idx < cardinalSpecs.length; idx++) {
     const { dx, dy } = cardinalSpecs[idx];
-    const settled = neighborResults[idx];
-    const neighbor = settled.status === 'fulfilled' ? settled.value : null;
+    const neighbor = neighborResults[idx];
 
     const dstXStart = dx === -1 ? 0 : dx === 0 ? HALO : HALO + TILE_SIZE;
     const dstYStart = dy === -1 ? 0 : dy === 0 ? HALO : HALO + TILE_SIZE;
@@ -316,14 +446,59 @@ function emptyRawTile(): RawTileRenderResult {
   return { rgba: null, width: TILE_SIZE, height: TILE_SIZE, minVal: 0, maxVal: 0, hasData: false };
 }
 
+/**
+ * Renders a 256×256 slope tile using ONLY the center DEM tile (5× fewer HTTP fetches
+ * during pan/zoom). Copies 1 px border strips from any cardinal neighbor already in
+ * `demCache` for seamless edges and clamps otherwise.
+ */
 async function renderSlopeTile(
   z: number,
   x: number,
   y: number,
   reqId: number
 ): Promise<RawTileRenderResult> {
-  const padded = await buildPaddedElevationGrid(z, x, y, reqId);
+  const center = await fetchDemTile(z, x, y, reqId);
   if (cancelledIds.has(reqId)) throw new Error('Aborted');
+
+  const S = TILE_SIZE + 2; // 258×258 (1 px halo)
+  const grid = new Float32Array(S * S);
+
+  for (let row = 0; row < TILE_SIZE; row++) {
+    grid.set(center.subarray(row * TILE_SIZE, (row + 1) * TILE_SIZE), (row + 1) * S + 1);
+  }
+
+  const maxTile = (1 << z) - 1;
+  const topNeighbor = y > 0 ? demCache.get(`${z}/${x}/${y - 1}`) : undefined;
+  const bottomNeighbor = y < maxTile ? demCache.get(`${z}/${x}/${y + 1}`) : undefined;
+  const leftNeighbor = x > 0 ? demCache.get(`${z}/${x - 1}/${y}`) : undefined;
+  const rightNeighbor = x < maxTile ? demCache.get(`${z}/${x + 1}/${y}`) : undefined;
+
+  if (topNeighbor) {
+    grid.set(topNeighbor.subarray((TILE_SIZE - 1) * TILE_SIZE, TILE_SIZE * TILE_SIZE), 1);
+  } else {
+    grid.set(center.subarray(0, TILE_SIZE), 1);
+  }
+
+  const lastRowOffset = (TILE_SIZE + 1) * S + 1;
+  if (bottomNeighbor) {
+    grid.set(bottomNeighbor.subarray(0, TILE_SIZE), lastRowOffset);
+  } else {
+    grid.set(center.subarray((TILE_SIZE - 1) * TILE_SIZE, TILE_SIZE * TILE_SIZE), lastRowOffset);
+  }
+
+  for (let r = 0; r < TILE_SIZE; r++) {
+    const rowOff = (r + 1) * S;
+    grid[rowOff] = leftNeighbor ? leftNeighbor[r * TILE_SIZE + (TILE_SIZE - 1)] : center[r * TILE_SIZE];
+    grid[rowOff + TILE_SIZE + 1] = rightNeighbor
+      ? rightNeighbor[r * TILE_SIZE]
+      : center[r * TILE_SIZE + (TILE_SIZE - 1)];
+  }
+
+  grid[0] = center[0];
+  grid[TILE_SIZE + 1] = center[TILE_SIZE - 1];
+  grid[(TILE_SIZE + 1) * S] = center[(TILE_SIZE - 1) * TILE_SIZE];
+  grid[(TILE_SIZE + 1) * S + TILE_SIZE + 1] = center[TILE_SIZE * TILE_SIZE - 1];
+
   const centerLat = tileYToLat(y + 0.5, z);
   const mpp = metersPerPixelAtLat(centerLat, z, TILE_SIZE);
   const denom = 8 * mpp;
@@ -335,22 +510,22 @@ async function renderSlopeTile(
   let hasVisible = false;
 
   for (let py = 0; py < TILE_SIZE; py++) {
-    const gy = py + HALO;
-    const rowUp = (gy - 1) * PADDED_SIZE;
-    const rowMid = gy * PADDED_SIZE;
-    const rowDown = (gy + 1) * PADDED_SIZE;
+    const gy = py + 1;
+    const rowUp = (gy - 1) * S;
+    const rowMid = gy * S;
+    const rowDown = (gy + 1) * S;
     const outRow = py * TILE_SIZE;
 
     for (let px = 0; px < TILE_SIZE; px++) {
-      const gx = px + HALO;
-      const a = padded[rowUp + gx - 1];
-      const b = padded[rowUp + gx];
-      const c = padded[rowUp + gx + 1];
-      const d = padded[rowMid + gx - 1];
-      const f = padded[rowMid + gx + 1];
-      const g = padded[rowDown + gx - 1];
-      const h = padded[rowDown + gx];
-      const i = padded[rowDown + gx + 1];
+      const gx = px + 1;
+      const a = grid[rowUp + gx - 1];
+      const b = grid[rowUp + gx];
+      const c = grid[rowUp + gx + 1];
+      const d = grid[rowMid + gx - 1];
+      const f = grid[rowMid + gx + 1];
+      const g = grid[rowDown + gx - 1];
+      const h = grid[rowDown + gx];
+      const i = grid[rowDown + gx + 1];
 
       const dzdx = (c + 2 * f + i - (a + 2 * d + g)) / denom;
       const dzdy = (g + 2 * h + i - (a + 2 * b + c)) / denom;
@@ -513,20 +688,24 @@ async function renderSlabsTile(
   const hist = new Uint16Array(91);
   const interpWeights = new Float32Array(8);
 
-  const rgba = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4);
+  const stride = z >= 13 ? 2 : 1;
+  const outSize = TILE_SIZE / stride; // 128 at z>=13, 256 at z<=12
+  const rgba = new Uint8ClampedArray(outSize * outSize * 4);
   let minVal = Infinity;
   let maxVal = -Infinity;
   let hasData = false;
 
-  for (let py = 0; py < TILE_SIZE; py++) {
+  for (let oy = 0; oy < outSize; oy++) {
+    const py = oy * stride;
     const gy = py + HALO;
     const cy0 = py >> 4; // Math.floor(py / 16)
     const ty = (py & 15) / COARSE_STEP;
     const lat = south + (north - south) * (1 - (py + 0.5) / TILE_SIZE);
-    const outRow = py * TILE_SIZE;
+    const outRow = oy * outSize;
     const gyRow = gy * PADDED_SIZE;
 
-    for (let px = 0; px < TILE_SIZE; px++) {
+    for (let ox = 0; ox < outSize; ox++) {
+      const px = ox * stride;
       const cx0 = px >> 4;
       const tx = (px & 15) / COARSE_STEP;
 
@@ -655,7 +834,7 @@ async function renderSlabsTile(
       );
 
       if (a > 0) {
-        const p = (outRow + px) * 4;
+        const p = (outRow + ox) * 4;
         rgba[p] = r;
         rgba[p + 1] = g;
         rgba[p + 2] = b;
@@ -670,13 +849,24 @@ async function renderSlabsTile(
 
   return {
     rgba: hasData ? rgba.buffer : null,
-    width: TILE_SIZE,
-    height: TILE_SIZE,
+    width: outSize,
+    height: outSize,
     minVal: hasData ? minVal : 0,
     maxVal: hasData ? maxVal : 0,
     hasData,
   };
 }
+
+interface RenderJob {
+  id: number;
+  mode: 'slope' | 'slabs';
+  z: number;
+  x: number;
+  y: number;
+}
+
+const jobQueue: RenderJob[] = [];
+const activeIds = new Set<number>();
 
 interface WorkerScopeLike {
   onmessage: ((ev: MessageEvent<TerrainWorkerRequest>) => void) | null;
@@ -684,6 +874,60 @@ interface WorkerScopeLike {
 }
 
 const workerSelf = self as unknown as WorkerScopeLike;
+
+function drainQueue(): void {
+  while (activeIds.size < MAX_CONCURRENT_JOBS && jobQueue.length > 0) {
+    // LIFO: prioritize the most recently requested viewport tiles during pan/zoom
+    const job = jobQueue.pop()!;
+    if (cancelledIds.delete(job.id)) {
+      continue;
+    }
+
+    activeIds.add(job.id);
+    const task =
+      job.mode === 'slope'
+        ? renderSlopeTile(job.z, job.x, job.y, job.id)
+        : renderSlabsTile(job.z, job.x, job.y, job.id);
+
+    task.then(
+      ({ rgba, width, height, minVal, maxVal, hasData }) => {
+        activeIds.delete(job.id);
+        detachReqFromDemFetches(job.id);
+        const wasCancelled = cancelledIds.delete(job.id);
+        if (!wasCancelled) {
+          const transfer: Transferable[] = rgba ? [rgba] : [];
+          workerSelf.postMessage(
+            {
+              type: 'tileResult',
+              id: job.id,
+              rgba,
+              width,
+              height,
+              minVal,
+              maxVal,
+              hasData,
+            },
+            transfer
+          );
+        }
+        drainQueue();
+      },
+      (err: unknown) => {
+        activeIds.delete(job.id);
+        detachReqFromDemFetches(job.id);
+        const wasCancelled = cancelledIds.delete(job.id);
+        if (!wasCancelled) {
+          workerSelf.postMessage({
+            type: 'tileError',
+            id: job.id,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        drainQueue();
+      }
+    );
+  }
+}
 
 workerSelf.onmessage = (event: MessageEvent<TerrainWorkerRequest>) => {
   const msg = event.data;
@@ -702,42 +946,27 @@ workerSelf.onmessage = (event: MessageEvent<TerrainWorkerRequest>) => {
   }
 
   if (msg.type === 'cancelTile') {
-    cancelledIds.add(msg.id);
+    // Drop queued jobs immediately without starting DEM fetches or leaking cancelledIds
+    const qIdx = jobQueue.findIndex((j) => j.id === msg.id);
+    if (qIdx !== -1) {
+      jobQueue.splice(qIdx, 1);
+      return;
+    }
+    if (activeIds.has(msg.id)) {
+      cancelledIds.add(msg.id);
+      detachReqFromDemFetches(msg.id);
+    }
     return;
   }
 
   if (msg.type === 'renderTile') {
-    const task =
-      msg.mode === 'slope'
-        ? renderSlopeTile(msg.z, msg.x, msg.y, msg.id)
-        : renderSlabsTile(msg.z, msg.x, msg.y, msg.id);
-
-    task.then(
-      ({ rgba, width, height, minVal, maxVal, hasData }) => {
-        cancelledIds.delete(msg.id);
-        const transfer: Transferable[] = rgba ? [rgba] : [];
-        workerSelf.postMessage(
-          {
-            type: 'tileResult',
-            id: msg.id,
-            rgba,
-            width,
-            height,
-            minVal,
-            maxVal,
-            hasData,
-          },
-          transfer
-        );
-      },
-      (err: unknown) => {
-        cancelledIds.delete(msg.id);
-        workerSelf.postMessage({
-          type: 'tileError',
-          id: msg.id,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    );
+    jobQueue.push({
+      id: msg.id,
+      mode: msg.mode,
+      z: msg.z,
+      x: msg.x,
+      y: msg.y,
+    });
+    drainQueue();
   }
 };

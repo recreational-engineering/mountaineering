@@ -61,7 +61,6 @@ import type {
   TourAttribute,
   TourProfilePoint,
   TourWaypoint,
-  ViewportRange,
   WeatherLayerId,
 } from './types';
 import { BottomBar } from './ui/bottom-bar';
@@ -188,6 +187,7 @@ function bootstrap(): void {
   const terrainProtocol = new TerrainProtocolManager(demCache);
   const weatherProtocol = new WeatherProtocolManager();
   let scheduleRefreshTimer: number | null = null;
+  let persistUrlTimer: number | null = null;
 
   const getCurrentHourIdx = (): number => weatherService.findHourIndex(selectedDate, selectedHour);
   const getCurrentPeriod = (): 'am' | 'pm' => (selectedHour < 12 ? 'am' : 'pm');
@@ -198,59 +198,24 @@ function bootstrap(): void {
   const anyWeatherVisible = (): boolean => WEATHER_LAYERS.some((w) => layers[w].visible);
 
   const persistUrl = () => {
-    const view = mapController.getViewState();
-    writeUrlState({
-      ...view,
-      basemap,
-      season,
-      mode,
-      date: selectedDate,
-      hour: selectedHour,
-      layers: getActiveLayerIds(),
-    });
+    if (persistUrlTimer !== null) window.clearTimeout(persistUrlTimer);
+    persistUrlTimer = window.setTimeout(() => {
+      persistUrlTimer = null;
+      const view = mapController.getViewState();
+      writeUrlState({
+        ...view,
+        basemap,
+        season,
+        mode,
+        date: selectedDate,
+        hour: selectedHour,
+        layers: getActiveLayerIds(),
+      });
+    }, 350);
   };
 
   const syncLegends = () => {
-    const activeIds = getActiveLayerIds();
-    const bbox = mapController.getViewportBbox();
-    const zoom = mapController.map.getZoom();
-    const hourIdx = getCurrentHourIdx();
-    const pinAlt = activePin ? activePin.elevationM : null;
-
-    const ranges: Partial<Record<LayerId, ViewportRange | null>> = {};
-    for (const id of activeIds) {
-      if (isWeatherLayer(id)) {
-        const r = weatherService.computeViewportRange(id, hourIdx, bbox, pinAlt);
-        if (r) {
-          const unit =
-            id === 'cloud'
-              ? pinAlt !== null
-                ? 'm'
-                : '%'
-              : id === 'wind'
-                ? 'km/h'
-                : id === 'temp'
-                  ? '°C'
-                  : id === 'precip'
-                    ? 'mm/h'
-                    : id === 'snow-height'
-                      ? 'cm'
-                      : '/100';
-          ranges[id] = { min: r.min, max: r.max, unit, label: id };
-        }
-      } else if (id === 'slope') {
-        const r = terrainProtocol.getViewportRange('slope', bbox, zoom);
-        if (r) ranges[id] = { min: r.min, max: r.max, unit: '°', label: 'Slope' };
-      } else if (id === 'avalanche-detail') {
-        const r = terrainProtocol.getViewportRange('avalanche-detail', bbox, zoom);
-        if (r) ranges[id] = { min: r.min, max: r.max, unit: '', label: 'SLABS' };
-      } else if (id === 'avalanche-official') {
-        const r = avalancheService.getViewportRange(bbox);
-        if (r) ranges[id] = { min: r.min, max: r.max, unit: 'DL', label: 'Bulletin' };
-      }
-    }
-
-    bottomBar.renderLegends(activeIds, ranges, pinAlt);
+    bottomBar.renderLegends(getActiveLayerIds(), activePin ? activePin.elevationM : null);
   };
 
   const pushSlabsWorkerState = () => {
@@ -262,7 +227,7 @@ function bootstrap(): void {
       settings.snowlineMask,
       snowGrid
     );
-    mapController.refreshSlabsSource(version);
+    mapController.refreshSlabsSource(version, layers['avalanche-detail'].visible);
   };
 
   const renderWeatherLayers = () => {
@@ -272,9 +237,9 @@ function bootstrap(): void {
     const hourIdx = getCurrentHourIdx();
     const pinAlt = activePin ? activePin.elevationM : null;
 
-    const version = weatherProtocol.updateState(baseGrid, refinedGrid, hourIdx, pinAlt);
+    const versions = weatherProtocol.updateState(baseGrid, refinedGrid, hourIdx, pinAlt);
     const visibleWeather = WEATHER_LAYERS.filter((w) => layers[w].visible);
-    mapController.refreshWeatherSources(version, visibleWeather);
+    mapController.refreshWeatherSources(versions, visibleWeather);
     mapController.setWeatherVectors(
       weatherService.getOverlayVectors(hourIdx, mapController.getViewportBbox())
     );
@@ -305,7 +270,7 @@ function bootstrap(): void {
       }
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
       renderWeatherLayers();
-      if (layers['avalanche-detail'].visible) {
+      if (layers['avalanche-detail'].visible && settings.snowlineMask) {
         pushSlabsWorkerState();
       }
       if (mode === 'tour' && !settingsOpen) {
@@ -444,9 +409,11 @@ function bootstrap(): void {
     if (seq !== inspectSeq || mode !== 'location' || settingsOpen) return;
 
     activePin = { lng, lat, elevationM: dem.elevation, name: placeName, category };
-    // Automatically switch Cloud Cover to Pin-Relative Altitude Mode if active
-    if (layers.cloud.visible) {
+    // Automatically switch Cloud Cover to Pin-Relative Altitude Mode (updates only cloudVersion)
+    if (weatherService.getBaseGrid() || weatherService.getRefinedGrid()) {
       renderWeatherLayers();
+    } else {
+      syncLegends();
     }
 
     const hourIdx = getCurrentHourIdx();
@@ -492,7 +459,7 @@ function bootstrap(): void {
     favoritesBar.setActive('');
     mapController.setPin(null, null);
     inspectorCard.reset();
-    if (layers.cloud.visible) {
+    if (weatherService.getBaseGrid() || weatherService.getRefinedGrid()) {
       renderWeatherLayers();
     } else {
       syncLegends();
@@ -719,24 +686,7 @@ function bootstrap(): void {
         }
       },
       onViewChange: () => {
-        syncLegends();
         persistUrl();
-      },
-      onViewportSettle: async (bbox, zoom) => {
-        if (zoom >= 9 && anyWeatherVisible()) {
-          try {
-            await weatherService.fetchRefinedGrid(bbox);
-            renderWeatherLayers();
-          } catch {
-            // Keep base grid
-          }
-        }
-        syncLegends();
-      },
-      onIdle: () => {
-        if (layers.slope.visible || layers['avalanche-detail'].visible) {
-          syncLegends();
-        }
       },
     }
   );

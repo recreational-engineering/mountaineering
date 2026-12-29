@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   aspectDegToCardinal,
   computeSlopeAndAspect,
   decodeTerrarium,
+  DemTileCache,
   lngLatToTilePixel,
   metersPerPixelAtLat,
+  type DemTile,
 } from '../data/dem';
 
 describe('DEM math', () => {
@@ -91,5 +93,46 @@ describe('DEM math', () => {
     expect(aspectDegToCardinal(359)).toBe('N');
     expect(aspectDegToCardinal(90)).toBe('E');
     expect(aspectDegToCardinal(225)).toBe('SW');
+  });
+
+  it('ref-counts shared inflight DEM fetches so aborting one caller does not poison another', async () => {
+    const cache = new DemTileCache(8);
+    let resolveFetch!: (tile: DemTile) => void;
+    let internalSignalAborted = false;
+
+    const fakeTile: DemTile = {
+      z: 12,
+      x: 2177,
+      y: 1436,
+      size: 2,
+      elevations: new Float32Array([2000, 2000, 2000, 2000]),
+    };
+
+    vi.spyOn(
+      cache as unknown as { fetchAndDecode: (z: number, x: number, y: number, signal?: AbortSignal) => Promise<DemTile> },
+      'fetchAndDecode'
+    ).mockImplementation((_z, _x, _y, signal) => {
+      signal?.addEventListener('abort', () => {
+        internalSignalAborted = true;
+      });
+      return new Promise<DemTile>((resolve) => {
+        resolveFetch = resolve;
+      });
+    });
+
+    const ctrl1 = new AbortController();
+    const ctrl2 = new AbortController();
+
+    const p1 = cache.getTile(12, 2177, 1436, ctrl1.signal);
+    const p2 = cache.getTile(12, 2177, 1436, ctrl2.signal);
+
+    // Abort caller 1 while caller 2 is still waiting
+    ctrl1.abort();
+    await expect(p1).rejects.toMatchObject({ name: 'AbortError' });
+    expect(internalSignalAborted).toBe(false);
+
+    // Resolve shared fetch -> caller 2 still receives the tile cleanly
+    resolveFetch(fakeTile);
+    await expect(p2).resolves.toEqual(fakeTile);
   });
 });

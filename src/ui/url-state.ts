@@ -96,6 +96,10 @@ export function writeUrlState(state: {
 
   const nextHash = `#${params.toString()}`;
   if (window.location.hash !== nextHash) {
-    window.history.replaceState(null, '', nextHash);
+    try {
+      window.history.replaceState(null, '', nextHash);
+    } catch {
+      // Ignore iOS Safari history.replaceState rate-limit SecurityError
+    }
   }
 }

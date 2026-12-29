@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { computeGridViewportRange, WeatherService } from '../data/weather-grid';
-import { renderWeatherTileRgba } from '../data/weather-protocol';
+import { renderWeatherTileRgba, WeatherProtocolManager } from '../data/weather-protocol';
 import type { WeatherGrid, WeatherGridPoint, WeatherLayerId } from '../types';
 
 function makeGridPoint(
@@ -248,5 +248,86 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
     expect(wideRange).not.toBeNull();
     expect(wideRange!.min).toBeCloseTo(22, 0);
     expect(computeGridViewportRange(baseGrid, 'wind', 0, [6.0, 44.5, 15.5, 48.0], null)?.min).toBeCloseTo(22, 0);
+  });
+
+  it('renders orange at pin altitude and blue for clear sky when pin is placed (transparent without pin)', () => {
+    const midCloudGrid = makeUniformGrid('mid', ALPS_WEATHER_BBOX, {
+      cloudTotal: 85,
+      cloud850: 85,
+      gh850: 2500,
+    });
+    const clearGrid = makeUniformGrid('clear', ALPS_WEATHER_BBOX, {
+      cloudTotal: 0,
+      cloud850: 0,
+      cloud600: 0,
+    });
+
+    const atPin = renderWeatherTileRgba({
+      layer: 'cloud',
+      ...INNSBRUCK_TILE,
+      tileSize: 16,
+      baseGrid: midCloudGrid,
+      refinedGrid: null,
+      hourIdx: 0,
+      pinGroundAltM: 2500,
+    });
+    const clearWithPin = renderWeatherTileRgba({
+      layer: 'cloud',
+      ...INNSBRUCK_TILE,
+      tileSize: 16,
+      baseGrid: clearGrid,
+      refinedGrid: null,
+      hourIdx: 0,
+      pinGroundAltM: 2500,
+    });
+    const clearNoPin = renderWeatherTileRgba({
+      layer: 'cloud',
+      ...INNSBRUCK_TILE,
+      tileSize: 16,
+      baseGrid: clearGrid,
+      refinedGrid: null,
+      hourIdx: 0,
+      pinGroundAltM: null,
+    });
+
+    const mid = (8 * 16 + 8) * 4;
+    // Cloud at pin height -> orange (R > G > B, G >= 90)
+    expect(atPin.rgba[mid]).toBeGreaterThan(atPin.rgba[mid + 1]);
+    expect(atPin.rgba[mid + 1]).toBeGreaterThan(atPin.rgba[mid + 2]);
+    expect(atPin.rgba[mid + 1]).toBeGreaterThanOrEqual(90);
+
+    // Clear sky with pin -> blue (B > R, B > G, A > 0)
+    expect(clearWithPin.hasVisible).toBe(true);
+    expect(clearWithPin.rgba[mid + 3]).toBeGreaterThan(0);
+    expect(clearWithPin.rgba[mid + 2]).toBeGreaterThan(clearWithPin.rgba[mid]);
+    expect(clearWithPin.rgba[mid + 2]).toBeGreaterThan(clearWithPin.rgba[mid + 1]);
+
+    // Clear sky without pin -> stays transparent
+    expect(clearNoPin.hasVisible).toBe(false);
+  });
+
+  it('WeatherProtocolManager only increments cloudVersion when only pinGroundAltM changes and skips unchanged updates', () => {
+    const mgr = new WeatherProtocolManager();
+    const grid = makeUniformGrid('base', ALPS_WEATHER_BBOX, { wind: 20 });
+
+    const v1 = mgr.updateState(grid, null, 0, null);
+    expect(v1.weatherVersion).toBe(2);
+    expect(v1.cloudVersion).toBe(2);
+
+    // Unchanged state -> neither version increments
+    const vSame = mgr.updateState(grid, null, 0, null);
+    expect(vSame).toEqual(v1);
+
+    // Only pin changes -> only cloudVersion increments
+    const vPin = mgr.updateState(grid, null, 0, 2600);
+    expect(vPin.weatherVersion).toBe(v1.weatherVersion);
+    expect(vPin.cloudVersion).toBe(v1.cloudVersion + 1);
+    expect(mgr.getVersionForLayer('wind')).toBe(vPin.weatherVersion);
+    expect(mgr.getVersionForLayer('cloud')).toBe(vPin.cloudVersion);
+
+    // Hour changes -> both increment
+    const vHour = mgr.updateState(grid, null, 1, 2600);
+    expect(vHour.weatherVersion).toBe(vPin.weatherVersion + 1);
+    expect(vHour.cloudVersion).toBe(vPin.cloudVersion + 1);
   });
 });

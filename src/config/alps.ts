@@ -5,7 +5,7 @@ export const ALPS_MAX_BOUNDS: [[number, number], [number, number]] = [
   [18.5, 49.2],
 ];
 
-export const ALPS_WEATHER_BBOX: [number, number, number, number] = [5.5, 44.0, 16.5, 48.0];
+export const ALPS_WEATHER_BBOX: [number, number, number, number] = [4.5, 43.5, 17.5, 48.5];
 
 export const ALPS_GEO_BBOX: [number, number, number, number] = [4.5, 43.5, 17.5, 48.5];
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mt-offline-v2';
+const CACHE_NAME = 'mt-offline-v3';
 
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest'];
 
@@ -87,6 +87,9 @@ self.addEventListener('fetch', (event) => {
         return response;
       })
       .catch(async (err) => {
+        if (request.signal?.aborted || (err && err.name === 'AbortError')) {
+          throw err;
+        }
         const cached = await caches.match(request);
         if (cached) return cached;
 

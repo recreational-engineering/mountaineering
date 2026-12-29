@@ -265,23 +265,23 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
     expect(computeGridViewportRange(grid, 'wind', 0, [20, 50, 22, 52], null)).toBeNull();
   });
 
-  it('fetches 8x5 base grid with past_days=4&forecast_days=6, falls back soil_temperature_0cm to temperature_2m, and exposes WorkerSnowGrid', async () => {
+  it('fetches 9x6 base grid with past_days=3&forecast_days=5, falls back soil_temperature_0cm to temperature_2m, and exposes WorkerSnowGrid', async () => {
     const times = ['2026-12-28T12:00', '2026-12-29T12:00'];
     const mockFetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
-      expect(url).toContain('past_days=4');
-      expect(url).toContain('forecast_days=6');
+      expect(url).toContain('past_days=3');
+      expect(url).toContain('forecast_days=5');
       expect(url).toContain('soil_temperature_0cm');
       expect(url).toContain('cloud_cover_925hPa');
       expect(url).toContain('geopotential_height_500hPa');
 
       const latsParam = new URL(url).searchParams.get('latitude') ?? '';
       const count = latsParam.split(',').length;
-      expect(count).toBe(40); // 8 x 5
+      expect(count).toBe(54); // 9 x 6
 
       const payload = Array.from({ length: count }, (_, idx) => ({
-        latitude: 44 + (idx % 5),
-        longitude: 5.5 + (idx % 8),
+        latitude: 43.5 + (idx % 6),
+        longitude: 4.5 + (idx % 9),
         elevation: 1600,
         hourly: {
           time: times,
@@ -325,17 +325,17 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
     const svc = new WeatherService();
     const grid = await svc.ensureBaseGrid();
 
-    expect(grid.cols).toBe(8);
-    expect(grid.rows).toBe(5);
-    expect(grid.points).toHaveLength(40);
+    expect(grid.cols).toBe(9);
+    expect(grid.rows).toBe(6);
+    expect(grid.points).toHaveLength(54);
     // soil_temperature_0cm fallback at index 0 -> temperature_2m (-4), explicit at index 1 (-3)
     expect(grid.points[0].groundTempC[0]).toBe(-4);
     expect(grid.points[0].groundTempC[1]).toBe(-3);
 
     const workerSnow = svc.getWorkerSnowGrid(1);
     expect(workerSnow).not.toBeNull();
-    expect(workerSnow!.cols).toBe(8);
-    expect(workerSnow!.rows).toBe(5);
+    expect(workerSnow!.cols).toBe(9);
+    expect(workerSnow!.rows).toBe(6);
     expect(workerSnow!.snowDepthCm[0]).toBeCloseTo(90, 2);
 
     const sample = svc.sampleFromGrid(11.4, 47.2, 1, 2000);
@@ -357,7 +357,7 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
     });
 
     const times = ['2026-12-28T12:00', '2026-12-29T12:00'];
-    const payload = Array.from({ length: 40 }, () => ({
+    const payload = Array.from({ length: 54 }, () => ({
       latitude: 47.2,
       longitude: 11.4,
       elevation: 1500,
@@ -400,7 +400,7 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
     const onlineSvc = new WeatherService();
     const liveGrid = await onlineSvc.ensureBaseGrid();
     expect(liveGrid.isCached).toBe(false);
-    expect(store.has('mt_weather_cache_v1')).toBe(true);
+    expect(store.has('mt_weather_cache_v2')).toBe(true);
 
     // Simulate offline failure on a fresh service instance
     vi.stubGlobal(
@@ -413,7 +413,7 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
     const offlineSvc = new WeatherService();
     const cachedGrid = await offlineSvc.ensureBaseGrid();
     expect(cachedGrid.isCached).toBe(true);
-    expect(cachedGrid.points).toHaveLength(40);
+    expect(cachedGrid.points).toHaveLength(54);
     expect(cachedGrid.points[0].snowDepthCm[1]).toBeCloseTo(115, 1);
 
     vi.unstubAllGlobals();

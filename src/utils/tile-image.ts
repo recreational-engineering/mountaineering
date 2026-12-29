@@ -25,6 +25,10 @@ function getPooledCanvas(width: number, height: number): CanvasPoolEntry {
   return entry;
 }
 
+export function createAbortError(): DOMException {
+  return new DOMException('Tile request aborted', 'AbortError');
+}
+
 /**
  * MapLibre GL v6 treats a 0-byte ArrayBuffer as a 1×1 transparent tile,
  * avoiding 256 KB VRAM allocation per empty tile on iOS Safari.
@@ -34,27 +38,70 @@ export function EMPTY_TILE_RESPONSE(): { data: ArrayBuffer } {
 }
 
 /**
- * Converts raw RGBA pixels into a MapLibre tile response using a single reused
- * canvas per tile size (preventing iOS Safari canvas backing-store exhaustion).
- * Prefers ImageBitmap (zero PNG encode/decode) with PNG ArrayBuffer fallback.
+ * Converts raw RGBA pixels into a MapLibre tile response.
+ * Prefers direct `createImageBitmap(new ImageData(...))` (zero shared canvas
+ * backing-store allocation and no serialization queue bottleneck) with immediate
+ * abort-safe `bitmap.close()`, falling back to a single reused canvas per tile
+ * size on browsers that don't support ImageData -> ImageBitmap.
  */
-export function rgbaToMapLibreTile(
+export async function rgbaToMapLibreTile(
   rgba: Uint8ClampedArray<ArrayBuffer>,
   width: number,
-  height: number
+  height: number,
+  signal?: AbortSignal
 ): Promise<{ data: MapLibreTileData }> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const imgData = new ImageData(rgba, width, height);
+
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(imgData);
+      if (signal?.aborted) {
+        bitmap.close();
+        throw createAbortError();
+      }
+      return { data: bitmap };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      // Fall through to pooled canvas path
+    }
+  }
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
   const entry = getPooledCanvas(width, height);
 
   const task = entry.queue.then(async (): Promise<{ data: MapLibreTileData }> => {
-    entry.ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    entry.ctx.putImageData(imgData, 0, 0);
 
     if (typeof createImageBitmap === 'function') {
       try {
         const bitmap = await createImageBitmap(entry.canvas);
+        if (signal?.aborted) {
+          bitmap.close();
+          throw createAbortError();
+        }
         return { data: bitmap };
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          throw err;
+        }
         // Fall through to PNG ArrayBuffer fallback
       }
+    }
+
+    if (signal?.aborted) {
+      throw createAbortError();
     }
 
     const blob = await new Promise<Blob>((resolve, reject) => {
@@ -63,6 +110,9 @@ export function rgbaToMapLibreTile(
         else reject(new Error('Canvas toBlob failed'));
       }, 'image/png');
     });
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     return { data: await blob.arrayBuffer() };
   });
 

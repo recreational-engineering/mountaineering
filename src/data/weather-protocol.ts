@@ -179,9 +179,8 @@ export function renderWeatherTileRgba(params: RenderWeatherTileParams): {
           cloudAltM = s.cloudAltM;
         }
 
-        if (cloudPct >= 10 && cloudAltM !== null) {
-          color = cloudPinOffsetToRgba(cloudAltM - pinGroundAltM, cloudPct);
-        }
+        const offsetM = cloudPct >= 10 && cloudAltM !== null ? cloudAltM - pinGroundAltM : null;
+        color = cloudPinOffsetToRgba(offsetM, cloudPct);
       } else {
         let val = 0;
         if (inRefined && inBase && refinedGrid && baseGrid) {
@@ -215,9 +214,15 @@ export function renderWeatherTileRgba(params: RenderWeatherTileParams): {
   return { rgba, hasVisible };
 }
 
+export interface WeatherProtocolVersions {
+  weatherVersion: number;
+  cloudVersion: number;
+}
+
 export class WeatherProtocolManager {
   private registered = false;
-  private version = 1;
+  private weatherVersion = 1;
+  private cloudVersion = 1;
   private baseGrid: WeatherGrid | null = null;
   private refinedGrid: WeatherGrid | null = null;
   private hourIdx = 0;
@@ -227,7 +232,11 @@ export class WeatherProtocolManager {
     if (this.registered) return;
     this.registered = true;
 
-    addProtocol('weather', async (params): Promise<{ data: MapLibreTileData }> => {
+    addProtocol('weather', async (params, abortController): Promise<{ data: MapLibreTileData }> => {
+      if (abortController.signal.aborted) {
+        throw new DOMException('Tile request aborted', 'AbortError');
+      }
+
       const match = params.url.match(
         /^weather:\/\/v\d+\/(cloud|wind|temp|precip|snow-height|snow-quality)\/(\d+)\/(\d+)\/(\d+)/
       );
@@ -252,10 +261,19 @@ export class WeatherProtocolManager {
         pinGroundAltM: this.pinGroundAltM,
       });
 
+      if (abortController.signal.aborted) {
+        throw new DOMException('Tile request aborted', 'AbortError');
+      }
+
       if (!hasVisible) {
         return EMPTY_TILE_RESPONSE();
       }
-      return rgbaToMapLibreTile(rgba, DEFAULT_WEATHER_TILE_SIZE, DEFAULT_WEATHER_TILE_SIZE);
+      return rgbaToMapLibreTile(
+        rgba,
+        DEFAULT_WEATHER_TILE_SIZE,
+        DEFAULT_WEATHER_TILE_SIZE,
+        abortController.signal
+      );
     });
   }
 
@@ -264,16 +282,36 @@ export class WeatherProtocolManager {
     refinedGrid: WeatherGrid | null,
     hourIdx: number,
     pinGroundAltM: number | null
-  ): number {
+  ): WeatherProtocolVersions {
+    const gridOrTimeChanged =
+      this.baseGrid !== baseGrid ||
+      this.refinedGrid !== refinedGrid ||
+      this.hourIdx !== hourIdx;
+    const pinChanged = this.pinGroundAltM !== pinGroundAltM;
+
     this.baseGrid = baseGrid;
     this.refinedGrid = refinedGrid;
     this.hourIdx = hourIdx;
     this.pinGroundAltM = pinGroundAltM;
-    this.version += 1;
-    return this.version;
+
+    if (gridOrTimeChanged) {
+      this.weatherVersion += 1;
+      this.cloudVersion += 1;
+    } else if (pinChanged) {
+      this.cloudVersion += 1;
+    }
+
+    return {
+      weatherVersion: this.weatherVersion,
+      cloudVersion: this.cloudVersion,
+    };
   }
 
   getVersion(): number {
-    return this.version;
+    return this.weatherVersion;
+  }
+
+  getVersionForLayer(layer: WeatherLayerId): number {
+    return layer === 'cloud' ? this.cloudVersion : this.weatherVersion;
   }
 }

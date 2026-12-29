@@ -54,28 +54,33 @@ describe('Spec color scales & thresholds', () => {
     expect(heavy[0]).toBeGreaterThan(heavy[1]);
   });
 
-  it('cloud cover pin-relative mode uses green below & red above, darker closer to pin height', () => {
+  it('cloud cover pin-relative mode uses blue (no cloud), green below, orange in middle, red above', () => {
     expect(cloudTotalToRgba(0)[3]).toBe(0);
     expect(cloudTotalToRgba(100)[3]).toBeGreaterThan(200);
 
+    // Clear sky / no cloud (<10% or null offset) -> separate blue entry
+    const clearSky = cloudPinOffsetToRgba(null, 0);
+    const lowCover = cloudPinOffsetToRgba(-500, 4);
+    expect(clearSky[3]).toBeGreaterThan(0);
+    expect(clearSky[2]).toBeGreaterThan(clearSky[0]); // blue dominant
+    expect(clearSky[2]).toBeGreaterThan(clearSky[1]);
+    expect(lowCover).toEqual(clearSky);
+
     // Below pin height -> green
-    const nearBelow = cloudPinOffsetToRgba(-100, 80);
-    const farBelow = cloudPinOffsetToRgba(-2000, 80);
-    expect(nearBelow[1]).toBeGreaterThan(nearBelow[0]);
-    expect(farBelow[1]).toBeGreaterThan(farBelow[0]);
-    // Darker closer to pin height => lower luminance for nearBelow than farBelow
-    expect(nearBelow[0] + nearBelow[1] + nearBelow[2]).toBeLessThan(
-      farBelow[0] + farBelow[1] + farBelow[2]
-    );
+    const below = cloudPinOffsetToRgba(-1500, 80);
+    expect(below[1]).toBeGreaterThan(below[0]);
+    expect(below[1]).toBeGreaterThan(below[2]);
+
+    // Middle / at pin height (0 m) -> orange
+    const mid = cloudPinOffsetToRgba(0, 80);
+    expect(mid[0]).toBeGreaterThan(mid[1]);
+    expect(mid[1]).toBeGreaterThan(mid[2]);
+    expect(mid[1]).toBeGreaterThanOrEqual(90);
 
     // Above pin height -> red
-    const nearAbove = cloudPinOffsetToRgba(100, 80);
-    const farAbove = cloudPinOffsetToRgba(2000, 80);
-    expect(nearAbove[0]).toBeGreaterThan(nearAbove[1]);
-    expect(farAbove[0]).toBeGreaterThan(farAbove[1]);
-    expect(nearAbove[0] + nearAbove[1] + nearAbove[2]).toBeLessThan(
-      farAbove[0] + farAbove[1] + farAbove[2]
-    );
+    const above = cloudPinOffsetToRgba(1500, 80);
+    expect(above[0]).toBeGreaterThan(above[1] + 80);
+    expect(above[0]).toBeGreaterThan(above[2] + 80);
   });
 
   it('SLABS exposure keeps low-angle terrain transparent and DL5 uniform red (no green)', () => {

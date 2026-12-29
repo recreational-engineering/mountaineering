@@ -529,6 +529,26 @@
   white-space: nowrap;
 }
 
+.colorbar-pin-cloud-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.colorbar-discrete-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 0 0 auto;
+  min-width: 44px;
+}
+
+.colorbar-discrete-swatch {
+  height: 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(15, 23, 42, 0.18);
+}
+
 /* Bottom Date/Time Bar */
 .date-stepper {
   display: inline-flex;
@@ -1164,6 +1184,19 @@
     order: 3;
     flex: 1 0 100%;
     width: 100%;
+    min-width: 0;
+  }
+
+  .colorbar-pin-cloud-wrap {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
+  .colorbar-pin-gradient-wrap {
+    order: 0;
+    flex: 1 1 auto;
+    width: auto;
     min-width: 0;
   }
 

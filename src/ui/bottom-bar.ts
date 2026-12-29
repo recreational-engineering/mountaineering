@@ -1,5 +1,9 @@
-import { CLOUD_PIN_LEGEND_GRADIENT, LAYER_LEGENDS } from '../config/scales';
-import type { LayerId, ViewportRange } from '../types';
+import {
+  CLOUD_PIN_LEGEND_GRADIENT,
+  CLOUD_PIN_NO_CLOUD_HEX,
+  LAYER_LEGENDS,
+} from '../config/scales';
+import type { LayerId } from '../types';
 import { escapeHtml } from '../utils/html';
 
 export interface BottomBarCallbacks {
@@ -12,6 +16,63 @@ function formatDateLabel(dateStr: string): string {
   if (!y || !m || !d) return dateStr;
   const dt = new Date(y, m - 1, d);
   return dt.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+export function buildLegendMarkup(
+  activeLayers: LayerId[],
+  pinGroundAltM: number | null
+): string {
+  if (activeLayers.length === 0) return '';
+
+  // Show horizontal colorbar(s) for active color overlay(s) (up to 2 stacked compactly)
+  const shown = activeLayers.slice(0, 2);
+  return shown
+    .map((id) => {
+      const spec = LAYER_LEGENDS[id];
+      const isCloudPin = id === 'cloud' && pinGroundAltM !== null;
+
+      if (isCloudPin) {
+        const title = `Clouds vs Pin (${Math.round(pinGroundAltM)} m)`;
+        return `
+          <div class="colorbar-pill" id="legend-${id}">
+            <span class="colorbar-title">${escapeHtml(title)}</span>
+            <div class="colorbar-pin-cloud-wrap">
+              <div class="colorbar-discrete-entry" title="No cloud (&lt;10% cover)">
+                <div class="colorbar-discrete-swatch" style="background:${CLOUD_PIN_NO_CLOUD_HEX}"></div>
+                <div class="colorbar-labels"><span>No cloud</span></div>
+              </div>
+              <div class="colorbar-track-wrap colorbar-pin-gradient-wrap">
+                <div class="colorbar-gradient" style="background:${CLOUD_PIN_LEGEND_GRADIENT}"></div>
+                <div class="colorbar-labels">
+                  <span>-2000 m</span>
+                  <span>Pin (0 m)</span>
+                  <span>+2000 m</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      const safetyNotice =
+        id === 'avalanche-detail' ? 'Exposure aid · green ≠ safe' : '';
+
+      return `
+        <div class="colorbar-pill" id="legend-${id}">
+          <span class="colorbar-title">${escapeHtml(spec.title)}</span>
+          <div class="colorbar-track-wrap">
+            <div class="colorbar-gradient" style="background:${spec.gradientCss}"></div>
+            <div class="colorbar-labels">
+              <span>${escapeHtml(spec.lowLabel)}</span>
+              ${spec.midLabel ? `<span>${escapeHtml(spec.midLabel)}</span>` : ''}
+              <span>${escapeHtml(spec.highLabel)}</span>
+            </div>
+          </div>
+          ${safetyNotice ? `<span class="colorbar-range">${escapeHtml(safetyNotice)}</span>` : ''}
+        </div>
+      `;
+    })
+    .join('');
 }
 
 export class BottomBar {
@@ -91,69 +152,7 @@ export class BottomBar {
     this.timeLabelEl.textContent = `${String(this.hour).padStart(2, '0')}:00`;
   }
 
-  renderLegends(
-    activeLayers: LayerId[],
-    ranges: Partial<Record<LayerId, ViewportRange | null>>,
-    pinGroundAltM: number | null
-  ): void {
-    if (activeLayers.length === 0) {
-      this.legendMount.innerHTML = '';
-      return;
-    }
-
-    // Show horizontal colorbar(s) for active color overlay(s) (up to 2 stacked compactly)
-    const shown = activeLayers.slice(0, 2);
-    this.legendMount.innerHTML = shown
-      .map((id) => {
-        const spec = LAYER_LEGENDS[id];
-        const range = ranges[id];
-        const isCloudPin = id === 'cloud' && pinGroundAltM !== null;
-
-        const gradient = isCloudPin ? CLOUD_PIN_LEGEND_GRADIENT : spec.gradientCss;
-        const title = isCloudPin
-          ? `Clouds vs Pin (${Math.round(pinGroundAltM)} m)`
-          : spec.title;
-
-        let low = spec.lowLabel;
-        let mid = spec.midLabel ?? '';
-        let high = spec.highLabel;
-        let rangeStr = '';
-
-        if (isCloudPin) {
-          low = 'Below (Green)';
-          mid = 'Pin alt';
-          high = 'Above (Red)';
-          if (range) {
-            const fmtOff = (v: number) => `${v >= 0 ? '+' : ''}${Math.round(v)} m`;
-            rangeStr = `View: ${fmtOff(range.min)} .. ${fmtOff(range.max)}`;
-          }
-        } else if (range && Number.isFinite(range.min) && Number.isFinite(range.max)) {
-          const fmt = (v: number) =>
-            id === 'precip' ? v.toFixed(1) : id === 'avalanche-detail' ? `${Math.round(v * 100)}%` : String(Math.round(v));
-          const u = range.unit ? ` ${range.unit}` : '';
-          rangeStr =
-            id === 'avalanche-detail'
-              ? `View: ${fmt(range.min)}–${fmt(range.max)} · green ≠ safe`
-              : `View: ${fmt(range.min)}–${fmt(range.max)}${u}`;
-        } else if (id === 'avalanche-detail') {
-          rangeStr = 'Exposure aid (green ≠ safe)';
-        }
-
-        return `
-          <div class="colorbar-pill" id="legend-${id}">
-            <span class="colorbar-title">${escapeHtml(title)}</span>
-            <div class="colorbar-track-wrap">
-              <div class="colorbar-gradient" style="background:${gradient}"></div>
-              <div class="colorbar-labels">
-                <span>${escapeHtml(low)}</span>
-                ${mid ? `<span>${escapeHtml(mid)}</span>` : ''}
-                <span>${escapeHtml(high)}</span>
-              </div>
-            </div>
-            ${rangeStr ? `<span class="colorbar-range">${escapeHtml(rangeStr)}</span>` : ''}
-          </div>
-        `;
-      })
-      .join('');
+  renderLegends(activeLayers: LayerId[], pinGroundAltM: number | null): void {
+    this.legendMount.innerHTML = buildLegendMarkup(activeLayers, pinGroundAltM);
   }
 }

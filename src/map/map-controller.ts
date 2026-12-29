@@ -23,7 +23,10 @@ import {
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
-import { WeatherProtocolManager } from '../data/weather-protocol';
+import {
+  WeatherProtocolManager,
+  type WeatherProtocolVersions,
+} from '../data/weather-protocol';
 import { isDeviceOnline } from '../platform/ios';
 import type {
   BasemapId,
@@ -39,7 +42,7 @@ import type {
 export interface MapControllerCallbacks {
   onMapClick: (lng: number, lat: number) => void;
   onViewChange: () => void;
-  onViewportSettle: (bbox: [number, number, number, number], zoom: number) => void;
+  onViewportSettle?: (bbox: [number, number, number, number], zoom: number) => void;
   onIdle?: () => void;
 }
 
@@ -132,8 +135,13 @@ export class MapController {
   private settleTimer: number | null = null;
   private ready = false;
   private readyQueue: Array<() => void> = [];
-  private weatherVersion = 1;
+  private desiredWeatherVersions: WeatherProtocolVersions = {
+    weatherVersion: 1,
+    cloudVersion: 1,
+  };
   private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
+  private slabsVersion = 1;
+  private appliedSlabsVersion = 1;
 
   constructor(
     container: HTMLElement,
@@ -158,9 +166,15 @@ export class MapController {
     registerCachedTileProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
-    this.weatherVersion = weatherProtocol.getVersion();
+    this.desiredWeatherVersions = {
+      weatherVersion: weatherProtocol.getVersionForLayer('wind'),
+      cloudVersion: weatherProtocol.getVersionForLayer('cloud'),
+    };
+    this.slabsVersion = terrainProtocol.getSlabsVersion();
+    this.appliedSlabsVersion = this.slabsVersion;
 
-    const weatherV = this.weatherVersion;
+    const weatherV = this.desiredWeatherVersions.weatherVersion;
+    const cloudV = this.desiredWeatherVersions.cloudVersion;
 
     const style: StyleSpecification = {
       version: 8,
@@ -180,7 +194,7 @@ export class MapController {
           type: 'raster-dem',
           tiles: DEM_PRIMARY_TILES.map(toCachedTileUrl),
           tileSize: 512,
-          maxzoom: 14,
+          maxzoom: 12,
           encoding: 'terrarium',
         },
         opentopomap: {
@@ -244,7 +258,7 @@ export class MapController {
         },
         slabs: {
           type: 'raster',
-          tiles: [`slabs://v${terrainProtocol.getSlabsVersion()}/{z}/{x}/{y}`],
+          tiles: [`slabs://v${this.slabsVersion}/{z}/{x}/{y}`],
           tileSize: 256,
           maxzoom: 14,
         },
@@ -256,44 +270,44 @@ export class MapController {
         },
         'weather-cloud': {
           type: 'raster',
-          tiles: [`weather://v${weatherV}/cloud/{z}/{x}/{y}`],
-          tileSize: 256,
-          maxzoom: 10,
+          tiles: [`weather://v${cloudV}/cloud/{z}/{x}/{y}`],
+          tileSize: 512,
+          maxzoom: 12,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-wind': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/wind/{z}/{x}/{y}`],
-          tileSize: 256,
-          maxzoom: 10,
+          tileSize: 512,
+          maxzoom: 12,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-temp': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/temp/{z}/{x}/{y}`],
-          tileSize: 256,
-          maxzoom: 10,
+          tileSize: 512,
+          maxzoom: 12,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-precip': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/precip/{z}/{x}/{y}`],
-          tileSize: 256,
-          maxzoom: 10,
+          tileSize: 512,
+          maxzoom: 12,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-snow-height': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/snow-height/{z}/{x}/{y}`],
-          tileSize: 256,
-          maxzoom: 10,
+          tileSize: 512,
+          maxzoom: 12,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-snow-quality': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/snow-quality/{z}/{x}/{y}`],
-          tileSize: 256,
-          maxzoom: 10,
+          tileSize: 512,
+          maxzoom: 12,
           bounds: ALPS_WEATHER_BBOX,
         },
         'snow-labels': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
@@ -552,11 +566,13 @@ export class MapController {
       maxZoom: 18,
       maxPitch: 75,
       pixelRatio: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1,
-      maxTileCacheSize: isMobileScreen ? 64 : undefined,
+      maxTileCacheSize: isMobileScreen ? 24 : undefined,
       attributionControl: { compact: true },
     });
 
     this.map.getCanvas().addEventListener('webglcontextrestored', () => {
+      this.appliedWeatherVersions = {};
+      this.appliedSlabsVersion = 0;
       this.map.triggerRepaint();
     });
 
@@ -618,10 +634,12 @@ export class MapController {
 
     this.map.on('moveend', () => {
       callbacks.onViewChange();
-      if (this.settleTimer !== null) window.clearTimeout(this.settleTimer);
-      this.settleTimer = window.setTimeout(() => {
-        callbacks.onViewportSettle(this.getViewportBbox(), this.map.getZoom());
-      }, 600);
+      if (callbacks.onViewportSettle) {
+        if (this.settleTimer !== null) window.clearTimeout(this.settleTimer);
+        this.settleTimer = window.setTimeout(() => {
+          callbacks.onViewportSettle?.(this.getViewportBbox(), this.map.getZoom());
+        }, 600);
+      }
     });
 
     this.map.on('idle', () => {
@@ -701,11 +719,24 @@ export class MapController {
   }
 
   private syncWeatherSourceVersion(layer: WeatherLayerId): void {
-    if (this.appliedWeatherVersions[layer] === this.weatherVersion) return;
+    const targetVersion =
+      layer === 'cloud'
+        ? this.desiredWeatherVersions.cloudVersion
+        : this.desiredWeatherVersions.weatherVersion;
+    if (this.appliedWeatherVersions[layer] === targetVersion) return;
     const src = this.map.getSource(`weather-${layer}`) as RasterTileSource | undefined;
     if (src && typeof src.setTiles === 'function') {
-      src.setTiles([`weather://v${this.weatherVersion}/${layer}/{z}/{x}/{y}`]);
-      this.appliedWeatherVersions[layer] = this.weatherVersion;
+      src.setTiles([`weather://v${targetVersion}/${layer}/{z}/{x}/{y}`]);
+      this.appliedWeatherVersions[layer] = targetVersion;
+    }
+  }
+
+  private syncSlabsSourceVersion(): void {
+    if (this.appliedSlabsVersion === this.slabsVersion) return;
+    const src = this.map.getSource('slabs') as RasterTileSource | undefined;
+    if (src && typeof src.setTiles === 'function') {
+      src.setTiles([`slabs://v${this.slabsVersion}/{z}/{x}/{y}`]);
+      this.appliedSlabsVersion = this.slabsVersion;
     }
   }
 
@@ -719,6 +750,9 @@ export class MapController {
           break;
         case 'avalanche-detail':
           this.map.setLayoutProperty('layer-avalanche-detail', 'visibility', vis);
+          if (visible) {
+            this.syncSlabsSourceVersion();
+          }
           break;
         case 'slope':
           this.map.setLayoutProperty('layer-slope', 'visibility', vis);
@@ -773,12 +807,11 @@ export class MapController {
     });
   }
 
-  refreshSlabsSource(version: number): void {
+  refreshSlabsSource(version: number, visible = true): void {
+    this.slabsVersion = version;
+    if (!visible) return;
     this.whenReady(() => {
-      const src = this.map.getSource('slabs') as RasterTileSource | undefined;
-      if (src && typeof src.setTiles === 'function') {
-        src.setTiles([`slabs://v${version}/{z}/{x}/{y}`]);
-      }
+      this.syncSlabsSourceVersion();
     });
   }
 
@@ -791,8 +824,11 @@ export class MapController {
     });
   }
 
-  refreshWeatherSources(version: number, visibleLayers: WeatherLayerId[]): void {
-    this.weatherVersion = version;
+  refreshWeatherSources(
+    versions: WeatherProtocolVersions,
+    visibleLayers: WeatherLayerId[]
+  ): void {
+    this.desiredWeatherVersions = versions;
     this.whenReady(() => {
       for (const layer of visibleLayers) {
         this.syncWeatherSourceVersion(layer);

@@ -57,30 +57,32 @@ export const cloudCoverToRgba = cloudTotalToRgba;
 
 /**
  * Cloud Cover — Mode B (Pin Placed):
+ * - No cloud (< 10% cover or no cloud altitude) -> separate BLUE entry at the lowest end
  * - Clouds below pin ground altitude -> GREEN
+ * - Clouds near pin ground altitude (middle, 0 m) -> ORANGE
  * - Clouds above pin ground altitude -> RED
- * - Offset magnitude controls darkness: darker = closer to pin height, lighter = further below/above.
+ * Global fixed range: -2000 m .. +2000 m.
  */
-export function cloudPinOffsetToRgba(offsetM: number | null, cloudPct: number): Rgba {
-  if (offsetM === null || !Number.isFinite(offsetM) || !Number.isFinite(cloudPct) || cloudPct < 10) {
-    return [0, 0, 0, 0];
-  }
-  const distNorm = Math.min(1, Math.abs(offsetM) / 2500); // 0 = right at pin height (darkest), 1 = >=2500m away (lightest)
-  const alpha = Math.round(65 + Math.min(1, (cloudPct - 10) / 90) * 165);
+export const CLOUD_PIN_NO_CLOUD_RGBA: Rgba = [59, 130, 246, 155]; // #3b82f6 clear-sky blue
+export const CLOUD_PIN_NO_CLOUD_HEX = '#3b82f6';
 
-  if (offsetM < 0) {
-    // Below pin height: dark emerald [20, 83, 45] -> light mint [187, 247, 208]
-    const r = Math.round(20 + (187 - 20) * distNorm);
-    const g = Math.round(83 + (247 - 83) * distNorm);
-    const b = Math.round(45 + (208 - 45) * distNorm);
-    return [r, g, b, alpha];
-  } else {
-    // Above pin height: dark crimson [127, 29, 29] -> light rose [254, 202, 202]
-    const r = Math.round(127 + (254 - 127) * distNorm);
-    const g = Math.round(29 + (202 - 29) * distNorm);
-    const b = Math.round(29 + (202 - 29) * distNorm);
-    return [r, g, b, alpha];
+const CLOUD_PIN_OFFSET_STOPS: ColorStop[] = [
+  { value: -2000, color: [21, 128, 61, 225] }, // #15803d green (well below pin)
+  { value: -1000, color: [34, 197, 94, 215] }, // #22c55e green (below pin)
+  { value: -350, color: [163, 210, 62, 212] }, // green -> orange transition
+  { value: 0, color: [249, 115, 22, 225] }, // #f97316 orange (middle / pin alt)
+  { value: 350, color: [244, 92, 45, 225] }, // orange -> red transition
+  { value: 1000, color: [239, 68, 68, 225] }, // #ef4444 red (above pin)
+  { value: 2000, color: [185, 28, 28, 235] }, // #b91c1c deep red (well above pin)
+];
+
+export function cloudPinOffsetToRgba(offsetM: number | null, cloudPct: number): Rgba {
+  if (!Number.isFinite(cloudPct) || cloudPct < 10 || offsetM === null || !Number.isFinite(offsetM)) {
+    return CLOUD_PIN_NO_CLOUD_RGBA;
   }
+  const [r, g, b, baseAlpha] = interpolateStops(offsetM, CLOUD_PIN_OFFSET_STOPS);
+  const density = 0.58 + 0.42 * Math.min(1, (cloudPct - 10) / 90);
+  return [r, g, b, Math.round(baseAlpha * density)];
 }
 
 // 2. Wind Strength — green (weak) -> yellow -> orange -> red (strong)
@@ -268,7 +270,7 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'cloud',
     title: 'Cloud Cover',
     unit: '%',
-    gradientCss: 'linear-gradient(90deg, rgba(226,232,240,0.25), #94a3b8, #334155)',
+    gradientCss: 'linear-gradient(90deg, rgba(226,232,240,0.25) 0%, #94a3b8 50%, #334155 100%)',
     lowLabel: '0%',
     midLabel: '50%',
     highLabel: '100%',
@@ -277,34 +279,38 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'wind',
     title: 'Wind',
     unit: 'km/h',
-    gradientCss: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #dc2626)',
-    lowLabel: 'Weak',
-    midLabel: '40',
-    highLabel: 'Strong',
+    gradientCss:
+      'linear-gradient(90deg, #22c55e 0%, #4ade80 15%, #facc15 30%, #f97316 50%, #ef4444 75%, #991b1b 100%)',
+    lowLabel: '0',
+    midLabel: '50',
+    highLabel: '100+ km/h',
   },
   temp: {
     id: 'temp',
     title: 'Ground Temp',
     unit: '°C',
-    gradientCss: 'linear-gradient(90deg, #1e3a8a, #60a5fa, #e2e8f0, #fb923c, #dc2626)',
-    lowLabel: 'Cold',
-    midLabel: '0°C',
-    highLabel: 'Hot',
+    gradientCss:
+      'linear-gradient(90deg, #1e3a8a 0%, #2563eb 20%, #60a5fa 40%, #e2e8f0 56%, #fb923c 76%, #dc2626 100%)',
+    lowLabel: '-20°C',
+    midLabel: '+5°C',
+    highLabel: '+30°C',
   },
   precip: {
     id: 'precip',
     title: 'Precipitation',
     unit: 'mm/h',
-    gradientCss: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #dc2626)',
-    lowLabel: 'None',
-    midLabel: '3',
-    highLabel: 'Strong',
+    gradientCss:
+      'linear-gradient(90deg, #22c55e 0%, #4ade80 12%, #facc15 30%, #f97316 50%, #dc2626 78%, #991b1b 100%)',
+    lowLabel: '0',
+    midLabel: '4',
+    highLabel: '20+ mm/h',
   },
   'avalanche-detail': {
     id: 'avalanche-detail',
     title: 'SLABS Exposure Aid',
     unit: '',
-    gradientCss: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #dc2626)',
+    gradientCss:
+      'linear-gradient(90deg, #22c55e 0%, #facc15 35%, #f97316 62%, #dc2626 85%, #991b1b 100%)',
     lowLabel: 'Lower',
     midLabel: 'Elevated',
     highLabel: 'High',
@@ -313,7 +319,8 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'avalanche-official',
     title: 'Official Bulletin',
     unit: 'DL',
-    gradientCss: 'linear-gradient(90deg, #ccff66 0% 20%, #ffff00 20% 40%, #ff9900 40% 60%, #ff0000 60% 80%, #8b0000 80% 100%)',
+    gradientCss:
+      'linear-gradient(90deg, #ccff66 0% 20%, #ffff00 20% 40%, #ff9900 40% 60%, #ff0000 60% 80%, #8b0000 80% 100%)',
     lowLabel: '1 Low',
     midLabel: '3 Consid.',
     highLabel: '5 V.High',
@@ -322,30 +329,33 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'slope',
     title: 'Slope Angle',
     unit: '°',
-    gradientCss: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #dc2626)',
-    lowLabel: 'Flat',
-    midLabel: '30°',
-    highLabel: 'Steep',
+    gradientCss:
+      'linear-gradient(90deg, #22c55e 0%, #4ade80 33%, #facc15 51%, #f97316 64%, #ef4444 76%, #991b1b 100%)',
+    lowLabel: '0°',
+    midLabel: '28°',
+    highLabel: '55°+',
   },
   'snow-height': {
     id: 'snow-height',
     title: 'Snow Height',
     unit: 'cm',
-    gradientCss: 'linear-gradient(90deg, #ef4444, #f97316, #facc15, #4ade80, #15803d)',
-    lowLabel: 'None',
-    midLabel: '70 cm',
-    highLabel: 'Deep',
+    gradientCss:
+      'linear-gradient(90deg, #ef4444 0%, #f97316 10%, #facc15 25%, #4ade80 50%, #15803d 78%, #14532d 100%)',
+    lowLabel: '0 cm',
+    midLabel: '100 cm',
+    highLabel: '320+ cm',
   },
   'snow-quality': {
     id: 'snow-quality',
     title: 'Snow Quality',
     unit: '/100',
-    gradientCss: 'linear-gradient(90deg, #dc2626, #f97316, #facc15, #4ade80, #15803d)',
-    lowLabel: 'Oldest',
-    midLabel: 'Settled',
-    highLabel: 'Freshest',
+    gradientCss:
+      'linear-gradient(90deg, #dc2626 0%, #f97316 30%, #facc15 60%, #4ade80 82%, #15803d 100%)',
+    lowLabel: '0 Old',
+    midLabel: '50',
+    highLabel: '100 Fresh',
   },
 };
 
 export const CLOUD_PIN_LEGEND_GRADIENT =
-  'linear-gradient(90deg, #bbf7d0 0%, #14532d 49%, #7f1d1d 51%, #fecaca 100%)';
+  'linear-gradient(90deg, #15803d 0%, #22c55e 25%, #f97316 50%, #ef4444 75%, #b91c1c 100%)';

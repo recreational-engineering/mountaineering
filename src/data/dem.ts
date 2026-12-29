@@ -161,10 +161,34 @@ interface DemTileData {
   elevations: Float32Array;
 }
 
+interface InflightDemEntry {
+  promise: Promise<DemTile>;
+  controller: AbortController;
+  waiters: number;
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Tile request aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Tile request aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export class DemTileCache {
   private readonly maxEntries: number;
   private readonly cache = new Map<string, DemTile>();
-  private readonly inflight = new Map<string, Promise<DemTile>>();
+  private readonly inflight = new Map<string, InflightDemEntry>();
 
   constructor(maxEntries = 96) {
     this.maxEntries = maxEntries;
@@ -186,6 +210,10 @@ export class DemTileCache {
   }
 
   async getTile(z: number, x: number, y: number, signal?: AbortSignal): Promise<DemTile> {
+    if (signal?.aborted) {
+      throw new DOMException('Tile request aborted', 'AbortError');
+    }
+
     const key = this.key(z, x, y);
     const cached = this.cache.get(key);
     if (cached) {
@@ -193,22 +221,70 @@ export class DemTileCache {
       return cached;
     }
 
-    const existing = this.inflight.get(key);
-    if (existing) {
-      return existing;
+    let entry = this.inflight.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = this.fetchAndDecode(z, x, y, controller.signal)
+        .then((tile) => {
+          this.touch(key, tile);
+          return tile;
+        })
+        .finally(() => {
+          if (this.inflight.get(key) === entry) {
+            this.inflight.delete(key);
+          }
+        });
+      entry = { promise, controller, waiters: 0 };
+      this.inflight.set(key, entry);
     }
 
-    const promise = this.fetchAndDecode(z, x, y, signal)
-      .then((tile) => {
-        this.touch(key, tile);
-        return tile;
-      })
-      .finally(() => {
-        this.inflight.delete(key);
-      });
+    const currentEntry = entry;
+    currentEntry.waiters += 1;
 
-    this.inflight.set(key, promise);
-    return promise;
+    if (!signal) {
+      return currentEntry.promise.finally(() => {
+        currentEntry.waiters = Math.max(0, currentEntry.waiters - 1);
+      });
+    }
+
+    return new Promise<DemTile>((resolve, reject) => {
+      let settled = false;
+      const releaseWaiter = () => {
+        currentEntry.waiters = Math.max(0, currentEntry.waiters - 1);
+        if (currentEntry.waiters === 0) {
+          currentEntry.controller.abort();
+          if (this.inflight.get(key) === currentEntry) {
+            this.inflight.delete(key);
+          }
+        }
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        releaseWaiter();
+        reject(new DOMException('Tile request aborted', 'AbortError'));
+      };
+
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      currentEntry.promise.then(
+        (tile) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          currentEntry.waiters = Math.max(0, currentEntry.waiters - 1);
+          resolve(tile);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          currentEntry.waiters = Math.max(0, currentEntry.waiters - 1);
+          reject(err);
+        }
+      );
+    });
   }
 
   private async fetchAndDecode(
@@ -220,16 +296,33 @@ export class DemTileCache {
     const primaryUrl = fillTemplate(DEM_PRIMARY_TILES[0], z, x, y);
     const fallbackUrl = fillTemplate(DEM_FALLBACK_TILES[0], z, x, y);
 
-    const res = await fetchTileNetworkFirst(primaryUrl, {
-      online: demOnlineChecker(),
-      signal,
-      fallbackUrl,
-      timeoutMs: 6500,
-    });
-    const blob = new Blob([res.data], { type: res.contentType });
-    const imgSource = await decodeBlobToImageSource(blob);
-    const { size, elevations } = decodeBitmapToElevations(imgSource);
-    return { z, x, y, size, elevations };
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) {
+        await abortableDelay(200, signal);
+      }
+      try {
+        const res = await fetchTileNetworkFirst(primaryUrl, {
+          online: demOnlineChecker(),
+          signal,
+          fallbackUrl,
+          timeoutMs: 6500,
+        });
+        const blob = new Blob([res.data], { type: res.contentType });
+        const imgSource = await decodeBlobToImageSource(blob);
+        const { size, elevations } = decodeBitmapToElevations(imgSource);
+        return { z, x, y, size, elevations };
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw err;
+        }
+        lastErr = err;
+        if (!demOnlineChecker() || (err instanceof Error && err.message.includes('HTTP 404'))) {
+          break;
+        }
+      }
+    }
+    throw lastErr ?? new Error(`Failed to load DEM tile ${z}/${x}/${y}`);
   }
 
   /** Fast synchronous lookup if tile is already cached (used on mousemove). */

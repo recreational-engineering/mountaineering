@@ -28,7 +28,7 @@ import {
 import { deriveSnowQualitySeries, snowQualityLabel } from './snow-quality';
 
 const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
-const WEATHER_CACHE_KEY = 'mt_weather_cache_v1';
+const WEATHER_CACHE_KEY = 'mt_weather_cache_v2';
 const WEATHER_KV_BASE_KEY = 'weather:base';
 const WEATHER_KV_REFINED_PREFIX = 'weather:refined:';
 const WEATHER_KV_PACK_PREFIX = 'weather:pack:';
@@ -43,8 +43,8 @@ function createTimeoutSignal(ms: number): { signal: AbortSignal; cleanup: () => 
   return { signal: controller.signal, cleanup: () => clearTimeout(timer) };
 }
 
-const BASE_GRID_COLS = 8;
-const BASE_GRID_ROWS = 5;
+const BASE_GRID_COLS = 9;
+const BASE_GRID_ROWS = 6;
 const REFINED_GRID_COLS = 7;
 const REFINED_GRID_ROWS = 5;
 
@@ -665,7 +665,7 @@ function renderPinCloudToDataUrl(
         cloudPctGrid[i01] * w01 +
         cloudPctGrid[i11] * w11;
 
-      let rgba: Rgba = [0, 0, 0, 0];
+      let offsetM: number | null = null;
       if (cloudPct >= 10) {
         let wSum = 0;
         let altSum = 0;
@@ -687,10 +687,10 @@ function renderPinCloudToDataUrl(
         }
 
         if (wSum > 0) {
-          const offsetM = altSum / wSum - pinGroundAltM;
-          rgba = cloudPinOffsetToRgba(offsetM, cloudPct);
+          offsetM = altSum / wSum - pinGroundAltM;
         }
       }
+      const rgba: Rgba = cloudPinOffsetToRgba(offsetM, cloudPct);
 
       const offset = (py * width + px) * 4;
       data[offset] = rgba[0];
@@ -1259,7 +1259,7 @@ export class WeatherService {
     const lats = coords.map((p) => p.lat).join(',');
     const lngs = coords.map((p) => p.lng).join(',');
 
-    const url = `${OPEN_METEO_URL}?latitude=${lats}&longitude=${lngs}&hourly=${HOURLY_VARS}&past_days=4&forecast_days=6&timezone=auto`;
+    const url = `${OPEN_METEO_URL}?latitude=${lats}&longitude=${lngs}&hourly=${HOURLY_VARS}&past_days=3&forecast_days=5&timezone=auto`;
     const timeout = createTimeoutSignal(9000);
     let json: unknown;
     try {
@@ -1404,7 +1404,7 @@ export class WeatherService {
       }
       const timeout = createTimeoutSignal(9000);
       try {
-        const url = `${OPEN_METEO_URL}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&hourly=${HOURLY_VARS}&past_days=4&forecast_days=6&timezone=auto`;
+        const url = `${OPEN_METEO_URL}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&hourly=${HOURLY_VARS}&past_days=3&forecast_days=5&timezone=auto`;
         const res = await fetch(url, { signal: timeout.signal });
         if (!res.ok) {
           throw new Error(`Open-Meteo point HTTP ${res.status}`);

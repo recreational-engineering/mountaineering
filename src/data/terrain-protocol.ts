@@ -149,7 +149,12 @@ export class TerrainProtocolManager {
       const req = this.pending.get(msg.id);
       if (!req) return;
       this.pending.delete(msg.id);
-      req.cleanupAbort?.();
+
+      if (req.signal?.aborted) {
+        req.cleanupAbort?.();
+        req.reject(new DOMException('Tile request aborted', 'AbortError'));
+        return;
+      }
 
       if (msg.type === 'tileResult') {
         this.putStats(req.statsKey, {
@@ -159,19 +164,32 @@ export class TerrainProtocolManager {
         });
 
         if (!msg.rgba || !msg.hasData) {
+          req.cleanupAbort?.();
           req.resolve(EMPTY_TILE_RESPONSE());
           return;
         }
 
-        rgbaToMapLibreTile(new Uint8ClampedArray(msg.rgba), msg.width, msg.height).then(
-          req.resolve,
-          req.reject
+        rgbaToMapLibreTile(
+          new Uint8ClampedArray(msg.rgba),
+          msg.width,
+          msg.height,
+          req.signal
+        ).then(
+          (res) => {
+            req.cleanupAbort?.();
+            req.resolve(res);
+          },
+          (err) => {
+            req.cleanupAbort?.();
+            req.reject(err);
+          }
         );
       } else if (msg.error === 'OFFSCREEN_UNSUPPORTED') {
         // Re-enqueue this request and permanently fall back to main thread (e.g. older iOS Safari)
         this.pending.set(msg.id, req);
         this.disableWorkerAndFallback();
       } else {
+        req.cleanupAbort?.();
         req.reject(new Error(msg.error));
       }
     };
@@ -335,7 +353,7 @@ export class TerrainProtocolManager {
       });
 
       if (!hasData) return EMPTY_TILE_RESPONSE();
-      return rgbaToMapLibreTile(rgba, tileSize, tileSize);
+      return rgbaToMapLibreTile(rgba, tileSize, tileSize, signal);
     }
 
     // Slope main-thread fallback
@@ -378,7 +396,7 @@ export class TerrainProtocolManager {
     });
 
     if (!hasVisible) return EMPTY_TILE_RESPONSE();
-    return rgbaToMapLibreTile(rgba, tileSize, tileSize);
+    return rgbaToMapLibreTile(rgba, tileSize, tileSize, signal);
   }
 
   private requestTile(
