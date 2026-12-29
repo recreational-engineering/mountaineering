@@ -1,5 +1,6 @@
 import { ALPS_GEO_BBOX, ALPINE_COUNTRIES } from '../config/alps';
-import type { GeocodeResult } from '../types';
+import type { GeocodeResult, SavedTour, SearchSuggestion } from '../types';
+import { fuzzyScore, normalizeText, searchLocalPoisAndTours } from './alps-poi';
 
 interface OpenMeteoGeocodeResponse {
   results?: Array<{
@@ -11,6 +12,19 @@ interface OpenMeteoGeocodeResponse {
     latitude: number;
     feature_code?: string;
   }>;
+}
+
+const PEAK_FEATURE_CODES = new Set(['MT', 'PK', 'RDGE', 'MTS', 'HLL']);
+
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 export async function searchAlpinePlaces(query: string): Promise<GeocodeResult[]> {
@@ -54,4 +68,82 @@ export async function searchAlpinePlaces(query: string): Promise<GeocodeResult[]
   });
 
   return filtered.slice(0, 7);
+}
+
+/**
+ * Unified search across saved tours, curated Alpine POIs (peaks, huts, cities),
+ * and live Open-Meteo Geocoding results. Deduplicates by normalized name + ~5 km
+ * proximity and returns the top 10 results sorted by relevance score.
+ */
+export async function searchUnified(
+  query: string,
+  tours: SavedTour[]
+): Promise<SearchSuggestion[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const localResults = searchLocalPoisAndTours(trimmed, tours);
+  if (trimmed.length < 2) {
+    return localResults.slice(0, 10);
+  }
+
+  let remotePlaces: GeocodeResult[] = [];
+  try {
+    remotePlaces = await searchAlpinePlaces(trimmed);
+  } catch {
+    // Offline or network error: gracefully fall back to local catalog + saved tours
+    remotePlaces = [];
+  }
+
+  const combined: SearchSuggestion[] = [...localResults];
+
+  for (const place of remotePlaces) {
+    const normName = normalizeText(place.name);
+    const isDuplicate = combined.some((existing) => {
+      if (existing.kind === 'tour') return false;
+      if (normalizeText(existing.name) !== normName) return false;
+      if (existing.lat == null || existing.lng == null) return false;
+      return haversineKm(existing.lat, existing.lng, place.lat, place.lng) <= 5;
+    });
+    if (isDuplicate) continue;
+
+    const kind: 'peak' | 'city' =
+      place.featureCode && PEAK_FEATURE_CODES.has(place.featureCode) ? 'peak' : 'city';
+    const rawScore = fuzzyScore(trimmed, place.name);
+    // Slightly discount remote results vs curated local entries on exact ties
+    const score = (rawScore > 0 ? rawScore : 38) * 0.94;
+
+    const subtitleParts: string[] = [kind === 'peak' ? 'Peak' : 'Town'];
+    if (place.admin1 && place.countryCode) {
+      subtitleParts.push(`${place.admin1}, ${place.countryCode}`);
+    } else if (place.admin1 || place.countryCode) {
+      subtitleParts.push(place.admin1 || place.countryCode);
+    }
+    if (place.elevation != null && Number.isFinite(place.elevation)) {
+      subtitleParts.push(`${Math.round(place.elevation)} m`);
+    }
+
+    combined.push({
+      id: `geo-${normName}-${place.lat.toFixed(3)}-${place.lng.toFixed(3)}`,
+      name: place.name,
+      subtitle: subtitleParts.join(' · '),
+      kind,
+      lat: place.lat,
+      lng: place.lng,
+      elevationM:
+        place.elevation != null && Number.isFinite(place.elevation)
+          ? Math.round(place.elevation)
+          : undefined,
+      score,
+    });
+  }
+
+  combined.sort((a, b) => {
+    if (Math.abs(b.score - a.score) > 0.01) return b.score - a.score;
+    const elevDiff = (b.elevationM ?? 0) - (a.elevationM ?? 0);
+    if (elevDiff !== 0) return elevDiff;
+    return a.name.localeCompare(b.name);
+  });
+
+  return combined.slice(0, 10);
 }

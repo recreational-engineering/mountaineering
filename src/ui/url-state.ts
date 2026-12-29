@@ -1,6 +1,16 @@
-import type { AppUrlState, BasemapId, LayerId } from '../types';
+import type { AppMode, AppUrlState, BasemapId, LayerId, SeasonMode } from '../types';
 
-const VALID_LAYERS = new Set<LayerId>(['slope', 'snow', 'avalanche', 'cloud', 'wind']);
+const VALID_LAYERS = new Set<LayerId>([
+  'cloud',
+  'wind',
+  'temp',
+  'precip',
+  'avalanche-detail',
+  'avalanche-official',
+  'slope',
+  'snow-height',
+  'snow-quality',
+]);
 
 export function readUrlState(): AppUrlState {
   const hash = window.location.hash.replace(/^#/, '');
@@ -23,14 +33,22 @@ export function readUrlState(): AppUrlState {
   out.bearing = num('b');
 
   const base = params.get('base');
-  if (base === 'topo' || base === 'satellite') {
-    out.basemap = base as BasemapId;
-  }
+  if (base === 'topo' || base === 'satellite') out.basemap = base as BasemapId;
 
   const d3 = params.get('d3');
-  if (d3 === '1' || d3 === '0') {
-    out.is3D = d3 === '1';
-  }
+  if (d3 === '1' || d3 === '0') out.is3D = d3 === '1';
+
+  const season = params.get('season');
+  if (season === 'winter' || season === 'summer') out.season = season as SeasonMode;
+
+  const mode = params.get('mode');
+  if (mode === 'location' || mode === 'tour') out.mode = mode as AppMode;
+
+  const date = params.get('date');
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) out.date = date;
+
+  const hour = num('hour');
+  if (hour !== undefined && hour >= 0 && hour <= 23) out.hour = Math.round(hour);
 
   const layersRaw = params.get('layers');
   if (layersRaw !== null) {
@@ -51,6 +69,10 @@ export function writeUrlState(state: {
   bearing: number;
   basemap: BasemapId;
   is3D: boolean;
+  season: SeasonMode;
+  mode: AppMode;
+  date: string;
+  hour: number;
   layers: LayerId[];
 }): void {
   const params = new URLSearchParams();
@@ -61,6 +83,10 @@ export function writeUrlState(state: {
   params.set('b', String(Math.round(state.bearing)));
   params.set('base', state.basemap);
   params.set('d3', state.is3D ? '1' : '0');
+  params.set('season', state.season);
+  params.set('mode', state.mode);
+  params.set('date', state.date);
+  params.set('hour', String(state.hour));
   params.set('layers', state.layers.join(','));
 
   const nextHash = `#${params.toString()}`;

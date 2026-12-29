@@ -2,16 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230369a1' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 20 7-13 4 7 2-3 5 9Z'/%3E%3Cpath d='m8.2 10.5 1.8 1.5 2-1.8'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230369a1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 7 9 3 5 7l4 4'/%3E%3Cpath d='m17 11 4 4-4 4-4-4'/%3E%3Cpath d='m8 12 4 4 6-6-4-4Z'/%3E%3Cpath d='m16 8 3-3'/%3E%3Cpath d='M9 21a6 6 0 0 0-6-6'/%3E%3C/svg%3E"
     />
-    <title>Alps Topo — High-Resolution Mountaineering &amp; Tour Planner</title>
+    <title>MOUNTAINEERING — Alps Tour Planner &amp; Conditions Map</title>
     <meta
       name="description"
-      content="High-resolution 2D/3D Alps map viewer for mountaineering and ski touring with slope angle, snow height, EAWS avalanche risk, cloud cover, wind strength layers, and GPX tour planning."
+      content="Alps mountaineering tour planner for winter and summer: SLABS-1LR avalanche detail, official EAWS bulletins, pin-relative cloud altitude, wind, temperature, precipitation, snow height & quality, and GPX tour ranking."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,16 +22,17 @@
   </head>
   <body>
     <div id="app">
-      <div id="map" role="application" aria-label="Interactive topographic map of the European Alps"></div>
+      <header id="top-bar-mount" class="top-bar"></header>
+      <div id="favorites-bar-mount" class="favorites-bar"></div>
 
-      <header class="hud-top">
-        <div class="hud-top-left" id="hud-search-mount"></div>
-        <nav class="hud-top-right" id="hud-toolbar-mount" aria-label="Map tools"></nav>
-      </header>
+      <main class="map-stage">
+        <div id="map" role="application" aria-label="Interactive topographic map of the European Alps"></div>
+        <div id="layer-card-mount" class="layer-card-mount"></div>
+        <div id="side-drawer-mount" class="side-drawer-mount"></div>
+        <div id="legend-bar-mount" class="legend-bar-mount"></div>
+      </main>
 
-      <div class="hud-left-rail" id="hud-layers-mount"></div>
-      <div class="hud-right-inspector" id="hud-inspector-mount"></div>
-      <div class="hud-bottom" id="hud-bottom-mount"></div>
+      <footer id="bottom-bar-mount" class="bottom-bar"></footer>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

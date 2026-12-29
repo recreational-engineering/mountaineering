@@ -1,4 +1,4 @@
-import type { MassifPreset } from '../types';
+import type { FavoriteLocation, LayerId, SeasonMode, TourAttribute } from '../types';
 
 export const ALPS_MAX_BOUNDS: [[number, number], [number, number]] = [
   [3.5, 42.8],
@@ -12,118 +12,120 @@ export const ALPS_GEO_BBOX: [number, number, number, number] = [4.5, 43.5, 17.5,
 export const ALPINE_COUNTRIES = new Set(['CH', 'AT', 'FR', 'IT', 'DE', 'SI', 'LI']);
 
 export const DEFAULT_VIEW = {
-  lng: 7.705,
-  lat: 45.978,
-  zoom: 12.1,
-  pitch: 46,
-  bearing: -24,
+  lng: 11.4041,
+  lat: 47.2692,
+  zoom: 10.8,
+  pitch: 44,
+  bearing: 0,
   is3D: true,
 };
 
-export const MASSIF_PRESETS: MassifPreset[] = [
+export const DEFAULT_FAVORITES: FavoriteLocation[] = [
   {
-    id: 'alps',
-    label: 'Entire Alps',
-    country: 'EU',
-    lng: 10.6,
-    lat: 46.5,
-    zoom: 7.0,
-    pitch: 0,
-    bearing: 0,
-  },
-  {
-    id: 'matterhorn',
-    label: 'Matterhorn',
-    country: 'CH/IT',
-    elevationM: 4478,
-    lng: 7.6586,
-    lat: 45.9766,
-    zoom: 12.8,
-    pitch: 54,
-    bearing: -32,
-  },
-  {
-    id: 'mont-blanc',
-    label: 'Mont Blanc',
-    country: 'FR/IT',
-    elevationM: 4805,
-    lng: 6.8652,
-    lat: 45.8326,
-    zoom: 12.4,
-    pitch: 52,
-    bearing: 18,
-  },
-  {
-    id: 'eiger',
-    label: 'Eiger',
-    country: 'CH',
-    elevationM: 3967,
-    lng: 8.0054,
-    lat: 46.5776,
-    zoom: 13.0,
-    pitch: 56,
-    bearing: 145,
-  },
-  {
-    id: 'stubai',
-    label: 'Stubai',
+    id: 'fav-innsbruck',
+    name: 'Innsbruck',
+    lat: 47.2692,
+    lng: 11.4041,
+    zoom: 11.5,
     country: 'AT',
-    elevationM: 3507,
-    lng: 11.161,
-    lat: 47.001,
-    zoom: 12.2,
-    pitch: 48,
-    bearing: -20,
+    elevationM: 574,
+    category: 'city',
+    isDefault: true,
   },
   {
-    id: 'ortler',
-    label: 'Ortler',
-    country: 'IT',
-    elevationM: 3905,
-    lng: 10.545,
-    lat: 46.509,
-    zoom: 12.5,
-    pitch: 50,
-    bearing: -40,
-  },
-  {
-    id: 'grossglockner',
-    label: 'Grossglockner',
-    country: 'AT',
-    elevationM: 3798,
-    lng: 12.6947,
-    lat: 47.0742,
+    id: 'fav-zugspitze',
+    name: 'Zugspitze',
+    lat: 47.4211,
+    lng: 10.9854,
     zoom: 12.6,
-    pitch: 52,
-    bearing: 28,
-  },
-  {
-    id: 'bernina',
-    label: 'Piz Bernina',
-    country: 'CH/IT',
-    elevationM: 4049,
-    lng: 9.9081,
-    lat: 46.3823,
-    zoom: 12.6,
-    pitch: 52,
-    bearing: -15,
-  },
-  {
-    id: 'zugspitze',
-    label: 'Zugspitze',
     country: 'DE/AT',
     elevationM: 2962,
-    lng: 10.9854,
-    lat: 47.4211,
-    zoom: 12.9,
-    pitch: 50,
-    bearing: 160,
+    category: 'peak',
+    isDefault: true,
+  },
+  {
+    id: 'fav-aachensee',
+    name: 'Aachensee',
+    lat: 47.4567,
+    lng: 11.7072,
+    zoom: 12.0,
+    country: 'AT',
+    elevationM: 929,
+    category: 'region',
+    isDefault: true,
+  },
+  {
+    id: 'fav-zillertal',
+    name: 'Zillertal',
+    lat: 47.1667,
+    lng: 11.8639,
+    zoom: 11.4,
+    country: 'AT',
+    elevationM: 630,
+    category: 'region',
+    isDefault: true,
+  },
+  {
+    id: 'fav-kitzsteinhorn',
+    name: 'Kitzsteinhorn',
+    lat: 47.1881,
+    lng: 12.6875,
+    zoom: 12.8,
+    country: 'AT',
+    elevationM: 3203,
+    category: 'peak',
+    isDefault: true,
   },
 ];
+
+export const ALWAYS_LAYERS: LayerId[] = ['cloud', 'wind', 'temp', 'precip'];
+
+export const WINTER_ONLY_LAYERS: LayerId[] = [
+  'avalanche-detail',
+  'avalanche-official',
+  'slope',
+  'snow-height',
+  'snow-quality',
+];
+
+export const ALL_TOUR_ATTRIBUTES: TourAttribute[] = ['hike', 'ski', 'bivy', 'hut', 'lake'];
+
+export function getDefaultSeason(date = new Date()): SeasonMode {
+  const month = date.getMonth(); // 0=Jan..11=Dec
+  return month >= 4 && month <= 9 ? 'summer' : 'winter';
+}
+
+export function formatLocalDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getDefaultTomorrowNoon(now = new Date()): { dateStr: string; hour: number } {
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0);
+  return {
+    dateStr: formatLocalDate(tomorrow),
+    hour: 12,
+  };
+}
 
 export const DEM_PRIMARY_TILES = ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'];
 export const DEM_FALLBACK_TILES = [
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
+];
+
+export const OPENFREEMAP_VECTOR_URL = 'https://tiles.openfreemap.org/planet';
+export const OPENFREEMAP_GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
+
+export const WAYMARKED_HIKING_TILES = [
+  'https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png',
+];
+export const OPENSNOWMAP_PISTES_TILES = [
+  'https://tiles.opensnowmap.org/pistes/{z}/{x}/{y}.png',
+];
+export const WAYMARKED_SLOPES_TILES = [
+  'https://tile.waymarkedtrails.org/slopes/{z}/{x}/{y}.png',
 ];
 
 export const BASEMAP_SOURCES = {

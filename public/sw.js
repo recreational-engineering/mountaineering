@@ -1,0 +1,90 @@
+const CACHE_NAME = 'mt-offline-v1';
+
+const CACHEABLE_HOSTS = [
+  'a.tile.opentopomap.org',
+  'b.tile.opentopomap.org',
+  'c.tile.opentopomap.org',
+  'server.arcgisonline.com',
+  'wmts.geo.admin.ch',
+  'tiles.mapterhorn.com',
+  's3.amazonaws.com',
+  'tile.waymarkedtrails.org',
+  'tiles.opensnowmap.org',
+  'tiles.openfreemap.org',
+  'api.open-meteo.com',
+  'geocoding-api.open-meteo.com',
+  'static.avalanche.report',
+  'avalanche.report',
+  'aws.slf.ch',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(self.skipWaiting());
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== CACHE_NAME)
+            .map((key) => caches.delete(key))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+function isCacheableRequest(request) {
+  if (request.method !== 'GET') return false;
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+
+  // Same-origin app shell & static assets
+  if (url.origin === self.location.origin) return true;
+
+  // Scope S3 caching strictly to the public AWS Terrain DEM bucket
+  if (url.hostname === 's3.amazonaws.com') {
+    return url.pathname.startsWith('/elevation-tiles-prod/');
+  }
+
+  // Map tiles, DEM tiles, weather & avalanche JSON feeds
+  return CACHEABLE_HOSTS.includes(url.hostname);
+}
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (!isCacheableRequest(request)) return;
+
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response && response.ok && response.type !== 'opaque') {
+          const clone = response.clone();
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.put(request, clone))
+            .catch(() => {
+              // Ignore quota errors
+            });
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(request);
+        if (cached) return cached;
+        return new Response('Offline and not cached', {
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      })
+  );
+});

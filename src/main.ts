@@ -3,180 +3,388 @@ import './styles/tokens.css';
 import './styles/layout.css';
 import './styles/components.css';
 
-import { DEFAULT_VIEW } from './config/alps';
+import {
+  DEFAULT_VIEW,
+  getDefaultSeason,
+  getDefaultTomorrowNoon,
+  WINTER_ONLY_LAYERS,
+} from './config/alps';
 import { AvalancheService } from './data/avalanche';
-import { DemTileCache } from './data/dem';
+import { DemTileCache, lngLatToTilePixel } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
+import {
+  cacheAreaForOffline,
+  clearOfflineCache,
+  getOfflineCacheStats,
+  registerOfflineSw,
+} from './data/offline-cache';
+import { evaluateSlabsPoint } from './data/slabs';
+import {
+  addFavorite,
+  deleteTour,
+  isFavorite,
+  loadFavorites,
+  loadSavedTours,
+  loadSettings,
+  saveSettings,
+  upsertTour,
+} from './data/storage';
+import { TerrainProtocolManager } from './data/terrain-protocol';
 import { WeatherService } from './data/weather-grid';
 import { MapController } from './map/map-controller';
-import { computeTourStats } from './tour/planner';
+import { filterToursByAttributes, rankToursByConditions } from './tour/ranking';
 import type {
+  AppMode,
+  AppSettings,
   BasemapId,
-  CloudAltitude,
+  FavoriteLocation,
   LayerId,
   LayerState,
+  PinLocation,
   PointInspection,
+  SavedTour,
+  SeasonMode,
+  TourAttribute,
   TourProfilePoint,
   TourWaypoint,
+  ViewportRange,
+  WeatherLayerId,
 } from './types';
+import { BottomBar } from './ui/bottom-bar';
+import { FavoritesBar } from './ui/favorites-bar';
 import { InspectorCard } from './ui/inspector-card';
-import { LayerPanel } from './ui/layer-panel';
-import { SearchBar } from './ui/search-bar';
-import { TimelineAndTelemetry } from './ui/timeline';
-import { showInfoModal, Toolbar } from './ui/toolbar';
-import { TourDrawer } from './ui/tour-drawer';
+import { LayerCard } from './ui/layer-card';
+import { SettingsPanel } from './ui/settings-panel';
+import { TopBar } from './ui/top-bar';
+import { TourPanel } from './ui/tour-panel';
 import { readUrlState, writeUrlState } from './ui/url-state';
 
-const WEATHER_LAYERS: Array<'snow' | 'cloud' | 'wind'> = ['snow', 'cloud', 'wind'];
+const WEATHER_LAYERS: WeatherLayerId[] = [
+  'cloud',
+  'wind',
+  'temp',
+  'precip',
+  'snow-height',
+  'snow-quality',
+];
+
+function isWeatherLayer(id: LayerId): id is WeatherLayerId {
+  return (WEATHER_LAYERS as string[]).includes(id);
+}
 
 function bootstrap(): void {
+  const topMount = document.getElementById('top-bar-mount')!;
+  const favMount = document.getElementById('favorites-bar-mount')!;
   const mapEl = document.getElementById('map')!;
-  const searchMount = document.getElementById('hud-search-mount')!;
-  const toolbarMount = document.getElementById('hud-toolbar-mount')!;
-  const layersMount = document.getElementById('hud-layers-mount')!;
-  const inspectorMount = document.getElementById('hud-inspector-mount')!;
-  const bottomMount = document.getElementById('hud-bottom-mount')!;
+  const layerCardMount = document.getElementById('layer-card-mount')!;
+  const sideDrawerMount = document.getElementById('side-drawer-mount')!;
+  const legendMount = document.getElementById('legend-bar-mount')!;
+  const bottomMount = document.getElementById('bottom-bar-mount')!;
+
+  void registerOfflineSw(import.meta.env.BASE_URL);
 
   const urlState = readUrlState();
+  const settings: AppSettings = loadSettings();
+  let season: SeasonMode = urlState.season ?? settings.seasonOverride ?? getDefaultSeason();
+  let mode: AppMode = urlState.mode ?? 'location';
+  let settingsOpen = false;
   let basemap: BasemapId = urlState.basemap ?? 'topo';
-  let is3D = urlState.is3D ?? DEFAULT_VIEW.is3D;
-  let cloudAltitude: CloudAltitude = 'total';
-  let showWindArrows = true;
-  let forecastHour = 0;
-  let planMode = false;
+  if (urlState.is3D !== undefined) settings.is3D = urlState.is3D;
 
-  const initialLayers = new Set<LayerId>(urlState.layers ?? ['slope']);
+  // Date & Time default to tomorrow noon
+  const defaultSchedule = getDefaultTomorrowNoon();
+  let selectedDate = urlState.date ?? defaultSchedule.dateStr;
+  let selectedHour = urlState.hour ?? defaultSchedule.hour;
+
+  const defaultInitialLayers: LayerId[] =
+    urlState.layers ?? (season === 'winter' ? ['avalanche-detail'] : ['cloud']);
+  const initialLayerSet = new Set<LayerId>(defaultInitialLayers);
+
   const layers: Record<LayerId, LayerState> = {
-    slope: { visible: initialLayers.has('slope'), opacity: 0.55, status: 'idle' },
-    avalanche: { visible: initialLayers.has('avalanche'), opacity: 0.65, status: 'idle' },
-    snow: { visible: initialLayers.has('snow'), opacity: 0.6, status: 'idle' },
-    cloud: { visible: initialLayers.has('cloud'), opacity: 0.65, status: 'idle' },
-    wind: { visible: initialLayers.has('wind'), opacity: 0.55, status: 'idle' },
+    cloud: { visible: initialLayerSet.has('cloud'), opacity: 0.65, status: 'idle' },
+    wind: { visible: initialLayerSet.has('wind'), opacity: 0.58, status: 'idle' },
+    temp: { visible: initialLayerSet.has('temp'), opacity: 0.55, status: 'idle' },
+    precip: { visible: initialLayerSet.has('precip'), opacity: 0.62, status: 'idle' },
+    'avalanche-detail': {
+      visible: season === 'winter' && initialLayerSet.has('avalanche-detail'),
+      opacity: 0.72,
+      status: 'idle',
+    },
+    'avalanche-official': {
+      visible: season === 'winter' && initialLayerSet.has('avalanche-official'),
+      opacity: 0.62,
+      status: 'idle',
+    },
+    slope: {
+      visible: season === 'winter' && initialLayerSet.has('slope'),
+      opacity: 0.58,
+      status: 'idle',
+    },
+    'snow-height': {
+      visible: season === 'winter' && initialLayerSet.has('snow-height'),
+      opacity: 0.6,
+      status: 'idle',
+    },
+    'snow-quality': {
+      visible: season === 'winter' && initialLayerSet.has('snow-quality'),
+      opacity: 0.62,
+      status: 'idle',
+    },
   };
 
-  let waypoints: TourWaypoint[] = [];
-  let profile: TourProfilePoint[] = [];
-  let lastInspected: PointInspection | null = null;
-  let lastTelemetryTime = 0;
+  let favorites: FavoriteLocation[] = loadFavorites();
+  let savedTours: SavedTour[] = loadSavedTours();
+  let activePin: PinLocation | null = null;
+  let lastInspection: PointInspection | null = null;
+  let tourFilters: TourAttribute[] = [];
+  let selectedTourId: string | null = null;
+  let selectedTourProfile: TourProfilePoint[] = [];
+  let drawMode = false;
+  let drawWaypoints: TourWaypoint[] = [];
+  let drawProfile: TourProfilePoint[] = [];
+  let tourOfflineStatusMsg = '';
+  let settingsOfflineStatusMsg = '';
+  let loadedAvalancheDate: string | null = null;
+  let avalancheRequestSeq = 0;
+  let inspectSeq = 0;
+  let tourSelectSeq = 0;
 
   const demCache = new DemTileCache(96);
   const weatherService = new WeatherService();
   const avalancheService = new AvalancheService();
+  const terrainProtocol = new TerrainProtocolManager();
+
+  const getCurrentHourIdx = (): number => weatherService.findHourIndex(selectedDate, selectedHour);
+  const getCurrentPeriod = (): 'am' | 'pm' => (selectedHour < 12 ? 'am' : 'pm');
+
+  const getActiveLayerIds = (): LayerId[] =>
+    (Object.keys(layers) as LayerId[]).filter((id) => layers[id].visible);
+
+  const anyWeatherVisible = (): boolean => WEATHER_LAYERS.some((w) => layers[w].visible);
 
   const persistUrl = () => {
     const view = mapController.getViewState();
-    const activeLayers = (Object.keys(layers) as LayerId[]).filter((k) => layers[k].visible);
     writeUrlState({
       ...view,
       basemap,
-      layers: activeLayers,
+      season,
+      mode,
+      date: selectedDate,
+      hour: selectedHour,
+      layers: getActiveLayerIds(),
     });
   };
 
-  const anyWeatherVisible = () =>
-    layers.snow.visible || layers.cloud.visible || layers.wind.visible;
+  const syncLegends = () => {
+    const activeIds = getActiveLayerIds();
+    const bbox = mapController.getViewportBbox();
+    const zoom = mapController.map.getZoom();
+    const hourIdx = getCurrentHourIdx();
+    const pinAlt = activePin ? activePin.elevationM : null;
 
-  const syncTimelineVisibility = () => {
-    timeline.setVisible(anyWeatherVisible());
+    const ranges: Partial<Record<LayerId, ViewportRange | null>> = {};
+    for (const id of activeIds) {
+      if (isWeatherLayer(id)) {
+        const r = weatherService.computeViewportRange(id, hourIdx, bbox, pinAlt);
+        if (r) {
+          const unit =
+            id === 'cloud'
+              ? pinAlt !== null
+                ? 'm'
+                : '%'
+              : id === 'wind'
+                ? 'km/h'
+                : id === 'temp'
+                  ? '°C'
+                  : id === 'precip'
+                    ? 'mm/h'
+                    : id === 'snow-height'
+                      ? 'cm'
+                      : '/100';
+          ranges[id] = { min: r.min, max: r.max, unit, label: id };
+        }
+      } else if (id === 'slope') {
+        const r = terrainProtocol.getViewportRange('slope', bbox, zoom);
+        if (r) ranges[id] = { min: r.min, max: r.max, unit: '°', label: 'Slope' };
+      } else if (id === 'avalanche-detail') {
+        const r = terrainProtocol.getViewportRange('avalanche-detail', bbox, zoom);
+        if (r) ranges[id] = { min: r.min, max: r.max, unit: '', label: 'SLABS' };
+      } else if (id === 'avalanche-official') {
+        const r = avalancheService.getViewportRange(bbox);
+        if (r) ranges[id] = { min: r.min, max: r.max, unit: 'DL', label: 'Bulletin' };
+      }
+    }
+
+    bottomBar.renderLegends(activeIds, ranges, pinAlt);
   };
 
-  const renderWeatherLayers = (useRefinedIfAvailable = true) => {
-    const activeGrid = useRefinedIfAvailable ? weatherService.getActiveGrid() : null;
+  const pushSlabsWorkerState = () => {
+    const regions = avalancheService.getSlabsRegionSummaries();
+    const snowGrid = weatherService.getWorkerSnowGrid(getCurrentHourIdx());
+    const version = terrainProtocol.updateSlabsState(
+      regions,
+      getCurrentPeriod(),
+      settings.snowlineMask,
+      snowGrid
+    );
+    mapController.refreshSlabsSource(version);
+  };
+
+  const renderWeatherLayers = () => {
+    const grid = weatherService.getActiveGrid();
+    if (!grid) return;
+    const hourIdx = getCurrentHourIdx();
+    const pinAlt = activePin ? activePin.elevationM : null;
+
     for (const w of WEATHER_LAYERS) {
       if (!layers[w].visible) continue;
-      const overlay = weatherService.renderLayer(w, forecastHour, cloudAltitude, activeGrid);
+      const overlay = weatherService.renderLayer(w, hourIdx, pinAlt, grid);
       if (overlay) {
         mapController.setWeatherOverlay(w, overlay);
       }
     }
+    syncLegends();
   };
 
-  const ensureWeatherLoaded = async (triggerLayer: 'snow' | 'cloud' | 'wind') => {
+  const ensureWeatherLoaded = async (trigger?: WeatherLayerId) => {
     for (const w of WEATHER_LAYERS) {
-      if (w === triggerLayer || layers[w].visible) {
-        layers[w].status = 'loading';
-        layerPanel.syncLayer(w, layers[w]);
+      if (w === trigger || layers[w].visible) {
+        if (layers[w].status === 'idle') layers[w].status = 'loading';
       }
     }
+    layerCard.sync(season, basemap, layers, settings.snowlineMask);
+
     try {
-      await weatherService.ensureBaseGrid();
-      timeline.setTimes(weatherService.getTimes());
-      for (const w of WEATHER_LAYERS) {
-        layers[w].status = 'live';
-        layers[w].detail = 'Live';
-        layerPanel.syncLayer(w, layers[w]);
+      const grid = await weatherService.ensureBaseGrid();
+      const dates = weatherService.getAvailableDates();
+      if (dates.length > 0 && !dates.includes(selectedDate)) {
+        selectedDate = dates.includes(defaultSchedule.dateStr)
+          ? defaultSchedule.dateStr
+          : dates[Math.min(1, dates.length - 1)];
       }
-      renderWeatherLayers(true);
+      bottomBar.setSchedule(dates, selectedDate, selectedHour);
+
+      for (const w of WEATHER_LAYERS) {
+        layers[w].status = grid.isCached ? 'cached' : 'live';
+        layers[w].detail = grid.isCached ? 'Cached' : 'Live';
+      }
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      renderWeatherLayers();
+      if (layers['avalanche-detail'].visible) {
+        pushSlabsWorkerState();
+      }
+      if (mode === 'tour' && !settingsOpen) {
+        renderTourPanel();
+      }
     } catch {
       for (const w of WEATHER_LAYERS) {
         if (layers[w].status === 'loading') {
           layers[w].status = 'error';
           layers[w].detail = 'Offline';
-          layerPanel.syncLayer(w, layers[w]);
         }
       }
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
     }
   };
 
-  const ensureAvalancheLoaded = async () => {
-    layers.avalanche.status = 'loading';
-    layerPanel.syncLayer('avalanche', layers.avalanche);
+  const ensureAvalancheLoaded = async (force = false) => {
+    const targetDate = selectedDate;
+    const status = layers['avalanche-official'].status;
+    if (
+      !force &&
+      loadedAvalancheDate === targetDate &&
+      (status === 'loading' || status === 'live' || status === 'unavailable' || status === 'cached')
+    ) {
+      return;
+    }
+
+    const reqSeq = ++avalancheRequestSeq;
+    layers['avalanche-official'].status = 'loading';
+    layers['avalanche-detail'].status = 'loading';
+    layerCard.sync(season, basemap, layers, settings.snowlineMask);
+
     try {
-      const { geojson, loadedRegions, totalRegions } = await avalancheService.load();
+      const { geojson, loadedRegions, totalRegions, fromCache } =
+        await avalancheService.load(targetDate);
+      if (reqSeq !== avalancheRequestSeq) return;
+      loadedAvalancheDate = targetDate;
       mapController.setAvalancheData(geojson);
-      layers.avalanche.status = loadedRegions > 0 ? 'live' : 'partial';
-      layers.avalanche.detail = loadedRegions > 0 ? `${loadedRegions}/${totalRegions}` : 'No data';
-      layerPanel.syncLayer('avalanche', layers.avalanche);
-    } catch (err) {
-      console.error('Avalanche load failed:', err);
-      layers.avalanche.status = 'error';
-      layers.avalanche.detail = 'Error';
-      layerPanel.syncLayer('avalanche', layers.avalanche);
-    }
-  };
+      const nextStatus =
+        loadedRegions > 0 ? (fromCache ? 'cached' : 'live') : 'unavailable';
+      const detail = loadedRegions > 0 ? `${loadedRegions}/${totalRegions}` : 'No bulletin';
+      layers['avalanche-official'].status = nextStatus;
+      layers['avalanche-official'].detail = detail;
+      layers['avalanche-detail'].status = nextStatus;
+      layers['avalanche-detail'].detail = loadedRegions > 0 ? 'SLABS-1LR' : 'No bulletin';
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      pushSlabsWorkerState();
+      syncLegends();
 
-  const updateTourView = async () => {
-    mapController.setTourWaypoints(waypoints);
-    const provisionalStats = computeTourStats(waypoints, profile);
-    tourDrawer.render(planMode, waypoints, profile, provisionalStats);
-
-    if (waypoints.length >= 2) {
-      try {
-        profile = await demCache.sampleRouteProfile(waypoints, 80);
-      } catch {
-        profile = [];
+      if (lastInspection) {
+        await refreshInspectionSlabs(lastInspection);
       }
-    } else {
-      profile = [];
+      if (mode === 'tour' && !settingsOpen) {
+        renderTourPanel();
+      }
+    } catch {
+      if (reqSeq !== avalancheRequestSeq) return;
+      layers['avalanche-official'].status = 'error';
+      layers['avalanche-official'].detail = 'Error';
+      layers['avalanche-detail'].status = 'error';
+      layers['avalanche-detail'].detail = 'Error';
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
     }
-    const finalStats = computeTourStats(waypoints, profile);
-    tourDrawer.render(planMode, waypoints, profile, finalStats);
   };
 
-  const handleInspectPoint = async (lng: number, lat: number) => {
-    mapController.setInspectorPin(lng, lat);
+  const refreshInspectionSlabs = async (inspection: PointInspection) => {
+    const { dem, weather } = inspection;
+    const avy = avalancheService.lookupAtPoint(dem.lng, dem.lat);
+    inspection.avalanche = avy;
 
-    // Ensure avalanche regions are ready silently for point info
-    if (layers.avalanche.status === 'idle') {
-      avalancheService
-        .load()
-        .then(({ geojson, loadedRegions, totalRegions }) => {
-          mapController.setAvalancheData(geojson);
-          layers.avalanche.status = loadedRegions > 0 ? 'live' : 'partial';
-          layers.avalanche.detail = loadedRegions > 0 ? `${loadedRegions}/${totalRegions}` : 'No data';
-          layerPanel.syncLayer('avalanche', layers.avalanche);
-          if (lastInspected) {
-            lastInspected.avalanche = avalancheService.lookupAtPoint(
-              lastInspected.dem.lng,
-              lastInspected.dem.lat
-            );
-            inspectorCard.render(lastInspected);
-          }
-        })
-        .catch(() => {});
+    if (season === 'winter') {
+      const regions = avalancheService.getSlabsRegionSummaries();
+      const z = Math.min(14, Math.max(12, Math.round(mapController.map.getZoom())));
+      const { x, y } = lngLatToTilePixel(dem.lng, dem.lat, z, 512);
+      const demTile = await demCache.getTile(z, x, y).catch(() => null);
+      inspection.slabs = evaluateSlabsPoint({
+        dem,
+        bulletin: avy,
+        regions,
+        weather,
+        period: getCurrentPeriod(),
+        snowlineMaskEnabled: settings.snowlineMask,
+        demTile,
+      });
+    } else {
+      inspection.slabs = null;
     }
 
-    const demPromise = demCache
+    if (lastInspection === inspection && mode === 'location' && !settingsOpen) {
+      inspectorCard.render(inspection, season);
+    }
+  };
+
+  const inspectPinLocation = async (
+    lng: number,
+    lat: number,
+    placeName?: string,
+    category: PinLocation['category'] = 'point'
+  ) => {
+    const seq = ++inspectSeq;
+    settingsOpen = false;
+    mode = 'location';
+    topBar.syncMode(mode, false);
+    favoritesBar.setVisible(true);
+    settingsPanel.hide();
+    tourPanel.hide();
+
+    mapController.setPin(lng, lat);
+
+    if (season === 'winter') {
+      void ensureAvalancheLoaded();
+    }
+
+    const dem = await demCache
       .samplePoint(lng, lat, Math.max(12, mapController.map.getZoom()))
       .catch(() => ({
         lng,
@@ -187,132 +395,480 @@ function bootstrap(): void {
         aspectCardinal: '—',
       }));
 
-    const dem = await demPromise;
-    const gridWeather = weatherService.sampleFromGrid(lng, lat, forecastHour);
+    if (seq !== inspectSeq || mode !== 'location' || settingsOpen) return;
+
+    activePin = { lng, lat, elevationM: dem.elevation, name: placeName, category };
+    // Automatically switch Cloud Cover to Pin-Relative Altitude Mode if active
+    if (layers.cloud.visible) {
+      renderWeatherLayers();
+    }
+
+    const hourIdx = getCurrentHourIdx();
+    const gridWeather = weatherService.sampleFromGrid(lng, lat, hourIdx, dem.elevation);
     const avy = avalancheService.lookupAtPoint(lng, lat);
 
     const inspection: PointInspection = {
       dem,
       weather: gridWeather,
       avalanche: avy,
+      slabs: null,
       weatherLoading: true,
+      placeName,
+      category,
     };
-    lastInspected = inspection;
-    inspectorCard.render(inspection);
+    lastInspection = inspection;
+    inspectorCard.render(inspection, season);
+
+    void refreshInspectionSlabs(inspection);
 
     try {
-      const exactWeather = await weatherService.fetchPointWeather(lng, lat, forecastHour);
-      if (lastInspected === inspection) {
+      const exactWeather = await weatherService.fetchPointWeather(lng, lat, hourIdx, dem.elevation);
+      if (seq === inspectSeq && lastInspection === inspection) {
         inspection.weather = exactWeather;
         inspection.weatherLoading = false;
-        inspectorCard.render(inspection);
+        await refreshInspectionSlabs(inspection);
       }
     } catch {
-      if (lastInspected === inspection) {
+      if (seq === inspectSeq && lastInspection === inspection) {
         inspection.weatherLoading = false;
-        inspectorCard.render(inspection);
+        if (mode === 'location' && !settingsOpen) {
+          inspectorCard.render(inspection, season);
+        }
       }
     }
   };
 
-  const handleAddWaypoint = async (lng: number, lat: number) => {
-    const cached = demCache.sampleCached(lng, lat, 13);
-    const wp: TourWaypoint = {
-      id: `wp-${Date.now()}-${waypoints.length}`,
-      lng,
-      lat,
-      elevation: cached?.elevation ?? 0,
-      slopeDeg: cached?.slopeDeg ?? 0,
-      label: `WP ${waypoints.length + 1}`,
-    };
-    waypoints = [...waypoints, wp];
-    await updateTourView();
+  const clearPin = () => {
+    inspectSeq++;
+    activePin = null;
+    lastInspection = null;
+    favoritesBar.setActive('');
+    mapController.setPin(null, null);
+    inspectorCard.hide();
+    if (layers.cloud.visible) {
+      renderWeatherLayers();
+    } else {
+      syncLegends();
+    }
+  };
 
-    // Refine exact elevation from DEM if tile wasn't cached yet
-    if (!cached) {
-      try {
-        const dem = await demCache.samplePoint(lng, lat, 13);
-        wp.elevation = dem.elevation;
-        wp.slopeDeg = dem.slopeDeg;
-        await updateTourView();
-      } catch {
-        // Keep provisional value
+  const renderTourPanel = () => {
+    if (mode !== 'tour' || settingsOpen) return;
+    const filtered = filterToursByAttributes(savedTours, tourFilters);
+    const hourIdx = getCurrentHourIdx();
+
+    const ranked = rankToursByConditions(filtered, season, (tour) => {
+      const mid = tour.waypoints[Math.floor(tour.waypoints.length / 2)] ?? tour.waypoints[0];
+      const maxElev = tour.waypoints.reduce((m, w) => Math.max(m, w.elevation), 0);
+      if (!mid) return { summitElevM: maxElev };
+      const w = weatherService.sampleFromGrid(mid.lng, mid.lat, hourIdx, maxElev);
+      const avy = avalancheService.lookupAtPoint(mid.lng, mid.lat);
+      return {
+        summitElevM: maxElev,
+        windKmh: w?.windSpeedKmh,
+        cloudPct: w?.cloudTotal,
+        cloudAltitudeM: w?.cloudAltitudeM,
+        precipMm: w?.precipMm,
+        tempC: w?.groundTempC,
+        snowDepthCm: w?.snowDepthCm,
+        snowQuality: w?.snowQuality,
+        dangerLevel: avy?.maxLevel,
+      };
+    });
+
+    tourPanel.render({
+      season,
+      rankedTours: ranked,
+      activeFilters: tourFilters,
+      selectedTourId,
+      selectedProfile: selectedTourProfile,
+      drawMode,
+      drawWaypoints,
+      drawProfile,
+      offlineStatus: tourOfflineStatusMsg,
+    });
+  };
+
+  const renderSettingsPanel = async () => {
+    const stats = await getOfflineCacheStats();
+    if (!settingsOpen) return;
+    settingsPanel.render(season, settings, { ...stats, statusMsg: settingsOfflineStatusMsg });
+  };
+
+  const applySeason = (nextSeason: SeasonMode, persistManual = false) => {
+    season = nextSeason;
+    if (persistManual) {
+      settings.seasonOverride = nextSeason;
+      saveSettings(settings);
+    }
+
+    topBar.syncSeason(season);
+    mapController.setSeason(season);
+
+    if (season === 'summer') {
+      for (const wl of WINTER_ONLY_LAYERS) {
+        if (layers[wl].visible) {
+          layers[wl].visible = false;
+          mapController.setLayerVisibility(wl, false, settings.windArrows);
+        }
       }
     }
+
+    layerCard.sync(season, basemap, layers, settings.snowlineMask);
+    syncLegends();
+    persistUrl();
+
+    if (mode === 'tour' && !settingsOpen) {
+      renderTourPanel();
+    } else if (settingsOpen) {
+      void renderSettingsPanel();
+    } else if (lastInspection) {
+      void refreshInspectionSlabs(lastInspection);
+    }
+  };
+
+  const handleScheduleChange = () => {
+    if (anyWeatherVisible()) {
+      renderWeatherLayers();
+    } else {
+      syncLegends();
+    }
+    if (layers['avalanche-detail'].visible) {
+      pushSlabsWorkerState();
+    }
+    if (lastInspection) {
+      const hourIdx = getCurrentHourIdx();
+      const w = weatherService.sampleFromGrid(
+        lastInspection.dem.lng,
+        lastInspection.dem.lat,
+        hourIdx,
+        lastInspection.dem.elevation
+      );
+      if (w) lastInspection.weather = w;
+      void refreshInspectionSlabs(lastInspection);
+    }
+    if (mode === 'tour' && !settingsOpen) {
+      renderTourPanel();
+    }
+    persistUrl();
   };
 
   // Initialize MapController
   const mapController = new MapController(
     mapEl,
-    demCache,
+    terrainProtocol,
     {
       lng: urlState.lng ?? DEFAULT_VIEW.lng,
       lat: urlState.lat ?? DEFAULT_VIEW.lat,
       zoom: urlState.zoom ?? DEFAULT_VIEW.zoom,
       pitch: urlState.pitch ?? DEFAULT_VIEW.pitch,
       bearing: urlState.bearing ?? DEFAULT_VIEW.bearing,
-      is3D,
+      is3D: settings.is3D,
       basemap,
+      season,
+      hillshade: settings.hillshade,
     },
     {
       onMapClick: (lng, lat) => {
-        if (planMode) {
-          void handleAddWaypoint(lng, lat);
+        if (mode === 'tour' && drawMode) {
+          void (async () => {
+            const dem = await demCache.samplePoint(lng, lat, 13).catch(() => ({
+              lng,
+              lat,
+              elevation: 0,
+              slopeDeg: 0,
+              aspectDeg: 0,
+              aspectCardinal: '—',
+            }));
+            drawWaypoints = [
+              ...drawWaypoints,
+              {
+                id: `wp-${Date.now()}-${drawWaypoints.length}`,
+                lng,
+                lat,
+                elevation: dem.elevation,
+                slopeDeg: dem.slopeDeg,
+                label: `WP ${drawWaypoints.length + 1}`,
+              },
+            ];
+            mapController.setTourWaypoints(drawWaypoints);
+            drawProfile =
+              drawWaypoints.length >= 2
+                ? await demCache.sampleRouteProfile(drawWaypoints, 80).catch(() => [])
+                : [];
+            renderTourPanel();
+          })();
         } else {
-          void handleInspectPoint(lng, lat);
+          void inspectPinLocation(lng, lat);
         }
       },
-      onMouseMove: (lng, lat, zoom) => {
-        const now = performance.now();
-        if (now - lastTelemetryTime < 75) return;
-        lastTelemetryTime = now;
-        const sample = demCache.sampleCached(lng, lat, zoom);
-        timeline.updateTelemetry(lng, lat, sample);
-      },
       onViewChange: () => {
+        syncLegends();
         persistUrl();
       },
       onViewportSettle: async (bbox, zoom) => {
         if (zoom >= 9 && anyWeatherVisible()) {
           try {
             await weatherService.fetchRefinedGrid(bbox);
-            renderWeatherLayers(true);
+            renderWeatherLayers();
           } catch {
-            // Retain base grid silently
+            // Keep base grid
           }
+        }
+        syncLegends();
+      },
+      onIdle: () => {
+        if (layers.slope.visible || layers['avalanche-detail'].visible) {
+          syncLegends();
         }
       },
     }
   );
 
   // Initialize UI Components
-  new SearchBar(searchMount, {
-    onSelectPlace: (result) => {
-      mapController.flyTo(result.lng, result.lat, result.featureCode === 'MT' ? 12.8 : 11.4);
+  const topBar = new TopBar(topMount, {
+    onSelectMode: (nextMode) => {
+      mode = nextMode;
+      settingsOpen = false;
+      topBar.syncMode(mode, false);
+      favoritesBar.setVisible(mode === 'location');
+      settingsPanel.hide();
+
+      if (mode === 'tour') {
+        inspectSeq++;
+        inspectorCard.hide();
+        mapEl.classList.toggle('cursor-plan', drawMode);
+        if (!weatherService.getActiveGrid()) void ensureWeatherLoaded();
+        if (season === 'winter') {
+          void ensureAvalancheLoaded();
+        }
+        renderTourPanel();
+      } else {
+        drawMode = false;
+        mapEl.classList.remove('cursor-plan');
+        mapController.setTourWaypoints([]);
+        tourPanel.hide();
+        if (lastInspection) inspectorCard.render(lastInspection, season);
+      }
+      persistUrl();
     },
-    onSelectPreset: (preset) => {
-      mapController.flyTo(preset.lng, preset.lat, preset.zoom, preset.pitch, preset.bearing);
+    onToggleSettings: () => {
+      settingsOpen = !settingsOpen;
+      topBar.syncMode(mode, settingsOpen);
+      if (settingsOpen) {
+        inspectSeq++;
+        inspectorCard.hide();
+        tourPanel.hide();
+        void renderSettingsPanel();
+      } else {
+        settingsPanel.hide();
+        if (mode === 'tour') renderTourPanel();
+        else if (lastInspection) inspectorCard.render(lastInspection, season);
+      }
+    },
+    onToggleSeason: () => applySeason(season === 'winter' ? 'summer' : 'winter', true),
+    onSelectSuggestion: (s) => {
+      if (s.kind === 'tour' && s.tourId) {
+        const tour = savedTours.find((t) => t.id === s.tourId);
+        if (tour) {
+          inspectSeq++;
+          const tSeq = ++tourSelectSeq;
+          mode = 'tour';
+          settingsOpen = false;
+          drawMode = false;
+          selectedTourId = tour.id;
+          selectedTourProfile = [];
+          topBar.syncMode('tour', false);
+          favoritesBar.setVisible(false);
+          settingsPanel.hide();
+          inspectorCard.hide();
+          mapController.setTourWaypoints(tour.waypoints);
+          mapController.fitTour(tour.waypoints);
+          if (!weatherService.getActiveGrid()) void ensureWeatherLoaded();
+          if (season === 'winter') void ensureAvalancheLoaded();
+          renderTourPanel();
+          persistUrl();
+          void demCache
+            .sampleRouteProfile(tour.waypoints, 80)
+            .then((p) => {
+              if (tSeq !== tourSelectSeq || selectedTourId !== tour.id) return;
+              selectedTourProfile = p;
+              renderTourPanel();
+            })
+            .catch(() => {
+              if (tSeq !== tourSelectSeq || selectedTourId !== tour.id) return;
+              renderTourPanel();
+            });
+        }
+      } else if (s.lat !== undefined && s.lng !== undefined) {
+        mode = 'location';
+        settingsOpen = false;
+        topBar.syncMode('location', false);
+        favoritesBar.setVisible(true);
+        settingsPanel.hide();
+        tourPanel.hide();
+        mapController.setTourWaypoints([]);
+        favoritesBar.setActive('');
+        mapController.flyTo(s.lng, s.lat, s.kind === 'city' ? 11.4 : 12.8);
+        void inspectPinLocation(
+          s.lng,
+          s.lat,
+          s.name,
+          s.kind === 'peak' || s.kind === 'hut' || s.kind === 'city' ? s.kind : 'point'
+        );
+      }
+    },
+    getTours: () => savedTours,
+  });
+
+  const favoritesBar = new FavoritesBar(favMount, {
+    onSelectFavorite: (fav) => {
+      mapController.flyTo(fav.lng, fav.lat, fav.zoom);
+      void inspectPinLocation(
+        fav.lng,
+        fav.lat,
+        fav.name,
+        fav.category === 'peak' || fav.category === 'hut' || fav.category === 'city'
+          ? fav.category
+          : 'point'
+      );
     },
   });
 
-  const toolbar = new Toolbar(toolbarMount, {
-    onTogglePlanMode: () => {
-      planMode = !planMode;
-      toolbar.syncPlanMode(planMode);
-      mapEl.classList.toggle('cursor-plan', planMode);
-      if (planMode) {
-        inspectorCard.hide();
-        mapController.setInspectorPin(null, null);
-      }
-      void updateTourView();
+  const layerCard = new LayerCard(layerCardMount, {
+    onChangeBasemap: (id) => {
+      basemap = id;
+      mapController.setBasemap(id);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      persistUrl();
     },
-    onImportGpx: async (xml) => {
+    onToggleLayer: (id, visible) => {
+      layers[id].visible = visible;
+      mapController.setLayerVisibility(id, visible, settings.windArrows);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+
+      if (visible && isWeatherLayer(id)) {
+        if (weatherService.getActiveGrid()) {
+          layers[id].status = weatherService.getActiveGrid()?.isCached ? 'cached' : 'live';
+          layerCard.sync(season, basemap, layers, settings.snowlineMask);
+          renderWeatherLayers();
+        } else {
+          void ensureWeatherLoaded(id);
+        }
+      }
+      if (visible && (id === 'avalanche-official' || id === 'avalanche-detail')) {
+        if (
+          loadedAvalancheDate !== selectedDate ||
+          layers['avalanche-official'].status === 'idle' ||
+          layers['avalanche-official'].status === 'error'
+        ) {
+          void ensureAvalancheLoaded();
+        } else if (id === 'avalanche-detail') {
+          pushSlabsWorkerState();
+        }
+        if (id === 'avalanche-detail' && !weatherService.getActiveGrid()) {
+          void ensureWeatherLoaded();
+        }
+      }
+      syncLegends();
+      persistUrl();
+    },
+    onChangeOpacity: (id, opacity) => {
+      layers[id].opacity = opacity;
+      mapController.setLayerOpacity(id, opacity);
+    },
+    onToggleSnowlineMask: (enabled) => {
+      settings.snowlineMask = enabled;
+      saveSettings(settings);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      pushSlabsWorkerState();
+      if (lastInspection) void refreshInspectionSlabs(lastInspection);
+      if (settingsOpen) void renderSettingsPanel();
+    },
+  });
+
+  const bottomBar = new BottomBar(bottomMount, legendMount, {
+    onDateChange: (dateStr) => {
+      selectedDate = dateStr;
+      handleScheduleChange();
+      if (season === 'winter') {
+        void ensureAvalancheLoaded(true);
+      }
+    },
+    onHourChange: (hour) => {
+      selectedHour = hour;
+      handleScheduleChange();
+    },
+  });
+
+  const inspectorCard = new InspectorCard(sideDrawerMount, {
+    onClose: () => clearPin(),
+    onAddFavorite: (inspection) => {
+      const name =
+        inspection.placeName ??
+        `Spot ${inspection.dem.lat.toFixed(2)}°N ${inspection.dem.lng.toFixed(2)}°E`;
+      favorites = addFavorite(
+        {
+          id: `fav-${Date.now()}`,
+          name,
+          lat: inspection.dem.lat,
+          lng: inspection.dem.lng,
+          zoom: Math.max(11.5, Math.round(mapController.map.getZoom() * 10) / 10),
+          elevationM: Math.round(inspection.dem.elevation),
+          category: inspection.category === 'point' ? 'region' : inspection.category,
+        },
+        favorites
+      );
+      favoritesBar.render(favorites);
+      inspectorCard.render(inspection, season);
+    },
+    isFavorited: (lng, lat) => isFavorite(lat, lng, favorites),
+  });
+
+  const tourPanel = new TourPanel(sideDrawerMount, {
+    onClose: () => {
+      mode = 'location';
+      drawMode = false;
+      mapEl.classList.remove('cursor-plan');
+      mapController.setTourWaypoints([]);
+      topBar.syncMode('location', false);
+      favoritesBar.setVisible(true);
+      tourPanel.hide();
+      persistUrl();
+    },
+    onToggleFilter: (attr) => {
+      if (tourFilters.includes(attr)) tourFilters = tourFilters.filter((a) => a !== attr);
+      else tourFilters = [...tourFilters, attr];
+      renderTourPanel();
+    },
+    onSelectTour: async (tour) => {
+      const tSeq = ++tourSelectSeq;
+      selectedTourId = tour.id;
+      selectedTourProfile = [];
+      tourOfflineStatusMsg = '';
+      mapController.setTourWaypoints(tour.waypoints);
+      mapController.fitTour(tour.waypoints);
+      renderTourPanel();
+      const profile = await demCache.sampleRouteProfile(tour.waypoints, 80).catch(() => []);
+      if (tSeq !== tourSelectSeq || selectedTourId !== tour.id) return;
+      selectedTourProfile = profile;
+      renderTourPanel();
+    },
+    onDeleteTour: (tourId) => {
+      savedTours = deleteTour(tourId, savedTours);
+      if (selectedTourId === tourId) {
+        selectedTourId = null;
+        selectedTourProfile = [];
+        mapController.setTourWaypoints([]);
+      }
+      renderTourPanel();
+    },
+    onImportGpxFile: async (xml, filename) => {
       const pts = parseGpxWaypoints(xml);
-      if (pts.length === 0) return;
-      // Downsample very dense GPS tracks for clean editing/display
-      const stride = pts.length > 40 ? Math.ceil(pts.length / 40) : 1;
+      if (pts.length < 2) return;
+      const stride = pts.length > 36 ? Math.ceil(pts.length / 36) : 1;
       const picked = pts.filter((_, i) => i === 0 || i === pts.length - 1 || i % stride === 0);
-      waypoints = picked.map((p, i) => ({
+      const wps: TourWaypoint[] = picked.map((p, i) => ({
         id: `gpx-${Date.now()}-${i}`,
         lng: p.lng,
         lat: p.lat,
@@ -320,155 +876,166 @@ function bootstrap(): void {
         slopeDeg: 0,
         label: `WP ${i + 1}`,
       }));
-      planMode = false;
-      toolbar.syncPlanMode(false);
-      mapEl.classList.remove('cursor-plan');
-      await updateTourView();
-
-      const lngs = waypoints.map((w) => w.lng);
-      const lats = waypoints.map((w) => w.lat);
-      mapController.map.fitBounds(
-        [
-          [Math.min(...lngs), Math.min(...lats)],
-          [Math.max(...lngs), Math.max(...lats)],
-        ],
-        { padding: 70, duration: 850 }
-      );
+      const cleanName = filename.replace(/\.gpx$/i, '').slice(0, 60) || 'Imported GPX Tour';
+      const newTour: SavedTour = {
+        id: `tour-${Date.now()}`,
+        name: cleanName,
+        attributes: [season === 'winter' ? 'ski' : 'hike'],
+        waypoints: wps,
+        gpxXml: xml,
+        createdAt: Date.now(),
+      };
+      const tSeq = ++tourSelectSeq;
+      savedTours = upsertTour(newTour, savedTours);
+      selectedTourId = newTour.id;
+      selectedTourProfile = [];
+      mapController.setTourWaypoints(wps);
+      mapController.fitTour(wps);
+      renderTourPanel();
+      const profile = await demCache.sampleRouteProfile(wps, 80).catch(() => []);
+      if (tSeq !== tourSelectSeq || selectedTourId !== newTour.id) return;
+      selectedTourProfile = profile;
+      renderTourPanel();
     },
-    onToggle3D: () => {
-      is3D = !is3D;
-      mapController.set3D(is3D);
-      toolbar.sync3D(is3D);
-      layerPanel.sync3D(is3D);
-      persistUrl();
-    },
-    onResetNorth: () => mapController.resetNorth(),
-    onOpenInfo: () => showInfoModal(),
-  });
-
-  const layerPanel = new LayerPanel(layersMount, {
-    onToggleLayer: (id, visible) => {
-      layers[id].visible = visible;
-      mapController.setLayerVisibility(id, visible, showWindArrows);
-      layerPanel.syncLayer(id, layers[id]);
-      syncTimelineVisibility();
-      persistUrl();
-
-      if (visible && id === 'avalanche' && layers.avalanche.status === 'idle') {
-        void ensureAvalancheLoaded();
-      }
-      if (visible && (id === 'snow' || id === 'cloud' || id === 'wind')) {
-        if (weatherService.getActiveGrid()) {
-          layers[id].status = 'live';
-          layers[id].detail = 'Live';
-          layerPanel.syncLayer(id, layers[id]);
-          renderWeatherLayers(true);
-        } else {
-          void ensureWeatherLoaded(id);
-        }
-      }
-    },
-    onChangeOpacity: (id, opacity) => {
-      layers[id].opacity = opacity;
-      mapController.setLayerOpacity(id, opacity);
-    },
-    onChangeBasemap: (id) => {
-      basemap = id;
-      mapController.setBasemap(id);
-      layerPanel.syncBasemap(id);
-      persistUrl();
-    },
-    onToggleHillshade: (visible) => mapController.setHillshade(visible),
-    onToggle3D: (enabled) => {
-      is3D = enabled;
-      mapController.set3D(is3D);
-      toolbar.sync3D(is3D);
-      persistUrl();
-    },
-    onChangeCloudAltitude: (alt) => {
-      cloudAltitude = alt;
-      layerPanel.syncCloudAltitude(alt);
-      if (layers.cloud.visible) {
-        renderWeatherLayers(true);
-      }
-    },
-    onToggleWindArrows: (visible) => {
-      showWindArrows = visible;
-      if (layers.wind.visible) {
-        mapController.setWindArrowsVisibility(visible);
-      }
-    },
-  });
-
-  const inspectorCard = new InspectorCard(inspectorMount, () => {
-    lastInspected = null;
-    mapController.setInspectorPin(null, null);
-  });
-
-  const tourDrawer = new TourDrawer(bottomMount, {
-    onUndo: () => {
-      waypoints = waypoints.slice(0, -1);
-      void updateTourView();
-    },
-    onClear: () => {
-      waypoints = [];
-      profile = [];
-      mapController.setProfileHoverPoint(null, null);
-      void updateTourView();
-    },
-    onExportGpx: () => {
-      if (waypoints.length === 0) return;
-      const xml = exportTourToGpx(waypoints, 'Alps Mountaineering Tour');
+    onExportTourGpx: (tour) => {
+      const xml = tour.gpxXml ?? exportTourToGpx(tour.waypoints, tour.name);
       const blob = new Blob([xml], { type: 'application/gpx+xml' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `alps-tour-${new Date().toISOString().slice(0, 10)}.gpx`;
+      a.download = `${tour.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.gpx`;
       a.click();
       URL.revokeObjectURL(url);
     },
-    onHoverProfile: (pt) => {
-      if (pt) mapController.setProfileHoverPoint(pt.lng, pt.lat);
-      else mapController.setProfileHoverPoint(null, null);
+    onCacheTourOffline: async (tour) => {
+      const lngs = tour.waypoints.map((w) => w.lng);
+      const lats = tour.waypoints.map((w) => w.lat);
+      const pad = 0.04;
+      const bbox: [number, number, number, number] = [
+        Math.min(...lngs) - pad,
+        Math.min(...lats) - pad,
+        Math.max(...lngs) + pad,
+        Math.max(...lats) + pad,
+      ];
+      tourOfflineStatusMsg = 'Caching tiles…';
+      renderTourPanel();
+      const res = await cacheAreaForOffline(bbox, basemap);
+      tourOfflineStatusMsg = `Cached ${res.cached}/${res.total} map & DEM tiles for offline use.`;
+      renderTourPanel();
+    },
+    onStartDrawTour: () => {
+      drawMode = true;
+      drawWaypoints = [];
+      drawProfile = [];
+      mapEl.classList.add('cursor-plan');
+      mapController.setTourWaypoints([]);
+      renderTourPanel();
+    },
+    onCancelDrawTour: () => {
+      drawMode = false;
+      drawWaypoints = [];
+      drawProfile = [];
+      mapEl.classList.remove('cursor-plan');
+      mapController.setTourWaypoints([]);
+      renderTourPanel();
+    },
+    onUndoDrawPoint: async () => {
+      drawWaypoints = drawWaypoints.slice(0, -1);
+      mapController.setTourWaypoints(drawWaypoints);
+      drawProfile =
+        drawWaypoints.length >= 2
+          ? await demCache.sampleRouteProfile(drawWaypoints, 80).catch(() => [])
+          : [];
+      renderTourPanel();
+    },
+    onSaveDrawnTour: (name, attributes) => {
+      if (drawWaypoints.length < 2) return;
+      const newTour: SavedTour = {
+        id: `tour-${Date.now()}`,
+        name,
+        attributes,
+        waypoints: drawWaypoints,
+        gpxXml: exportTourToGpx(drawWaypoints, name),
+        createdAt: Date.now(),
+      };
+      savedTours = upsertTour(newTour, savedTours);
+      selectedTourId = newTour.id;
+      selectedTourProfile = drawProfile;
+      drawMode = false;
+      drawWaypoints = [];
+      drawProfile = [];
+      mapEl.classList.remove('cursor-plan');
+      renderTourPanel();
     },
   });
 
-  const timeline = new TimelineAndTelemetry(bottomMount, {
-    onHourChange: (hourIdx) => {
-      forecastHour = hourIdx;
-      renderWeatherLayers(true);
-      if (lastInspected) {
-        const w = weatherService.sampleFromGrid(
-          lastInspected.dem.lng,
-          lastInspected.dem.lat,
-          forecastHour
-        );
-        if (w) {
-          lastInspected.weather = w;
-          inspectorCard.render(lastInspected);
-        }
-      }
+  const settingsPanel = new SettingsPanel(sideDrawerMount, {
+    onClose: () => {
+      settingsOpen = false;
+      topBar.syncMode(mode, false);
+      settingsPanel.hide();
+      if (mode === 'tour') renderTourPanel();
+      else if (lastInspection) inspectorCard.render(lastInspection, season);
+    },
+    onChangeSeason: (next) => applySeason(next, true),
+    onToggle3D: (enabled) => {
+      settings.is3D = enabled;
+      saveSettings(settings);
+      mapController.set3D(enabled);
+      persistUrl();
+    },
+    onToggleHillshade: (enabled) => {
+      settings.hillshade = enabled;
+      saveSettings(settings);
+      mapController.setHillshade(enabled);
+    },
+    onToggleSnowlineMask: (enabled) => {
+      settings.snowlineMask = enabled;
+      saveSettings(settings);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      pushSlabsWorkerState();
+      if (lastInspection) void refreshInspectionSlabs(lastInspection);
+    },
+    onToggleWindArrows: (enabled) => {
+      settings.windArrows = enabled;
+      saveSettings(settings);
+      if (layers.wind.visible) mapController.setWindArrowsVisibility(enabled);
+    },
+    onCacheViewportOffline: async () => {
+      settingsOfflineStatusMsg = 'Downloading tiles for current view…';
+      await renderSettingsPanel();
+      const res = await cacheAreaForOffline(mapController.getViewportBbox(), basemap);
+      settingsOfflineStatusMsg = `Cached ${res.cached}/${res.total} tiles.`;
+      await renderSettingsPanel();
+    },
+    onClearOfflineCache: async () => {
+      await clearOfflineCache();
+      settingsOfflineStatusMsg = 'Offline cache cleared.';
+      await renderSettingsPanel();
     },
   });
 
-  // Sync initial UI state from URL or defaults
-  layerPanel.syncBasemap(basemap);
-  layerPanel.sync3D(is3D);
-  toolbar.sync3D(is3D);
+  // Initial UI Sync
+  topBar.syncSeason(season);
+  topBar.syncMode(mode, settingsOpen);
+  favoritesBar.render(favorites);
+  favoritesBar.setVisible(mode === 'location');
+  bottomBar.setSchedule([selectedDate], selectedDate, selectedHour);
+  layerCard.sync(season, basemap, layers, settings.snowlineMask);
+
   for (const id of Object.keys(layers) as LayerId[]) {
-    layerPanel.syncLayer(id, layers[id]);
-    mapController.setLayerVisibility(id, layers[id].visible, showWindArrows);
+    mapController.setLayerVisibility(id, layers[id].visible, settings.windArrows);
     mapController.setLayerOpacity(id, layers[id].opacity);
   }
-  syncTimelineVisibility();
+  syncLegends();
 
-  // Trigger initial data loads for any pre-enabled URL layers
-  if (layers.avalanche.visible) {
+  // Trigger initial background data loads
+  void ensureWeatherLoaded();
+  if (season === 'winter' && (layers['avalanche-detail'].visible || layers['avalanche-official'].visible)) {
     void ensureAvalancheLoaded();
   }
-  const initialWeather = WEATHER_LAYERS.find((w) => layers[w].visible);
-  if (initialWeather) {
-    void ensureWeatherLoaded(initialWeather);
+  if (mode === 'tour') {
+    renderTourPanel();
   }
 }
 

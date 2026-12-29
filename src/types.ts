@@ -1,10 +1,31 @@
+export type SeasonMode = 'winter' | 'summer';
+
+export type AppMode = 'location' | 'tour';
+
 export type BasemapId = 'topo' | 'satellite';
 
-export type LayerId = 'slope' | 'snow' | 'avalanche' | 'cloud' | 'wind';
+export type LayerId =
+  | 'cloud'
+  | 'wind'
+  | 'temp'
+  | 'precip'
+  | 'avalanche-detail'
+  | 'avalanche-official'
+  | 'slope'
+  | 'snow-height'
+  | 'snow-quality';
 
-export type CloudAltitude = 'total' | 'low' | 'mid' | 'high';
+export type WeatherLayerId =
+  | 'cloud'
+  | 'wind'
+  | 'temp'
+  | 'precip'
+  | 'snow-height'
+  | 'snow-quality';
 
-export type LayerStatus = 'idle' | 'loading' | 'live' | 'partial' | 'error';
+export type TourAttribute = 'hike' | 'ski' | 'bivy' | 'hut' | 'lake';
+
+export type LayerStatus = 'idle' | 'loading' | 'live' | 'partial' | 'cached' | 'unavailable' | 'error';
 
 export interface LayerState {
   visible: boolean;
@@ -13,16 +34,33 @@ export interface LayerState {
   detail?: string;
 }
 
-export interface MassifPreset {
+export interface FavoriteLocation {
   id: string;
-  label: string;
-  country: string;
+  name: string;
+  lat: number;
+  lng: number;
+  zoom: number;
+  country?: string;
   elevationM?: number;
+  category?: 'peak' | 'hut' | 'city' | 'region';
+  isDefault?: boolean;
+}
+
+export interface PinLocation {
   lng: number;
   lat: number;
-  zoom: number;
-  pitch: number;
-  bearing: number;
+  elevationM: number;
+  name?: string;
+  category?: 'peak' | 'hut' | 'city' | 'point';
+}
+
+export interface ViewportRange {
+  min: number;
+  max: number;
+  unit: string;
+  label: string;
+  mode?: string;
+  subLabel?: string;
 }
 
 export interface DemSample {
@@ -40,15 +78,35 @@ export interface WeatherGridPoint {
   elevation: number;
   times: string[];
   snowDepthCm: Float32Array;
+  snowfallCm: Float32Array;
   cloudTotal: Float32Array;
   cloudLow: Float32Array;
   cloudMid: Float32Array;
   cloudHigh: Float32Array;
+  cloud925: Float32Array;
+  cloud850: Float32Array;
+  cloud750: Float32Array;
+  cloud700: Float32Array;
+  cloud600: Float32Array;
+  cloud500: Float32Array;
+  gh925: Float32Array;
+  gh850: Float32Array;
+  gh750: Float32Array;
+  gh700: Float32Array;
+  gh600: Float32Array;
+  gh500: Float32Array;
   windSpeedKmh: Float32Array;
   windGustsKmh: Float32Array;
   windDirectionDeg: Float32Array;
   temperatureC: Float32Array;
+  groundTempC: Float32Array;
+  precipMm: Float32Array;
+  rainMm: Float32Array;
   freezingLevelM: Float32Array;
+  snowQuality: Float32Array;
+  snowAgeHours: Float32Array;
+  freshSnow24hCm: Float32Array;
+  freshSnow72hCm: Float32Array;
 }
 
 export interface WeatherGrid {
@@ -59,25 +117,39 @@ export interface WeatherGrid {
   times: string[];
   points: WeatherGridPoint[]; // row-major: row 0 = south -> north, col 0 = west -> east
   fetchedAt: number;
+  isCached?: boolean;
 }
 
 export interface WeatherPointSample {
   time: string;
   snowDepthCm: number;
+  snowfallCm: number;
   cloudTotal: number;
   cloudLow: number;
   cloudMid: number;
   cloudHigh: number;
+  cloudAltitudeM: number | null;
+  cloudOffsetFromPinM: number | null;
   windSpeedKmh: number;
   windGustsKmh: number;
   windDirectionDeg: number;
   temperatureC: number;
+  groundTempC: number;
+  precipMm: number;
+  rainMm: number;
   freezingLevelM: number;
-  source: 'point' | 'grid';
+  snowQuality: number;
+  snowAgeHours: number;
+  freshSnow24hCm: number;
+  freshSnow72hCm: number;
+  snowQualityLabel: string;
+  source: 'point' | 'grid' | 'cache';
 }
 
 export interface AvalancheDangerRating {
   level: number; // 0 = no rating, 1..5
+  numericLevel: number; // supports sub-levels e.g. 2.67, 3.0, 3.33
+  subdivision?: 'minus' | 'neutral' | 'plus';
   label: string;
   mainValue: string;
   lowerBound?: string;
@@ -104,6 +176,12 @@ export interface AvalancheRegionData {
   regionGroup: string;
   regionName: string;
   maxLevel: number; // 0 = no rating, 1..5
+  numericDL: number; // continuous DL with sub-level
+  subdivision?: 'minus' | 'neutral' | 'plus';
+  amLevel?: number;
+  pmLevel?: number;
+  criticalElevationM: number | null;
+  elevationDirection: 'above' | 'below' | 'all';
   dangerLabel: string;
   fillColor: string;
   ratings: AvalancheDangerRating[];
@@ -113,9 +191,70 @@ export interface AvalancheRegionData {
   activityComment?: string;
   validFrom?: string;
   validUntil?: string;
+  publicationTime?: string;
   providerName: string;
   providerUrl: string;
   bulletinDate?: string;
+  centroid?: [number, number];
+  bbox?: [number, number, number, number];
+}
+
+export interface WarningFlag {
+  code: 'fresh_snow' | 'wind_loading' | 'rain_on_snow' | 'wet_snow';
+  label: string;
+  detail: string;
+  severity: 'warn' | 'high';
+}
+
+export interface SlabsBreakdown {
+  available: boolean;
+  msa40Deg: number;
+  localSlopeDeg: number;
+  aspectDeg: number;
+  aspectCardinal: string;
+  elevationM: number;
+  dangerLevel: number;
+  dangerSubLevel?: 'minus' | 'neutral' | 'plus';
+  effectiveDL: number;
+  criticalElevationM: number | null;
+  elevationDirection: 'above' | 'below' | 'all';
+  dceM: number;
+  aof: number;
+  relativeRisk: number;
+  exposureScore: number; // 0..1 continuous fuzzy scale
+  tier: 'lower' | 'elevated' | 'high' | 'extreme' | 'unavailable';
+  snowlineMaskFactor: number; // 0..1
+  snowDepthCm: number | null;
+  warningFlags: WarningFlag[];
+  demResolutionM: number;
+  regionId: string | null;
+  regionName: string | null;
+  providerName: string | null;
+  providerUrl: string | null;
+  problems: AvalancheProblem[];
+  bulletinDate?: string;
+  validPeriod?: 'am' | 'pm' | 'all_day';
+}
+
+export interface SlabsRegionSummary {
+  id: string;
+  regionName: string;
+  bbox: [number, number, number, number];
+  centroid: [number, number];
+  rings: number[][][];
+  numericDL: number;
+  amLevel?: number;
+  pmLevel?: number;
+  criticalElevationM: number | null;
+  elevationDirection: 'above' | 'below' | 'all';
+  criticalAspectsMask: number; // 8-bit bitmask: N=1, NE=2, E=4, SE=8, S=16, SW=32, W=64, NW=128
+}
+
+export interface WorkerSnowGrid {
+  bbox: [number, number, number, number];
+  cols: number;
+  rows: number;
+  snowDepthCm: Float32Array;
 }
 
 export interface EawsRegionProperties {
@@ -158,11 +297,55 @@ export interface TourStats {
   estimatedMinutes: number;
 }
 
+export interface SavedTour {
+  id: string;
+  name: string;
+  region?: string;
+  attributes: TourAttribute[];
+  waypoints: TourWaypoint[];
+  gpxXml?: string;
+  createdAt: number;
+  isSeed?: boolean;
+}
+
+export interface TourScore {
+  tourId: string;
+  score: number; // 0..100
+  grade: 'Excellent' | 'Good' | 'Fair' | 'Poor';
+  summary: string;
+  warnings: string[];
+  metrics: {
+    windKmh?: number;
+    cloudPct?: number;
+    precipMm?: number;
+    tempC?: number;
+    snowDepthCm?: number;
+    snowQuality?: number;
+    dangerLevel?: number;
+    slabsExposure?: number;
+  };
+}
+
+export interface SearchSuggestion {
+  id: string;
+  name: string;
+  subtitle: string;
+  kind: 'tour' | 'peak' | 'hut' | 'city';
+  lat?: number;
+  lng?: number;
+  elevationM?: number;
+  tourId?: string;
+  score: number;
+}
+
 export interface PointInspection {
   dem: DemSample;
   weather: WeatherPointSample | null;
   avalanche: AvalancheRegionData | null;
+  slabs: SlabsBreakdown | null;
   weatherLoading: boolean;
+  placeName?: string;
+  category?: 'peak' | 'hut' | 'city' | 'point';
 }
 
 export interface GeocodeResult {
@@ -175,6 +358,14 @@ export interface GeocodeResult {
   featureCode?: string;
 }
 
+export interface AppSettings {
+  seasonOverride: SeasonMode | null;
+  is3D: boolean;
+  hillshade: boolean;
+  snowlineMask: boolean;
+  windArrows: boolean;
+}
+
 export interface AppUrlState {
   lng?: number;
   lat?: number;
@@ -183,6 +374,10 @@ export interface AppUrlState {
   bearing?: number;
   basemap?: BasemapId;
   is3D?: boolean;
+  season?: SeasonMode;
+  mode?: AppMode;
+  date?: string;
+  hour?: number;
   layers?: LayerId[];
 }
 
@@ -208,4 +403,3 @@ export interface GeoJsonFeatureCollection<
   type: 'FeatureCollection';
   features: Array<GeoJsonFeature<G, P>>;
 }
-

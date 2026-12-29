@@ -5,6 +5,7 @@ import {
   setWorkerUrl,
   type GeoJSONSource,
   type ImageSource,
+  type RasterTileSource,
   type StyleSpecification,
 } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -14,10 +15,13 @@ import {
   BASEMAP_SOURCES,
   DEFAULT_VIEW,
   DEM_PRIMARY_TILES,
+  OPENFREEMAP_GLYPHS_URL,
+  OPENFREEMAP_VECTOR_URL,
+  OPENSNOWMAP_PISTES_TILES,
   SWISS_BOUNDS,
+  WAYMARKED_HIKING_TILES,
 } from '../config/alps';
-import { DemTileCache } from '../data/dem';
-import { registerSlopeProtocol } from '../data/slope-protocol';
+import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { bboxToImageCoords, type RenderedWeatherOverlay } from '../data/weather-grid';
 import type {
   BasemapId,
@@ -25,14 +29,16 @@ import type {
   GeoJsonFeatureCollection,
   GeoJsonGeometry,
   LayerId,
+  SeasonMode,
   TourWaypoint,
+  WeatherLayerId,
 } from '../types';
 
 export interface MapControllerCallbacks {
   onMapClick: (lng: number, lat: number) => void;
-  onMouseMove: (lng: number, lat: number, zoom: number) => void;
   onViewChange: () => void;
   onViewportSettle: (bbox: [number, number, number, number], zoom: number) => void;
+  onIdle?: () => void;
 }
 
 const EMPTY_FC: GeoJsonFeatureCollection = { type: 'FeatureCollection', features: [] };
@@ -45,58 +51,86 @@ function createBlankImageDataUrl(): string {
 }
 
 function createWindArrowCanvas(): HTMLCanvasElement {
-  const size = 48;
+  const size = 44;
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
-
-  // Clean directional arrow pointing North (0 deg)
   ctx.save();
   ctx.translate(size / 2, size / 2);
 
-  // Soft white halo for contrast over snow and rock
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-  ctx.lineWidth = 5;
+  ctx.lineWidth = 4.6;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(0, 14);
-  ctx.lineTo(0, -14);
-  ctx.moveTo(-8, -5);
-  ctx.lineTo(0, -14);
-  ctx.lineTo(8, -5);
+  ctx.moveTo(0, 12);
+  ctx.lineTo(0, -12);
+  ctx.moveTo(-7, -4);
+  ctx.lineTo(0, -12);
+  ctx.lineTo(7, -4);
   ctx.stroke();
 
-  // Crisp slate ink arrow
   ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 2.6;
+  ctx.lineWidth = 2.4;
   ctx.beginPath();
-  ctx.moveTo(0, 14);
-  ctx.lineTo(0, -14);
-  ctx.moveTo(-8, -5);
-  ctx.lineTo(0, -14);
-  ctx.lineTo(8, -5);
+  ctx.moveTo(0, 12);
+  ctx.lineTo(0, -12);
+  ctx.moveTo(-7, -4);
+  ctx.lineTo(0, -12);
+  ctx.lineTo(7, -4);
   ctx.stroke();
 
   ctx.restore();
   return c;
 }
 
+function createHutIconCanvas(): HTMLCanvasElement {
+  const size = 28;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(14, 14, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#b45309';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Simple alpine hut roof & cabin
+  ctx.fillStyle = '#b45309';
+  ctx.beginPath();
+  ctx.moveTo(14, 6);
+  ctx.lineTo(21, 13);
+  ctx.lineTo(19, 13);
+  ctx.lineTo(19, 20);
+  ctx.lineTo(9, 20);
+  ctx.lineTo(9, 13);
+  ctx.lineTo(7, 13);
+  ctx.closePath();
+  ctx.fill();
+
+  return c;
+}
+
 export class MapController {
   readonly map: MapLibreMap;
   private is3D = DEFAULT_VIEW.is3D;
+  private season: SeasonMode;
+  private pinMarker: Marker | null = null;
   private waypointMarkers: Marker[] = [];
-  private inspectorMarker: Marker | null = null;
-  private profileHoverMarker: Marker | null = null;
   private settleTimer: number | null = null;
   private ready = false;
   private readyQueue: Array<() => void> = [];
 
   constructor(
     container: HTMLElement,
-    demCache: DemTileCache,
+    terrainProtocol: TerrainProtocolManager,
     initial: {
       lng: number;
       lat: number;
@@ -105,19 +139,23 @@ export class MapController {
       bearing: number;
       is3D: boolean;
       basemap: BasemapId;
+      season: SeasonMode;
+      hillshade: boolean;
     },
     callbacks: MapControllerCallbacks
   ) {
     setWorkerUrl(workerUrl);
-    registerSlopeProtocol(demCache);
+    terrainProtocol.register();
     this.is3D = initial.is3D;
+    this.season = initial.season;
+
     const blankImg = createBlankImageDataUrl();
     const initialCoords = bboxToImageCoords(ALPS_WEATHER_BBOX);
 
     const style: StyleSpecification = {
       version: 8,
-      name: 'Alps Mountaineering',
-      glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+      name: 'MOUNTAINEERING Alps',
+      glyphs: OPENFREEMAP_GLYPHS_URL,
       sources: {
         dem: {
           type: 'raster-dem',
@@ -125,7 +163,8 @@ export class MapController {
           tileSize: 512,
           maxzoom: 14,
           encoding: 'terrarium',
-          attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">© Mapterhorn</a>',
+          attribution:
+            '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">© Mapterhorn</a>',
         },
         opentopomap: {
           type: 'raster',
@@ -141,7 +180,8 @@ export class MapController {
           tileSize: 256,
           maxzoom: 18,
           bounds: SWISS_BOUNDS,
-          attribution: '© <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo</a>',
+          attribution:
+            '© <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo</a>',
         },
         'esri-satellite': {
           type: 'raster',
@@ -156,47 +196,56 @@ export class MapController {
           tileSize: 256,
           maxzoom: 19,
           bounds: SWISS_BOUNDS,
-          attribution: '© <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo SWISSIMAGE</a>',
+          attribution:
+            '© <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo SWISSIMAGE</a>',
+        },
+        openfreemap: {
+          type: 'vector',
+          url: OPENFREEMAP_VECTOR_URL,
+        },
+        'summer-hiking': {
+          type: 'raster',
+          tiles: WAYMARKED_HIKING_TILES,
+          tileSize: 256,
+          maxzoom: 17,
+          attribution:
+            '© <a href="https://hiking.waymarkedtrails.org/" target="_blank" rel="noopener">Waymarked Trails</a>',
+        },
+        'winter-pistes': {
+          type: 'raster',
+          tiles: OPENSNOWMAP_PISTES_TILES,
+          tileSize: 256,
+          maxzoom: 17,
+          attribution:
+            '© <a href="https://www.opensnowmap.org/" target="_blank" rel="noopener">OpenSnowMap</a>',
         },
         slope: {
           type: 'raster',
           tiles: ['slope://{z}/{x}/{y}'],
-          tileSize: 512,
+          tileSize: 256,
           maxzoom: 14,
         },
-        avalanche: {
+        slabs: {
+          type: 'raster',
+          tiles: [`slabs://v${terrainProtocol.getSlabsVersion()}/{z}/{x}/{y}`],
+          tileSize: 256,
+          maxzoom: 14,
+        },
+        'avalanche-official': {
           type: 'geojson',
-          data: EMPTY_FC,
+          data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0],
           attribution:
             '© <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / Euregio</a> · <a href="https://www.slf.ch/" target="_blank" rel="noopener">SLF</a>',
         },
-        'weather-snow': {
-          type: 'image',
-          url: blankImg,
-          coordinates: initialCoords,
-        },
-        'weather-cloud': {
-          type: 'image',
-          url: blankImg,
-          coordinates: initialCoords,
-        },
-        'weather-wind': {
-          type: 'image',
-          url: blankImg,
-          coordinates: initialCoords,
-        },
-        'snow-labels': {
-          type: 'geojson',
-          data: EMPTY_FC,
-        },
-        'wind-arrows': {
-          type: 'geojson',
-          data: EMPTY_FC,
-        },
-        'tour-line': {
-          type: 'geojson',
-          data: EMPTY_FC,
-        },
+        'weather-cloud': { type: 'image', url: blankImg, coordinates: initialCoords },
+        'weather-wind': { type: 'image', url: blankImg, coordinates: initialCoords },
+        'weather-temp': { type: 'image', url: blankImg, coordinates: initialCoords },
+        'weather-precip': { type: 'image', url: blankImg, coordinates: initialCoords },
+        'weather-snow-height': { type: 'image', url: blankImg, coordinates: initialCoords },
+        'weather-snow-quality': { type: 'image', url: blankImg, coordinates: initialCoords },
+        'snow-labels': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
+        'wind-arrows': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
+        'tour-line': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
       },
       layers: [
         {
@@ -232,48 +281,70 @@ export class MapController {
           id: 'terrain-hillshade',
           type: 'hillshade',
           source: 'dem',
-          layout: { visibility: 'visible' },
+          layout: { visibility: initial.hillshade ? 'visible' : 'none' },
           paint: {
-            'hillshade-exaggeration': 0.35,
+            'hillshade-exaggeration': 0.34,
             'hillshade-shadow-color': '#1e293b',
             'hillshade-highlight-color': '#ffffff',
             'hillshade-illumination-direction': 315,
           },
         },
+        // Data Overlays
         {
-          id: 'layer-avalanche-fill',
+          id: 'layer-avalanche-official-fill',
           type: 'fill',
-          source: 'avalanche',
+          source: 'avalanche-official',
           layout: { visibility: 'none' },
           paint: {
             'fill-color': ['coalesce', ['get', 'fillColor'], '#94A3B8'],
-            'fill-opacity': 0.48,
+            'fill-opacity': 0.45,
           },
         },
         {
-          id: 'layer-avalanche-outline',
+          id: 'layer-avalanche-official-outline',
           type: 'line',
-          source: 'avalanche',
+          source: 'avalanche-official',
           layout: { visibility: 'none' },
           paint: {
             'line-color': '#0f172a',
-            'line-opacity': 0.45,
+            'line-opacity': 0.5,
             'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, 1.5],
           },
         },
         {
-          id: 'layer-snow',
+          id: 'layer-snow-height',
           type: 'raster',
-          source: 'weather-snow',
+          source: 'weather-snow-height',
           layout: { visibility: 'none' },
           paint: { 'raster-opacity': 0.6, 'raster-fade-duration': 0 },
+        },
+        {
+          id: 'layer-snow-quality',
+          type: 'raster',
+          source: 'weather-snow-quality',
+          layout: { visibility: 'none' },
+          paint: { 'raster-opacity': 0.62, 'raster-fade-duration': 0 },
+        },
+        {
+          id: 'layer-temp',
+          type: 'raster',
+          source: 'weather-temp',
+          layout: { visibility: 'none' },
+          paint: { 'raster-opacity': 0.55, 'raster-fade-duration': 0 },
+        },
+        {
+          id: 'layer-precip',
+          type: 'raster',
+          source: 'weather-precip',
+          layout: { visibility: 'none' },
+          paint: { 'raster-opacity': 0.62, 'raster-fade-duration': 0 },
         },
         {
           id: 'layer-wind',
           type: 'raster',
           source: 'weather-wind',
           layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.55, 'raster-fade-duration': 0 },
+          paint: { 'raster-opacity': 0.58, 'raster-fade-duration': 0 },
         },
         {
           id: 'layer-cloud',
@@ -286,9 +357,86 @@ export class MapController {
           id: 'layer-slope',
           type: 'raster',
           source: 'slope',
-          layout: { visibility: 'visible' },
-          paint: { 'raster-opacity': 0.55, 'raster-resampling': 'nearest' },
+          layout: { visibility: 'none' },
+          paint: { 'raster-opacity': 0.58, 'raster-resampling': 'nearest' },
         },
+        {
+          id: 'layer-avalanche-detail',
+          type: 'raster',
+          source: 'slabs',
+          layout: { visibility: 'none' },
+          paint: { 'raster-opacity': 0.7, 'raster-resampling': 'nearest' },
+        },
+        // Season-specific Alpine Cartography Overlays (shown on BOTH Topo & Satellite)
+        {
+          id: 'season-summer-hiking',
+          type: 'raster',
+          source: 'summer-hiking',
+          layout: { visibility: initial.season === 'summer' ? 'visible' : 'none' },
+          paint: { 'raster-opacity': 0.88 },
+        },
+        {
+          id: 'season-winter-pistes',
+          type: 'raster',
+          source: 'winter-pistes',
+          layout: { visibility: initial.season === 'winter' ? 'visible' : 'none' },
+          paint: { 'raster-opacity': 0.9 },
+        },
+        // Peak Names when zooming in (both seasons, both basemaps)
+        {
+          id: 'alps-peak-labels',
+          type: 'symbol',
+          source: 'openfreemap',
+          'source-layer': 'mountain_peak',
+          minzoom: 10,
+          layout: {
+            'text-field': [
+              'case',
+              ['has', 'ele'],
+              ['concat', '▲ ', ['coalesce', ['get', 'name'], ['get', 'name_en']], '\n', ['to-string', ['get', 'ele']], ' m'],
+              ['concat', '▲ ', ['coalesce', ['get', 'name'], ['get', 'name_en']]],
+            ],
+            'text-font': ['Noto Sans Bold'],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 10, 10, 13, 12.5],
+            'text-padding': 4,
+          },
+          paint: {
+            'text-color': '#0f172a',
+            'text-halo-color': 'rgba(255, 255, 255, 0.92)',
+            'text-halo-width': 1.8,
+          },
+        },
+        // Summer Alpine Huts with hut names
+        {
+          id: 'season-summer-huts',
+          type: 'symbol',
+          source: 'openfreemap',
+          'source-layer': 'poi',
+          minzoom: 10,
+          filter: [
+            'match',
+            ['get', 'subclass'],
+            ['alpine_hut', 'wilderness_hut'],
+            true,
+            false,
+          ],
+          layout: {
+            visibility: initial.season === 'summer' ? 'visible' : 'none',
+            'icon-image': 'alpine-hut',
+            'icon-size': 0.72,
+            'text-field': ['coalesce', ['get', 'name'], ['get', 'name_en']],
+            'text-font': ['Noto Sans Bold'],
+            'text-size': 11,
+            'text-offset': [0, 1.15],
+            'text-anchor': 'top',
+          },
+          paint: {
+            'text-color': '#78350f',
+            'text-halo-color': 'rgba(255, 255, 255, 0.94)',
+            'text-halo-width': 1.8,
+          },
+        },
+        // Weather vector symbols
         {
           id: 'layer-snow-labels',
           type: 'symbol',
@@ -296,13 +444,14 @@ export class MapController {
           layout: {
             visibility: 'none',
             'text-field': ['get', 'label'],
-            'text-size': 11,
+            'text-font': ['Noto Sans Bold'],
+            'text-size': 10.5,
             'text-allow-overlap': false,
           },
           paint: {
-            'text-color': '#0c4a6e',
+            'text-color': '#14532d',
             'text-halo-color': 'rgba(255,255,255,0.92)',
-            'text-halo-width': 1.8,
+            'text-halo-width': 1.6,
           },
         },
         {
@@ -318,27 +467,20 @@ export class MapController {
             'icon-allow-overlap': true,
           },
         },
+        // Tour Route Polyline
         {
           id: 'tour-line-casing',
           type: 'line',
           source: 'tour-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: {
-            'line-color': '#ffffff',
-            'line-width': 6,
-            'line-opacity': 0.92,
-          },
+          paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.92 },
         },
         {
           id: 'tour-line-core',
           type: 'line',
           source: 'tour-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: {
-            'line-color': '#0369a1',
-            'line-width': 3.5,
-            'line-dasharray': [2, 1.2],
-          },
+          paint: { 'line-color': '#0369a1', 'line-width': 3.5, 'line-dasharray': [2, 1.2] },
         },
       ],
     };
@@ -357,23 +499,35 @@ export class MapController {
       attributionControl: { compact: true },
     });
 
-    this.map.addControl(new ScaleControl({ maxWidth: 110, unit: 'metric' }), 'bottom-left');
+    this.map.addControl(
+      new ScaleControl({ maxWidth: 100, unit: 'metric' }),
+      'bottom-left'
+    );
 
     this.map.on('load', () => {
-      // Register wind arrow sprite
-      const arrowCanvas = createWindArrowCanvas();
-      const ctx = arrowCanvas.getContext('2d');
-      if (ctx) {
-        const imgData = ctx.getImageData(0, 0, arrowCanvas.width, arrowCanvas.height);
-        this.map.addImage('wind-arrow', {
-          width: arrowCanvas.width,
-          height: arrowCanvas.height,
-          data: new Uint8Array(imgData.data.buffer),
+      const addCanvasSprite = (name: string, canvas: HTMLCanvasElement) => {
+        if (this.map.hasImage(name)) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        this.map.addImage(name, {
+          width: canvas.width,
+          height: canvas.height,
+          data: new Uint8Array(img.data.buffer),
         });
-      }
+      };
+
+      addCanvasSprite('wind-arrow', createWindArrowCanvas());
+      addCanvasSprite('alpine-hut', createHutIconCanvas());
 
       if (this.is3D) {
         this.map.setTerrain({ source: 'dem', exaggeration: 1.15 });
+      }
+
+      const attribEl = container.querySelector('.maplibregl-ctrl-attrib');
+      if (attribEl) {
+        attribEl.classList.remove('maplibregl-compact-show');
+        attribEl.removeAttribute('open');
       }
 
       this.ready = true;
@@ -381,30 +535,47 @@ export class MapController {
       this.readyQueue = [];
     });
 
-    this.map.on('click', (e) => {
-      callbacks.onMapClick(e.lngLat.lng, e.lngLat.lat);
+    this.map.on('styleimagemissing', (e) => {
+      const addSprite = (name: string, canvas: HTMLCanvasElement) => {
+        if (this.map.hasImage(name)) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        this.map.addImage(name, {
+          width: canvas.width,
+          height: canvas.height,
+          data: new Uint8Array(img.data.buffer),
+        });
+      };
+      if (e.id === 'wind-arrow') addSprite('wind-arrow', createWindArrowCanvas());
+      else if (e.id === 'alpine-hut') addSprite('alpine-hut', createHutIconCanvas());
     });
 
-    this.map.on('mousemove', (e) => {
-      callbacks.onMouseMove(e.lngLat.lng, e.lngLat.lat, this.map.getZoom());
+    this.map.on('click', (e) => {
+      callbacks.onMapClick(e.lngLat.lng, e.lngLat.lat);
     });
 
     this.map.on('moveend', () => {
       callbacks.onViewChange();
       if (this.settleTimer !== null) window.clearTimeout(this.settleTimer);
       this.settleTimer = window.setTimeout(() => {
-        const b = this.map.getBounds();
-        callbacks.onViewportSettle(
-          [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
-          this.map.getZoom()
-        );
-      }, 650);
+        callbacks.onViewportSettle(this.getViewportBbox(), this.map.getZoom());
+      }, 600);
+    });
+
+    this.map.on('idle', () => {
+      callbacks.onIdle?.();
     });
   }
 
   private whenReady(fn: () => void): void {
     if (this.ready) fn();
     else this.readyQueue.push(fn);
+  }
+
+  getViewportBbox(): [number, number, number, number] {
+    const b = this.map.getBounds();
+    return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
   }
 
   setBasemap(id: BasemapId): void {
@@ -414,6 +585,16 @@ export class MapController {
       this.map.setLayoutProperty('base-swisstopo-topo', 'visibility', isTopo ? 'visible' : 'none');
       this.map.setLayoutProperty('base-esri-satellite', 'visibility', isTopo ? 'none' : 'visible');
       this.map.setLayoutProperty('base-swisstopo-aerial', 'visibility', isTopo ? 'none' : 'visible');
+    });
+  }
+
+  setSeason(season: SeasonMode): void {
+    this.season = season;
+    this.whenReady(() => {
+      const isSummer = this.season === 'summer';
+      this.map.setLayoutProperty('season-summer-hiking', 'visibility', isSummer ? 'visible' : 'none');
+      this.map.setLayoutProperty('season-summer-huts', 'visibility', isSummer ? 'visible' : 'none');
+      this.map.setLayoutProperty('season-winter-pistes', 'visibility', isSummer ? 'none' : 'visible');
     });
   }
 
@@ -429,50 +610,64 @@ export class MapController {
       if (enabled) {
         this.map.setTerrain({ source: 'dem', exaggeration: 1.15 });
         if (this.map.getPitch() < 25) {
-          this.map.easeTo({ pitch: 48, duration: 550 });
+          this.map.easeTo({ pitch: 44, duration: 500 });
         }
       } else {
         this.map.setTerrain(null);
-        this.map.easeTo({ pitch: 0, duration: 450 });
+        this.map.easeTo({ pitch: 0, duration: 400 });
       }
     });
   }
 
-  resetNorth(): void {
-    this.map.easeTo({ bearing: 0, pitch: this.is3D ? 42 : 0, duration: 450 });
-  }
-
   flyTo(lng: number, lat: number, zoom: number, pitch?: number, bearing?: number): void {
-    const targetPitch = pitch !== undefined ? (this.is3D ? pitch : 0) : this.is3D ? 46 : 0;
+    const targetPitch = pitch !== undefined ? (this.is3D ? pitch : 0) : this.is3D ? 44 : 0;
     this.map.flyTo({
       center: [lng, lat],
       zoom,
       pitch: targetPitch,
       bearing: bearing ?? this.map.getBearing(),
-      duration: 950,
+      duration: 850,
     });
   }
 
   setLayerVisibility(id: LayerId, visible: boolean, showWindArrows = true): void {
     this.whenReady(() => {
       const vis = visible ? 'visible' : 'none';
-      if (id === 'slope') {
-        this.map.setLayoutProperty('layer-slope', 'visibility', vis);
-      } else if (id === 'avalanche') {
-        this.map.setLayoutProperty('layer-avalanche-fill', 'visibility', vis);
-        this.map.setLayoutProperty('layer-avalanche-outline', 'visibility', vis);
-      } else if (id === 'snow') {
-        this.map.setLayoutProperty('layer-snow', 'visibility', vis);
-        this.map.setLayoutProperty('layer-snow-labels', 'visibility', vis);
-      } else if (id === 'cloud') {
-        this.map.setLayoutProperty('layer-cloud', 'visibility', vis);
-      } else if (id === 'wind') {
-        this.map.setLayoutProperty('layer-wind', 'visibility', vis);
-        this.map.setLayoutProperty(
-          'layer-wind-arrows',
-          'visibility',
-          visible && showWindArrows ? 'visible' : 'none'
-        );
+      switch (id) {
+        case 'avalanche-official':
+          this.map.setLayoutProperty('layer-avalanche-official-fill', 'visibility', vis);
+          this.map.setLayoutProperty('layer-avalanche-official-outline', 'visibility', vis);
+          break;
+        case 'avalanche-detail':
+          this.map.setLayoutProperty('layer-avalanche-detail', 'visibility', vis);
+          break;
+        case 'slope':
+          this.map.setLayoutProperty('layer-slope', 'visibility', vis);
+          break;
+        case 'snow-height':
+          this.map.setLayoutProperty('layer-snow-height', 'visibility', vis);
+          this.map.setLayoutProperty('layer-snow-labels', 'visibility', vis);
+          break;
+        case 'snow-quality':
+          this.map.setLayoutProperty('layer-snow-quality', 'visibility', vis);
+          break;
+        case 'temp':
+          this.map.setLayoutProperty('layer-temp', 'visibility', vis);
+          break;
+        case 'precip':
+          this.map.setLayoutProperty('layer-precip', 'visibility', vis);
+          break;
+        case 'cloud':
+          this.map.setLayoutProperty('layer-cloud', 'visibility', vis);
+          break;
+        case 'wind':
+          this.map.setLayoutProperty('layer-wind', 'visibility', vis);
+          this.map.setLayoutProperty(
+            'layer-wind-arrows',
+            'visibility',
+            visible && showWindArrows ? 'visible' : 'none'
+          );
+          break;
       }
     });
   }
@@ -486,17 +681,20 @@ export class MapController {
   setLayerOpacity(id: LayerId, opacity: number): void {
     const clamped = Math.max(0, Math.min(1, opacity));
     this.whenReady(() => {
-      if (id === 'slope') {
-        this.map.setPaintProperty('layer-slope', 'raster-opacity', clamped);
-      } else if (id === 'avalanche') {
-        this.map.setPaintProperty('layer-avalanche-fill', 'fill-opacity', clamped * 0.72);
-        this.map.setPaintProperty('layer-avalanche-outline', 'line-opacity', Math.min(0.85, clamped));
-      } else if (id === 'snow') {
-        this.map.setPaintProperty('layer-snow', 'raster-opacity', clamped);
-      } else if (id === 'cloud') {
-        this.map.setPaintProperty('layer-cloud', 'raster-opacity', clamped);
-      } else if (id === 'wind') {
-        this.map.setPaintProperty('layer-wind', 'raster-opacity', clamped);
+      if (id === 'avalanche-official') {
+        this.map.setPaintProperty('layer-avalanche-official-fill', 'fill-opacity', clamped * 0.72);
+        this.map.setPaintProperty('layer-avalanche-official-outline', 'line-opacity', Math.min(0.85, clamped));
+      } else {
+        this.map.setPaintProperty(`layer-${id}`, 'raster-opacity', clamped);
+      }
+    });
+  }
+
+  refreshSlabsSource(version: number): void {
+    this.whenReady(() => {
+      const src = this.map.getSource('slabs') as RasterTileSource | undefined;
+      if (src && typeof src.setTiles === 'function') {
+        src.setTiles([`slabs://v${version}/{z}/{x}/{y}`]);
       }
     });
   }
@@ -505,21 +703,20 @@ export class MapController {
     fc: GeoJsonFeatureCollection<GeoJsonGeometry, EawsRegionProperties>
   ): void {
     this.whenReady(() => {
-      const src = this.map.getSource('avalanche') as GeoJSONSource | undefined;
+      const src = this.map.getSource('avalanche-official') as GeoJSONSource | undefined;
       src?.setData(fc as unknown as Parameters<GeoJSONSource['setData']>[0]);
     });
   }
 
-  setWeatherOverlay(layer: 'snow' | 'cloud' | 'wind', overlay: RenderedWeatherOverlay): void {
+  setWeatherOverlay(layer: WeatherLayerId, overlay: RenderedWeatherOverlay): void {
     this.whenReady(() => {
-      const srcId = `weather-${layer}`;
-      const imgSrc = this.map.getSource(srcId) as ImageSource | undefined;
+      const imgSrc = this.map.getSource(`weather-${layer}`) as ImageSource | undefined;
       imgSrc?.updateImage({
         url: overlay.dataUrl,
         coordinates: overlay.coordinates,
       });
 
-      if (layer === 'snow') {
+      if (layer === 'snow-height') {
         const lblSrc = this.map.getSource('snow-labels') as GeoJSONSource | undefined;
         lblSrc?.setData(overlay.snowLabels as unknown as Parameters<GeoJSONSource['setData']>[0]);
       } else if (layer === 'wind') {
@@ -529,21 +726,20 @@ export class MapController {
     });
   }
 
-  setInspectorPin(lng: number | null, lat: number | null): void {
+  setPin(lng: number | null, lat: number | null): void {
     if (lng === null || lat === null) {
-      this.inspectorMarker?.remove();
-      this.inspectorMarker = null;
+      this.pinMarker?.remove();
+      this.pinMarker = null;
       return;
     }
-
-    if (!this.inspectorMarker) {
+    if (!this.pinMarker) {
       const el = document.createElement('div');
-      el.className = 'inspector-pin';
-      this.inspectorMarker = new Marker({ element: el })
+      el.className = 'pin-marker';
+      this.pinMarker = new Marker({ element: el, anchor: 'bottom' })
         .setLngLat([lng, lat])
         .addTo(this.map);
     } else {
-      this.inspectorMarker.setLngLat([lng, lat]);
+      this.pinMarker.setLngLat([lng, lat]);
     }
   }
 
@@ -577,28 +773,26 @@ export class MapController {
       if (i === 0) el.classList.add('start');
       else if (i === waypoints.length - 1 && waypoints.length > 1) el.classList.add('end');
       el.textContent = String(i + 1);
-      const marker = new Marker({ element: el })
-        .setLngLat([wp.lng, wp.lat])
-        .addTo(this.map);
+      const marker = new Marker({ element: el }).setLngLat([wp.lng, wp.lat]).addTo(this.map);
       this.waypointMarkers.push(marker);
     });
   }
 
-  setProfileHoverPoint(lng: number | null, lat: number | null): void {
-    if (lng === null || lat === null) {
-      this.profileHoverMarker?.remove();
-      this.profileHoverMarker = null;
+  fitTour(waypoints: TourWaypoint[]): void {
+    if (waypoints.length === 0) return;
+    if (waypoints.length === 1) {
+      this.flyTo(waypoints[0].lng, waypoints[0].lat, 12.8);
       return;
     }
-    if (!this.profileHoverMarker) {
-      const el = document.createElement('div');
-      el.className = 'profile-hover-pin';
-      this.profileHoverMarker = new Marker({ element: el })
-        .setLngLat([lng, lat])
-        .addTo(this.map);
-    } else {
-      this.profileHoverMarker.setLngLat([lng, lat]);
-    }
+    const lngs = waypoints.map((w) => w.lng);
+    const lats = waypoints.map((w) => w.lat);
+    this.map.fitBounds(
+      [
+        [Math.min(...lngs), Math.min(...lats)],
+        [Math.max(...lngs), Math.max(...lats)],
+      ],
+      { padding: 70, duration: 800, maxZoom: 14 }
+    );
   }
 
   getViewState() {

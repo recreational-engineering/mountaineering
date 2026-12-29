@@ -1,30 +1,61 @@
-import { ALPS_WEATHER_BBOX } from '../config/alps';
+import { ALPS_WEATHER_BBOX, formatLocalDate } from '../config/alps';
 import {
-  cloudCoverToRgba,
+  cloudPinOffsetToRgba,
+  cloudTotalToRgba,
+  groundTempToRgba,
+  precipitationToRgba,
   snowHeightToRgba,
+  snowQualityToRgba,
   windSpeedToRgba,
   type Rgba,
 } from '../config/scales';
 import type {
-  CloudAltitude,
   GeoJsonFeature,
   GeoJsonFeatureCollection,
   WeatherGrid,
   WeatherGridPoint,
+  WeatherLayerId,
   WeatherPointSample,
+  WorkerSnowGrid,
 } from '../types';
+import { deriveSnowQualitySeries, snowQualityLabel } from './snow-quality';
 
 const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
+const WEATHER_CACHE_KEY = 'mt_weather_cache_v1';
+
+const BASE_GRID_COLS = 8;
+const BASE_GRID_ROWS = 5;
+const REFINED_GRID_COLS = 7;
+const REFINED_GRID_ROWS = 5;
+
+const STD_ATMOS_HEIGHTS_M = [760, 1460, 2470, 3010, 4200, 5570] as const;
+
 const HOURLY_VARS = [
+  'temperature_2m',
+  'soil_temperature_0cm',
+  'precipitation',
+  'rain',
+  'snowfall',
   'snow_depth',
+  'wind_speed_10m',
+  'wind_gusts_10m',
+  'wind_direction_10m',
   'cloud_cover',
   'cloud_cover_low',
   'cloud_cover_mid',
   'cloud_cover_high',
-  'wind_speed_10m',
-  'wind_gusts_10m',
-  'wind_direction_10m',
-  'temperature_2m',
+  'cloud_cover_925hPa',
+  'cloud_cover_850hPa',
+  'cloud_cover_750hPa',
+  'cloud_cover_700hPa',
+  'cloud_cover_600hPa',
+  'cloud_cover_500hPa',
+  'geopotential_height_925hPa',
+  'geopotential_height_850hPa',
+  'geopotential_height_750hPa',
+  'geopotential_height_700hPa',
+  'geopotential_height_600hPa',
+  'geopotential_height_500hPa',
   'freezing_level_height',
 ].join(',');
 
@@ -34,17 +65,76 @@ interface OpenMeteoResponse {
   elevation?: number;
   hourly: {
     time: string[];
+    temperature_2m?: Array<number | null>;
+    soil_temperature_0cm?: Array<number | null>;
+    precipitation?: Array<number | null>;
+    rain?: Array<number | null>;
+    snowfall?: Array<number | null>;
     snow_depth?: Array<number | null>;
+    wind_speed_10m?: Array<number | null>;
+    wind_gusts_10m?: Array<number | null>;
+    wind_direction_10m?: Array<number | null>;
     cloud_cover?: Array<number | null>;
     cloud_cover_low?: Array<number | null>;
     cloud_cover_mid?: Array<number | null>;
     cloud_cover_high?: Array<number | null>;
-    wind_speed_10m?: Array<number | null>;
-    wind_gusts_10m?: Array<number | null>;
-    wind_direction_10m?: Array<number | null>;
-    temperature_2m?: Array<number | null>;
+    cloud_cover_925hPa?: Array<number | null>;
+    cloud_cover_850hPa?: Array<number | null>;
+    cloud_cover_750hPa?: Array<number | null>;
+    cloud_cover_700hPa?: Array<number | null>;
+    cloud_cover_600hPa?: Array<number | null>;
+    cloud_cover_500hPa?: Array<number | null>;
+    geopotential_height_925hPa?: Array<number | null>;
+    geopotential_height_850hPa?: Array<number | null>;
+    geopotential_height_750hPa?: Array<number | null>;
+    geopotential_height_700hPa?: Array<number | null>;
+    geopotential_height_600hPa?: Array<number | null>;
+    geopotential_height_500hPa?: Array<number | null>;
     freezing_level_height?: Array<number | null>;
   };
+}
+
+interface SerializedGridPoint {
+  lng: number;
+  lat: number;
+  el: number;
+  sd: number[];
+  sf: number[];
+  ct: number[];
+  cl: number[];
+  cm: number[];
+  ch: number[];
+  c925: number[];
+  c850: number[];
+  c750: number[];
+  c700: number[];
+  c600: number[];
+  c500: number[];
+  g925: number[];
+  g850: number[];
+  g750: number[];
+  g700: number[];
+  g600: number[];
+  g500: number[];
+  ws: number[];
+  wg: number[];
+  wd: number[];
+  t2: number[];
+  gt: number[];
+  pr: number[];
+  rn: number[];
+  fl: number[];
+}
+
+interface SerializedWeatherGrid {
+  v: 1;
+  id: string;
+  bbox: [number, number, number, number];
+  cols: number;
+  rows: number;
+  times: string[];
+  fetchedAt: number;
+  points: SerializedGridPoint[];
 }
 
 export interface RenderedWeatherOverlay {
@@ -54,43 +144,101 @@ export interface RenderedWeatherOverlay {
   windArrows: GeoJsonFeatureCollection;
 }
 
-function toFloat32(arr: Array<number | null> | undefined, scale = 1): Float32Array {
-  if (!arr) return new Float32Array(0);
-  const out = new Float32Array(arr.length);
-  for (let i = 0; i < arr.length; i++) {
+function toFloat32(arr: Array<number | null> | undefined, length: number, scale = 1): Float32Array {
+  const out = new Float32Array(length);
+  if (!arr) return out;
+  const n = Math.min(length, arr.length);
+  for (let i = 0; i < n; i++) {
     const v = arr[i];
     out[i] = v === null || v === undefined || !Number.isFinite(v) ? 0 : v * scale;
   }
   return out;
 }
 
-function normalizeGridPoint(raw: OpenMeteoResponse, fallbackLng: number, fallbackLat: number): WeatherGridPoint {
+function toFloat32WithFallback(
+  primary: Array<number | null> | undefined,
+  fallback: Float32Array,
+  length: number
+): Float32Array {
+  const out = new Float32Array(length);
+  for (let i = 0; i < length; i++) {
+    const v = primary?.[i];
+    if (v !== null && v !== undefined && Number.isFinite(v)) {
+      out[i] = v;
+    } else {
+      out[i] = fallback[i] ?? 0;
+    }
+  }
+  return out;
+}
+
+function normalizeGridPoint(
+  raw: OpenMeteoResponse,
+  fallbackLng: number,
+  fallbackLat: number
+): WeatherGridPoint {
   const h = raw.hourly;
+  const times = h.time ?? [];
+  const len = times.length;
+
+  const snowDepthCm = toFloat32(h.snow_depth, len, 100); // Open-Meteo returns meters -> cm
+  const snowfallCm = toFloat32(h.snowfall, len, 1); // Open-Meteo returns cm
+  const precipMm = toFloat32(h.precipitation, len, 1);
+  const rainMm = toFloat32(h.rain, len, 1);
+  const temperatureC = toFloat32(h.temperature_2m, len, 1);
+  const groundTempC = toFloat32WithFallback(h.soil_temperature_0cm, temperatureC, len);
+
+  const derived = deriveSnowQualitySeries(snowDepthCm, snowfallCm, rainMm, temperatureC);
+
   return {
     lng: Number.isFinite(raw.longitude) ? raw.longitude : fallbackLng,
     lat: Number.isFinite(raw.latitude) ? raw.latitude : fallbackLat,
     elevation: Number.isFinite(raw.elevation) ? (raw.elevation as number) : 0,
-    times: h.time ?? [],
-    snowDepthCm: toFloat32(h.snow_depth, 100), // Open-Meteo returns meters -> cm
-    cloudTotal: toFloat32(h.cloud_cover),
-    cloudLow: toFloat32(h.cloud_cover_low),
-    cloudMid: toFloat32(h.cloud_cover_mid),
-    cloudHigh: toFloat32(h.cloud_cover_high),
-    windSpeedKmh: toFloat32(h.wind_speed_10m),
-    windGustsKmh: toFloat32(h.wind_gusts_10m),
-    windDirectionDeg: toFloat32(h.wind_direction_10m),
-    temperatureC: toFloat32(h.temperature_2m),
-    freezingLevelM: toFloat32(h.freezing_level_height),
+    times,
+    snowDepthCm,
+    snowfallCm,
+    cloudTotal: toFloat32(h.cloud_cover, len),
+    cloudLow: toFloat32(h.cloud_cover_low, len),
+    cloudMid: toFloat32(h.cloud_cover_mid, len),
+    cloudHigh: toFloat32(h.cloud_cover_high, len),
+    cloud925: toFloat32(h.cloud_cover_925hPa, len),
+    cloud850: toFloat32(h.cloud_cover_850hPa, len),
+    cloud750: toFloat32(h.cloud_cover_750hPa, len),
+    cloud700: toFloat32(h.cloud_cover_700hPa, len),
+    cloud600: toFloat32(h.cloud_cover_600hPa, len),
+    cloud500: toFloat32(h.cloud_cover_500hPa, len),
+    gh925: toFloat32(h.geopotential_height_925hPa, len),
+    gh850: toFloat32(h.geopotential_height_850hPa, len),
+    gh750: toFloat32(h.geopotential_height_750hPa, len),
+    gh700: toFloat32(h.geopotential_height_700hPa, len),
+    gh600: toFloat32(h.geopotential_height_600hPa, len),
+    gh500: toFloat32(h.geopotential_height_500hPa, len),
+    windSpeedKmh: toFloat32(h.wind_speed_10m, len),
+    windGustsKmh: toFloat32(h.wind_gusts_10m, len),
+    windDirectionDeg: toFloat32(h.wind_direction_10m, len),
+    temperatureC,
+    groundTempC,
+    precipMm,
+    rainMm,
+    freezingLevelM: toFloat32(h.freezing_level_height, len),
+    snowQuality: derived.snowQuality,
+    snowAgeHours: derived.snowAgeHours,
+    freshSnow24hCm: derived.freshSnow24hCm,
+    freshSnow72hCm: derived.freshSnow72hCm,
   };
 }
 
-function buildCoords(bbox: [number, number, number, number], cols: number, rows: number): Array<{ lat: number; lng: number }> {
+function buildCoords(
+  bbox: [number, number, number, number],
+  cols: number,
+  rows: number
+): Array<{ lat: number; lng: number }> {
   const [west, south, east, north] = bbox;
   const pts: Array<{ lat: number; lng: number }> = [];
   for (let r = 0; r < rows; r++) {
-    const lat = south + ((north - south) * r) / (rows - 1);
+    const lat = rows > 1 ? south + ((north - south) * r) / (rows - 1) : (south + north) / 2;
     for (let c = 0; c < cols; c++) {
-      const lng = west + ((east - west) * c) / (cols - 1);
+      const lng = cols > 1 ? west + ((east - west) * c) / (cols - 1) : (west + east) / 2;
       pts.push({
         lat: Number(lat.toFixed(4)),
         lng: Number(lng.toFixed(4)),
@@ -98,6 +246,87 @@ function buildCoords(bbox: [number, number, number, number], cols: number, rows:
     }
   }
   return pts;
+}
+
+/**
+ * Estimates dominant cloud altitude (meters ASL) from Open-Meteo pressure-level cloud layers
+ * (925, 850, 750, 700, 600, 500 hPa) and their geopotential heights.
+ * Returns null if total cloud cover < 10%.
+ */
+export function estimateDominantCloudAltitudeM(
+  pt: WeatherGridPoint,
+  hourIdx: number
+): number | null {
+  const maxLen = Math.max(pt.times.length, pt.cloudTotal.length);
+  if (maxLen === 0) return null;
+  const idx = Math.min(Math.max(0, hourIdx), maxLen - 1);
+
+  const cloudTotal = pt.cloudTotal[idx] ?? 0;
+  if (!Number.isFinite(cloudTotal) || cloudTotal < 10) {
+    return null;
+  }
+
+  const levelClouds = [
+    pt.cloud925[idx] ?? 0,
+    pt.cloud850[idx] ?? 0,
+    pt.cloud750[idx] ?? 0,
+    pt.cloud700[idx] ?? 0,
+    pt.cloud600[idx] ?? 0,
+    pt.cloud500[idx] ?? 0,
+  ];
+
+  const levelHeights = [
+    pt.gh925[idx] ?? 0,
+    pt.gh850[idx] ?? 0,
+    pt.gh750[idx] ?? 0,
+    pt.gh700[idx] ?? 0,
+    pt.gh600[idx] ?? 0,
+    pt.gh500[idx] ?? 0,
+  ];
+
+  let weightSum = 0;
+  let weightedAltSum = 0;
+  let bestCloud = 0;
+  let bestAlt = 0;
+
+  for (let i = 0; i < 6; i++) {
+    const c = Number.isFinite(levelClouds[i]) ? Math.max(0, levelClouds[i]) : 0;
+    const rawH = levelHeights[i];
+    const h = Number.isFinite(rawH) && rawH > 0 ? rawH : STD_ATMOS_HEIGHTS_M[i];
+
+    if (c >= 15) {
+      weightSum += c;
+      weightedAltSum += c * h;
+    }
+    if (c > bestCloud) {
+      bestCloud = c;
+      bestAlt = h;
+    }
+  }
+
+  if (weightSum > 0) {
+    return weightedAltSum / weightSum;
+  }
+
+  if (bestCloud > 0) {
+    return bestAlt;
+  }
+
+  // Fallback to low / mid / high cloud layers if pressure-level fields are all 0
+  const low = Number.isFinite(pt.cloudLow[idx]) ? Math.max(0, pt.cloudLow[idx]) : 0;
+  const mid = Number.isFinite(pt.cloudMid[idx]) ? Math.max(0, pt.cloudMid[idx]) : 0;
+  const high = Number.isFinite(pt.cloudHigh[idx]) ? Math.max(0, pt.cloudHigh[idx]) : 0;
+  const lmhSum = low + mid + high;
+  if (lmhSum > 0) {
+    return (low * 1400 + mid * 3600 + high * 6800) / lmhSum;
+  }
+
+  return 3000;
+}
+
+function clampIdx(hourIdx: number, len: number): number {
+  if (len <= 0) return 0;
+  return Math.min(len - 1, Math.max(0, hourIdx));
 }
 
 function sampleField(
@@ -108,8 +337,8 @@ function sampleField(
   lat: number
 ): number {
   const [west, south, east, north] = grid.bbox;
-  const u = Math.max(0, Math.min(1, (lng - west) / (east - west)));
-  const v = Math.max(0, Math.min(1, (lat - south) / (north - south)));
+  const u = east === west ? 0 : Math.max(0, Math.min(1, (lng - west) / (east - west)));
+  const v = north === south ? 0 : Math.max(0, Math.min(1, (lat - south) / (north - south)));
 
   const x = u * (grid.cols - 1);
   const y = v * (grid.rows - 1);
@@ -123,7 +352,7 @@ function sampleField(
   const val = (r: number, c: number) => {
     const arr = accessor(grid.points[r * grid.cols + c]);
     if (arr.length === 0) return 0;
-    return arr[Math.min(arr.length - 1, Math.max(0, hourIdx))];
+    return arr[clampIdx(hourIdx, arr.length)];
   };
 
   const v00 = val(r0, c0);
@@ -139,41 +368,97 @@ function sampleField(
   );
 }
 
+function sampleCloudAltitude(
+  grid: WeatherGrid,
+  hourIdx: number,
+  lng: number,
+  lat: number
+): { cloudPct: number; cloudAltM: number | null } {
+  const cloudPct = sampleField(grid, (p) => p.cloudTotal, hourIdx, lng, lat);
+  if (cloudPct < 10) {
+    return { cloudPct, cloudAltM: null };
+  }
+
+  const [west, south, east, north] = grid.bbox;
+  const u = east === west ? 0 : Math.max(0, Math.min(1, (lng - west) / (east - west)));
+  const v = north === south ? 0 : Math.max(0, Math.min(1, (lat - south) / (north - south)));
+
+  const x = u * (grid.cols - 1);
+  const y = v * (grid.rows - 1);
+  const c0 = Math.floor(x);
+  const r0 = Math.floor(y);
+  const c1 = Math.min(grid.cols - 1, c0 + 1);
+  const r1 = Math.min(grid.rows - 1, r0 + 1);
+  const fx = x - c0;
+  const fy = y - r0;
+
+  const corners: Array<{ pt: WeatherGridPoint; w: number }> = [
+    { pt: grid.points[r0 * grid.cols + c0], w: (1 - fx) * (1 - fy) },
+    { pt: grid.points[r0 * grid.cols + c1], w: fx * (1 - fy) },
+    { pt: grid.points[r1 * grid.cols + c0], w: (1 - fx) * fy },
+    { pt: grid.points[r1 * grid.cols + c1], w: fx * fy },
+  ];
+
+  let wSum = 0;
+  let altSum = 0;
+  for (const corner of corners) {
+    const alt = estimateDominantCloudAltitudeM(corner.pt, hourIdx);
+    if (alt !== null && Number.isFinite(alt)) {
+      wSum += corner.w;
+      altSum += corner.w * alt;
+    }
+  }
+
+  return {
+    cloudPct,
+    cloudAltM: wSum > 0 ? altSum / wSum : null,
+  };
+}
+
 function sampleAngleDeg(grid: WeatherGrid, hourIdx: number, lng: number, lat: number): number {
+  const [west, south, east, north] = grid.bbox;
+  const u = east === west ? 0 : Math.max(0, Math.min(1, (lng - west) / (east - west)));
+  const v = north === south ? 0 : Math.max(0, Math.min(1, (lat - south) / (north - south)));
+
+  const x = u * (grid.cols - 1);
+  const y = v * (grid.rows - 1);
+  const c0 = Math.floor(x);
+  const r0 = Math.floor(y);
+  const c1 = Math.min(grid.cols - 1, c0 + 1);
+  const r1 = Math.min(grid.rows - 1, r0 + 1);
+  const fx = x - c0;
+  const fy = y - r0;
+
   const rad = Math.PI / 180;
-  const sinAvg = sampleField(
-    grid,
-    (p) => Float32Array.from(p.windDirectionDeg, (d) => Math.sin(d * rad)),
-    hourIdx,
-    lng,
-    lat
-  );
-  const cosAvg = sampleField(
-    grid,
-    (p) => Float32Array.from(p.windDirectionDeg, (d) => Math.cos(d * rad)),
-    hourIdx,
-    lng,
-    lat
-  );
+  const cornerDeg = (r: number, c: number) => {
+    const arr = grid.points[r * grid.cols + c].windDirectionDeg;
+    if (arr.length === 0) return 0;
+    return arr[clampIdx(hourIdx, arr.length)] * rad;
+  };
+
+  const d00 = cornerDeg(r0, c0);
+  const d10 = cornerDeg(r0, c1);
+  const d01 = cornerDeg(r1, c0);
+  const d11 = cornerDeg(r1, c1);
+
+  const w00 = (1 - fx) * (1 - fy);
+  const w10 = fx * (1 - fy);
+  const w01 = (1 - fx) * fy;
+  const w11 = fx * fy;
+
+  const sinAvg = Math.sin(d00) * w00 + Math.sin(d10) * w10 + Math.sin(d01) * w01 + Math.sin(d11) * w11;
+  const cosAvg = Math.cos(d00) * w00 + Math.cos(d10) * w10 + Math.cos(d01) * w01 + Math.cos(d11) * w11;
+
   let deg = (Math.atan2(sinAvg, cosAvg) * 180) / Math.PI;
   if (deg < 0) deg += 360;
   return deg;
 }
 
-function getCloudAccessor(altitude: CloudAltitude): (pt: WeatherGridPoint) => Float32Array {
-  switch (altitude) {
-    case 'low':
-      return (p) => p.cloudLow;
-    case 'mid':
-      return (p) => p.cloudMid;
-    case 'high':
-      return (p) => p.cloudHigh;
-    default:
-      return (p) => p.cloudTotal;
-  }
-}
-
-export function bboxContains(bbox: [number, number, number, number], lng: number, lat: number): boolean {
+export function bboxContains(
+  bbox: [number, number, number, number],
+  lng: number,
+  lat: number
+): boolean {
   return lng >= bbox[0] && lng <= bbox[2] && lat >= bbox[1] && lat <= bbox[3];
 }
 
@@ -189,6 +474,56 @@ export function bboxToImageCoords(
   ];
 }
 
+export function getAvailableDatesFromTimes(
+  times: string[],
+  todayStr: string = formatLocalDate(new Date())
+): string[] {
+  const allDates = new Set<string>();
+  const currentOrFuture = new Set<string>();
+
+  for (const t of times) {
+    if (t.length >= 10) {
+      const d = t.slice(0, 10);
+      allDates.add(d);
+      if (d >= todayStr) {
+        currentOrFuture.add(d);
+      }
+    }
+  }
+
+  const chosen = currentOrFuture.size > 0 ? currentOrFuture : allDates;
+  return Array.from(chosen).sort();
+}
+
+export function findHourIndexInTimes(times: string[], dateStr: string, hour: number): number {
+  if (times.length === 0) return 0;
+  const clampedHour = Math.max(0, Math.min(23, Math.round(hour)));
+  const hh = String(clampedHour).padStart(2, '0');
+  const prefix = `${dateStr}T${hh}`;
+
+  for (let i = 0; i < times.length; i++) {
+    if (times[i].startsWith(prefix)) {
+      return i;
+    }
+  }
+
+  const targetMs = Date.parse(`${prefix}:00`);
+  if (!Number.isFinite(targetMs)) return 0;
+
+  let bestIdx = 0;
+  let bestDiff = Infinity;
+  for (let i = 0; i < times.length; i++) {
+    const ms = Date.parse(times[i]);
+    if (!Number.isFinite(ms)) continue;
+    const diff = Math.abs(ms - targetMs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 function renderGridToDataUrl(
   grid: WeatherGrid,
   hourIdx: number,
@@ -197,6 +532,7 @@ function renderGridToDataUrl(
   width = 220,
   height = 140
 ): string {
+  if (typeof document === 'undefined') return '';
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -206,15 +542,13 @@ function renderGridToDataUrl(
   const img = ctx.createImageData(width, height);
   const data = img.data;
 
-  // Pre-extract current hour scalar grid for fast inner-loop interpolation
   const values = new Float32Array(grid.cols * grid.rows);
   for (let i = 0; i < grid.points.length; i++) {
     const arr = accessor(grid.points[i]);
-    values[i] = arr.length === 0 ? 0 : arr[Math.min(arr.length - 1, Math.max(0, hourIdx))];
+    values[i] = arr.length === 0 ? 0 : arr[clampIdx(hourIdx, arr.length)];
   }
 
   for (let py = 0; py < height; py++) {
-    // Canvas y=0 is north (row max)
     const v = 1 - py / (height - 1);
     const fyGrid = v * (grid.rows - 1);
     const r0 = Math.floor(fyGrid);
@@ -252,7 +586,108 @@ function renderGridToDataUrl(
   return canvas.toDataURL('image/png');
 }
 
-function buildOverlayFeatures(grid: WeatherGrid, hourIdx: number): {
+function renderPinCloudToDataUrl(
+  grid: WeatherGrid,
+  hourIdx: number,
+  pinGroundAltM: number,
+  width = 220,
+  height = 140
+): string {
+  if (typeof document === 'undefined') return '';
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+
+  const count = grid.cols * grid.rows;
+  const cloudPctGrid = new Float32Array(count);
+  const cloudAltGrid = new Float32Array(count);
+
+  for (let i = 0; i < grid.points.length; i++) {
+    const pt = grid.points[i];
+    const idx = clampIdx(hourIdx, pt.cloudTotal.length);
+    cloudPctGrid[i] = pt.cloudTotal[idx] ?? 0;
+    const alt = estimateDominantCloudAltitudeM(pt, hourIdx);
+    cloudAltGrid[i] = alt === null ? Number.NaN : alt;
+  }
+
+  for (let py = 0; py < height; py++) {
+    const v = 1 - py / (height - 1);
+    const fyGrid = v * (grid.rows - 1);
+    const r0 = Math.floor(fyGrid);
+    const r1 = Math.min(grid.rows - 1, r0 + 1);
+    const fy = fyGrid - r0;
+
+    for (let px = 0; px < width; px++) {
+      const u = px / (width - 1);
+      const fxGrid = u * (grid.cols - 1);
+      const c0 = Math.floor(fxGrid);
+      const c1 = Math.min(grid.cols - 1, c0 + 1);
+      const fx = fxGrid - c0;
+
+      const i00 = r0 * grid.cols + c0;
+      const i10 = r0 * grid.cols + c1;
+      const i01 = r1 * grid.cols + c0;
+      const i11 = r1 * grid.cols + c1;
+
+      const w00 = (1 - fx) * (1 - fy);
+      const w10 = fx * (1 - fy);
+      const w01 = (1 - fx) * fy;
+      const w11 = fx * fy;
+
+      const cloudPct =
+        cloudPctGrid[i00] * w00 +
+        cloudPctGrid[i10] * w10 +
+        cloudPctGrid[i01] * w01 +
+        cloudPctGrid[i11] * w11;
+
+      let rgba: Rgba = [0, 0, 0, 0];
+      if (cloudPct >= 10) {
+        let wSum = 0;
+        let altSum = 0;
+        if (Number.isFinite(cloudAltGrid[i00])) {
+          wSum += w00;
+          altSum += cloudAltGrid[i00] * w00;
+        }
+        if (Number.isFinite(cloudAltGrid[i10])) {
+          wSum += w10;
+          altSum += cloudAltGrid[i10] * w10;
+        }
+        if (Number.isFinite(cloudAltGrid[i01])) {
+          wSum += w01;
+          altSum += cloudAltGrid[i01] * w01;
+        }
+        if (Number.isFinite(cloudAltGrid[i11])) {
+          wSum += w11;
+          altSum += cloudAltGrid[i11] * w11;
+        }
+
+        if (wSum > 0) {
+          const offsetM = altSum / wSum - pinGroundAltM;
+          rgba = cloudPinOffsetToRgba(offsetM, cloudPct);
+        }
+      }
+
+      const offset = (py * width + px) * 4;
+      data[offset] = rgba[0];
+      data[offset + 1] = rgba[1];
+      data[offset + 2] = rgba[2];
+      data[offset + 3] = rgba[3];
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+function buildOverlayFeatures(
+  grid: WeatherGrid,
+  hourIdx: number
+): {
   snowLabels: GeoJsonFeatureCollection;
   windArrows: GeoJsonFeatureCollection;
 } {
@@ -260,7 +695,7 @@ function buildOverlayFeatures(grid: WeatherGrid, hourIdx: number): {
   const windFeatures: GeoJsonFeature[] = [];
 
   for (const pt of grid.points) {
-    const idx = Math.min(Math.max(0, hourIdx), Math.max(0, pt.times.length - 1));
+    const idx = clampIdx(hourIdx, Math.max(pt.times.length, pt.snowDepthCm.length));
     const snowCm = Math.round(pt.snowDepthCm[idx] ?? 0);
     const windSpeed = Math.round(pt.windSpeedKmh[idx] ?? 0);
     const windFromDeg = pt.windDirectionDeg[idx] ?? 0;
@@ -295,6 +730,216 @@ function buildOverlayFeatures(grid: WeatherGrid, hourIdx: number): {
   };
 }
 
+export function computeGridViewportRange(
+  grid: WeatherGrid,
+  layer: WeatherLayerId,
+  hourIdx: number,
+  viewportBbox: [number, number, number, number],
+  pinGroundAltM: number | null
+): { min: number; max: number } | null {
+  const west = Math.max(viewportBbox[0], grid.bbox[0]);
+  const south = Math.max(viewportBbox[1], grid.bbox[1]);
+  const east = Math.min(viewportBbox[2], grid.bbox[2]);
+  const north = Math.min(viewportBbox[3], grid.bbox[3]);
+  if (west > east || south > north) return null;
+
+  const sampleCols = 16;
+  const sampleRows = 12;
+  let min = Infinity;
+  let max = -Infinity;
+
+  for (let r = 0; r < sampleRows; r++) {
+    const lat = south + ((north - south) * r) / (sampleRows - 1);
+    for (let c = 0; c < sampleCols; c++) {
+      const lng = west + ((east - west) * c) / (sampleCols - 1);
+      let val: number | null = null;
+
+      switch (layer) {
+        case 'cloud':
+          if (pinGroundAltM === null) {
+            val = sampleField(grid, (p) => p.cloudTotal, hourIdx, lng, lat);
+          } else {
+            const { cloudPct, cloudAltM } = sampleCloudAltitude(grid, hourIdx, lng, lat);
+            if (cloudPct >= 10 && cloudAltM !== null) {
+              val = cloudAltM - pinGroundAltM;
+            }
+          }
+          break;
+        case 'wind':
+          val = sampleField(grid, (p) => p.windSpeedKmh, hourIdx, lng, lat);
+          break;
+        case 'temp':
+          val = sampleField(grid, (p) => p.groundTempC, hourIdx, lng, lat);
+          break;
+        case 'precip':
+          val = sampleField(grid, (p) => p.precipMm, hourIdx, lng, lat);
+          break;
+        case 'snow-height':
+          val = sampleField(grid, (p) => p.snowDepthCm, hourIdx, lng, lat);
+          break;
+        case 'snow-quality':
+          val = sampleField(grid, (p) => p.snowQuality, hourIdx, lng, lat);
+          break;
+      }
+
+      if (val !== null && Number.isFinite(val)) {
+        if (val < min) min = val;
+        if (val > max) max = val;
+      }
+    }
+  }
+
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  return { min, max };
+}
+
+function roundArray(arr: Float32Array, decimals = 1): number[] {
+  const factor = Math.pow(10, decimals);
+  const out = new Array<number>(arr.length);
+  for (let i = 0; i < arr.length; i++) {
+    out[i] = Math.round(arr[i] * factor) / factor;
+  }
+  return out;
+}
+
+function serializeGrid(grid: WeatherGrid): SerializedWeatherGrid {
+  return {
+    v: 1,
+    id: grid.id,
+    bbox: grid.bbox,
+    cols: grid.cols,
+    rows: grid.rows,
+    times: grid.times,
+    fetchedAt: grid.fetchedAt,
+    points: grid.points.map((p) => ({
+      lng: p.lng,
+      lat: p.lat,
+      el: Math.round(p.elevation),
+      sd: roundArray(p.snowDepthCm, 1),
+      sf: roundArray(p.snowfallCm, 1),
+      ct: roundArray(p.cloudTotal, 0),
+      cl: roundArray(p.cloudLow, 0),
+      cm: roundArray(p.cloudMid, 0),
+      ch: roundArray(p.cloudHigh, 0),
+      c925: roundArray(p.cloud925, 0),
+      c850: roundArray(p.cloud850, 0),
+      c750: roundArray(p.cloud750, 0),
+      c700: roundArray(p.cloud700, 0),
+      c600: roundArray(p.cloud600, 0),
+      c500: roundArray(p.cloud500, 0),
+      g925: roundArray(p.gh925, 0),
+      g850: roundArray(p.gh850, 0),
+      g750: roundArray(p.gh750, 0),
+      g700: roundArray(p.gh700, 0),
+      g600: roundArray(p.gh600, 0),
+      g500: roundArray(p.gh500, 0),
+      ws: roundArray(p.windSpeedKmh, 1),
+      wg: roundArray(p.windGustsKmh, 1),
+      wd: roundArray(p.windDirectionDeg, 0),
+      t2: roundArray(p.temperatureC, 1),
+      gt: roundArray(p.groundTempC, 1),
+      pr: roundArray(p.precipMm, 1),
+      rn: roundArray(p.rainMm, 1),
+      fl: roundArray(p.freezingLevelM, 0),
+    })),
+  };
+}
+
+function deserializeGrid(raw: SerializedWeatherGrid): WeatherGrid | null {
+  if (
+    !raw ||
+    raw.v !== 1 ||
+    !Number.isInteger(raw.cols) ||
+    raw.cols <= 1 ||
+    !Number.isInteger(raw.rows) ||
+    raw.rows <= 1 ||
+    !Array.isArray(raw.bbox) ||
+    raw.bbox.length !== 4 ||
+    !Array.isArray(raw.times) ||
+    raw.times.length === 0 ||
+    !Array.isArray(raw.points) ||
+    raw.points.length !== raw.cols * raw.rows
+  ) {
+    return null;
+  }
+  const points: WeatherGridPoint[] = raw.points.map((p) => {
+    const snowDepthCm = Float32Array.from(p.sd ?? []);
+    const snowfallCm = Float32Array.from(p.sf ?? []);
+    const rainMm = Float32Array.from(p.rn ?? []);
+    const temperatureC = Float32Array.from(p.t2 ?? []);
+    const derived = deriveSnowQualitySeries(snowDepthCm, snowfallCm, rainMm, temperatureC);
+
+    return {
+      lng: p.lng,
+      lat: p.lat,
+      elevation: p.el ?? 0,
+      times: raw.times,
+      snowDepthCm,
+      snowfallCm,
+      cloudTotal: Float32Array.from(p.ct ?? []),
+      cloudLow: Float32Array.from(p.cl ?? []),
+      cloudMid: Float32Array.from(p.cm ?? []),
+      cloudHigh: Float32Array.from(p.ch ?? []),
+      cloud925: Float32Array.from(p.c925 ?? []),
+      cloud850: Float32Array.from(p.c850 ?? []),
+      cloud750: Float32Array.from(p.c750 ?? []),
+      cloud700: Float32Array.from(p.c700 ?? []),
+      cloud600: Float32Array.from(p.c600 ?? []),
+      cloud500: Float32Array.from(p.c500 ?? []),
+      gh925: Float32Array.from(p.g925 ?? []),
+      gh850: Float32Array.from(p.g850 ?? []),
+      gh750: Float32Array.from(p.g750 ?? []),
+      gh700: Float32Array.from(p.g700 ?? []),
+      gh600: Float32Array.from(p.g600 ?? []),
+      gh500: Float32Array.from(p.g500 ?? []),
+      windSpeedKmh: Float32Array.from(p.ws ?? []),
+      windGustsKmh: Float32Array.from(p.wg ?? []),
+      windDirectionDeg: Float32Array.from(p.wd ?? []),
+      temperatureC,
+      groundTempC: Float32Array.from(p.gt ?? p.t2 ?? []),
+      precipMm: Float32Array.from(p.pr ?? []),
+      rainMm,
+      freezingLevelM: Float32Array.from(p.fl ?? []),
+      snowQuality: derived.snowQuality,
+      snowAgeHours: derived.snowAgeHours,
+      freshSnow24hCm: derived.freshSnow24hCm,
+      freshSnow72hCm: derived.freshSnow72hCm,
+    };
+  });
+
+  return {
+    id: raw.id,
+    bbox: raw.bbox,
+    cols: raw.cols,
+    rows: raw.rows,
+    times: raw.times,
+    points,
+    fetchedAt: raw.fetchedAt,
+    isCached: true,
+  };
+}
+
+function saveBaseGridCache(grid: WeatherGrid): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify(serializeGrid(grid)));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+function loadBaseGridCache(): WeatherGrid | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(WEATHER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SerializedWeatherGrid;
+    return deserializeGrid(parsed);
+  } catch {
+    return null;
+  }
+}
+
 export class WeatherService {
   private baseGrid: WeatherGrid | null = null;
   private refinedGrid: WeatherGrid | null = null;
@@ -306,14 +951,32 @@ export class WeatherService {
     return this.baseGrid?.times ?? this.refinedGrid?.times ?? [];
   }
 
+  getAvailableDates(todayStr?: string): string[] {
+    return getAvailableDatesFromTimes(this.getTimes(), todayStr);
+  }
+
+  findHourIndex(dateStr: string, hour: number): number {
+    return findHourIndexInTimes(this.getTimes(), dateStr, hour);
+  }
+
   async ensureBaseGrid(): Promise<WeatherGrid> {
     if (this.baseGrid) return this.baseGrid;
     if (this.basePromise) return this.basePromise;
 
-    this.basePromise = this.fetchGrid('alps-base', ALPS_WEATHER_BBOX, 9, 5)
+    this.basePromise = this.fetchGrid('alps-base', ALPS_WEATHER_BBOX, BASE_GRID_COLS, BASE_GRID_ROWS)
       .then((grid) => {
         this.baseGrid = grid;
+        saveBaseGridCache(grid);
         return grid;
+      })
+      .catch((err) => {
+        const cached = loadBaseGridCache();
+        if (cached) {
+          cached.isCached = true;
+          this.baseGrid = cached;
+          return cached;
+        }
+        throw err;
       })
       .finally(() => {
         this.basePromise = null;
@@ -322,7 +985,14 @@ export class WeatherService {
     return this.basePromise;
   }
 
-  async fetchRefinedGrid(bbox: [number, number, number, number]): Promise<WeatherGrid> {
+  async fetchRefinedGrid(
+    bbox: [number, number, number, number],
+    zoom?: number
+  ): Promise<WeatherGrid> {
+    if (zoom !== undefined && zoom < 9) {
+      return this.ensureBaseGrid();
+    }
+
     const q = (n: number) => Math.round(n * 10) / 10;
     const clamped: [number, number, number, number] = [
       Math.max(ALPS_WEATHER_BBOX[0] - 0.5, q(bbox[0])),
@@ -342,18 +1012,40 @@ export class WeatherService {
       return existing;
     }
 
-    const grid = await this.fetchGrid(key, clamped, 7, 5);
-    if (this.refinedCache.size > 12) {
-      const oldest = this.refinedCache.keys().next().value;
-      if (oldest) this.refinedCache.delete(oldest);
+    try {
+      const grid = await this.fetchGrid(key, clamped, REFINED_GRID_COLS, REFINED_GRID_ROWS);
+      if (this.refinedCache.size > 12) {
+        const oldest = this.refinedCache.keys().next().value;
+        if (oldest) this.refinedCache.delete(oldest);
+      }
+      this.refinedCache.set(key, grid);
+      this.refinedGrid = grid;
+      return grid;
+    } catch {
+      return this.ensureBaseGrid();
     }
-    this.refinedCache.set(key, grid);
-    this.refinedGrid = grid;
-    return grid;
   }
 
   getActiveGrid(): WeatherGrid | null {
     return this.refinedGrid ?? this.baseGrid;
+  }
+
+  getWorkerSnowGrid(hourIdx: number): WorkerSnowGrid | null {
+    const grid = this.getActiveGrid();
+    if (!grid) return null;
+
+    const snowDepthCm = new Float32Array(grid.cols * grid.rows);
+    for (let i = 0; i < grid.points.length; i++) {
+      const arr = grid.points[i].snowDepthCm;
+      snowDepthCm[i] = arr.length === 0 ? 0 : arr[clampIdx(hourIdx, arr.length)];
+    }
+
+    return {
+      bbox: [grid.bbox[0], grid.bbox[1], grid.bbox[2], grid.bbox[3]],
+      cols: grid.cols,
+      rows: grid.rows,
+      snowDepthCm,
+    };
   }
 
   private async fetchGrid(
@@ -366,7 +1058,7 @@ export class WeatherService {
     const lats = coords.map((p) => p.lat).join(',');
     const lngs = coords.map((p) => p.lng).join(',');
 
-    const url = `${OPEN_METEO_URL}?latitude=${lats}&longitude=${lngs}&hourly=${HOURLY_VARS}&forecast_days=2&timezone=auto`;
+    const url = `${OPEN_METEO_URL}?latitude=${lats}&longitude=${lngs}&hourly=${HOURLY_VARS}&past_days=4&forecast_days=6&timezone=auto`;
     const res = await fetch(url);
     if (!res.ok) {
       throw new Error(`Open-Meteo HTTP ${res.status}`);
@@ -384,25 +1076,42 @@ export class WeatherService {
       times: points[0]?.times ?? [],
       points,
       fetchedAt: Date.now(),
+      isCached: false,
     };
   }
 
   renderLayer(
-    layer: 'snow' | 'cloud' | 'wind',
+    layer: WeatherLayerId,
     hourIdx: number,
-    cloudAltitude: CloudAltitude = 'total',
+    pinGroundAltM: number | null,
     gridOverride?: WeatherGrid | null
   ): RenderedWeatherOverlay | null {
-    const grid = gridOverride ?? this.baseGrid;
+    const grid = gridOverride ?? this.getActiveGrid();
     if (!grid) return null;
 
     let dataUrl = '';
-    if (layer === 'snow') {
-      dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.snowDepthCm, snowHeightToRgba);
-    } else if (layer === 'cloud') {
-      dataUrl = renderGridToDataUrl(grid, hourIdx, getCloudAccessor(cloudAltitude), cloudCoverToRgba);
-    } else {
-      dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.windSpeedKmh, windSpeedToRgba);
+    switch (layer) {
+      case 'cloud':
+        dataUrl =
+          pinGroundAltM === null
+            ? renderGridToDataUrl(grid, hourIdx, (p) => p.cloudTotal, cloudTotalToRgba)
+            : renderPinCloudToDataUrl(grid, hourIdx, pinGroundAltM);
+        break;
+      case 'wind':
+        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.windSpeedKmh, windSpeedToRgba);
+        break;
+      case 'temp':
+        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.groundTempC, groundTempToRgba);
+        break;
+      case 'precip':
+        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.precipMm, precipitationToRgba);
+        break;
+      case 'snow-height':
+        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.snowDepthCm, snowHeightToRgba);
+        break;
+      case 'snow-quality':
+        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.snowQuality, snowQualityToRgba);
+        break;
     }
 
     const { snowLabels, windArrows } = buildOverlayFeatures(grid, hourIdx);
@@ -414,7 +1123,24 @@ export class WeatherService {
     };
   }
 
-  sampleFromGrid(lng: number, lat: number, hourIdx: number): WeatherPointSample | null {
+  computeViewportRange(
+    layer: WeatherLayerId,
+    hourIdx: number,
+    viewportBbox: [number, number, number, number],
+    pinGroundAltM: number | null,
+    gridOverride?: WeatherGrid | null
+  ): { min: number; max: number } | null {
+    const grid = gridOverride ?? this.getActiveGrid();
+    if (!grid) return null;
+    return computeGridViewportRange(grid, layer, hourIdx, viewportBbox, pinGroundAltM);
+  }
+
+  sampleFromGrid(
+    lng: number,
+    lat: number,
+    hourIdx: number,
+    pinGroundAltM: number | null = null
+  ): WeatherPointSample | null {
     const grid =
       this.refinedGrid && bboxContains(this.refinedGrid.bbox, lng, lat)
         ? this.refinedGrid
@@ -423,54 +1149,101 @@ export class WeatherService {
           : null;
 
     if (!grid) return null;
-    const idx = Math.min(Math.max(0, hourIdx), Math.max(0, grid.times.length - 1));
+    const idx = clampIdx(hourIdx, grid.times.length);
+    const { cloudPct, cloudAltM } = sampleCloudAltitude(grid, idx, lng, lat);
+    const snowQuality = sampleField(grid, (p) => p.snowQuality, idx, lng, lat);
 
     return {
       time: grid.times[idx] ?? '',
       snowDepthCm: sampleField(grid, (p) => p.snowDepthCm, idx, lng, lat),
-      cloudTotal: sampleField(grid, (p) => p.cloudTotal, idx, lng, lat),
+      snowfallCm: sampleField(grid, (p) => p.snowfallCm, idx, lng, lat),
+      cloudTotal: cloudPct,
       cloudLow: sampleField(grid, (p) => p.cloudLow, idx, lng, lat),
       cloudMid: sampleField(grid, (p) => p.cloudMid, idx, lng, lat),
       cloudHigh: sampleField(grid, (p) => p.cloudHigh, idx, lng, lat),
+      cloudAltitudeM: cloudAltM,
+      cloudOffsetFromPinM:
+        cloudAltM !== null && pinGroundAltM !== null ? cloudAltM - pinGroundAltM : null,
       windSpeedKmh: sampleField(grid, (p) => p.windSpeedKmh, idx, lng, lat),
       windGustsKmh: sampleField(grid, (p) => p.windGustsKmh, idx, lng, lat),
       windDirectionDeg: sampleAngleDeg(grid, idx, lng, lat),
       temperatureC: sampleField(grid, (p) => p.temperatureC, idx, lng, lat),
+      groundTempC: sampleField(grid, (p) => p.groundTempC, idx, lng, lat),
+      precipMm: sampleField(grid, (p) => p.precipMm, idx, lng, lat),
+      rainMm: sampleField(grid, (p) => p.rainMm, idx, lng, lat),
       freezingLevelM: sampleField(grid, (p) => p.freezingLevelM, idx, lng, lat),
-      source: 'grid',
+      snowQuality,
+      snowAgeHours: sampleField(grid, (p) => p.snowAgeHours, idx, lng, lat),
+      freshSnow24hCm: sampleField(grid, (p) => p.freshSnow24hCm, idx, lng, lat),
+      freshSnow72hCm: sampleField(grid, (p) => p.freshSnow72hCm, idx, lng, lat),
+      snowQualityLabel: snowQualityLabel(snowQuality),
+      source: grid.isCached ? 'cache' : 'grid',
     };
   }
 
-  async fetchPointWeather(lng: number, lat: number, hourIdx: number): Promise<WeatherPointSample> {
+  async fetchPointWeather(
+    lng: number,
+    lat: number,
+    hourIdx: number,
+    pinGroundAltM: number | null = null
+  ): Promise<WeatherPointSample> {
     const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
     let series = this.pointCache.get(key);
 
     if (!series) {
-      const url = `${OPEN_METEO_URL}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&hourly=${HOURLY_VARS}&forecast_days=2&timezone=auto`;
-      const res = await fetch(url);
-      if (!res.ok) {
-        throw new Error(`Open-Meteo point HTTP ${res.status}`);
+      try {
+        const url = `${OPEN_METEO_URL}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&hourly=${HOURLY_VARS}&past_days=4&forecast_days=6&timezone=auto`;
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`Open-Meteo point HTTP ${res.status}`);
+        }
+        const raw = (await res.json()) as OpenMeteoResponse;
+        const pt = normalizeGridPoint(raw, lng, lat);
+        series = pt.times.map((time, i) => {
+          const cloudAltitudeM = estimateDominantCloudAltitudeM(pt, i);
+          const sq = pt.snowQuality[i] ?? 0;
+          return {
+            time,
+            snowDepthCm: pt.snowDepthCm[i] ?? 0,
+            snowfallCm: pt.snowfallCm[i] ?? 0,
+            cloudTotal: pt.cloudTotal[i] ?? 0,
+            cloudLow: pt.cloudLow[i] ?? 0,
+            cloudMid: pt.cloudMid[i] ?? 0,
+            cloudHigh: pt.cloudHigh[i] ?? 0,
+            cloudAltitudeM,
+            cloudOffsetFromPinM: null,
+            windSpeedKmh: pt.windSpeedKmh[i] ?? 0,
+            windGustsKmh: pt.windGustsKmh[i] ?? 0,
+            windDirectionDeg: pt.windDirectionDeg[i] ?? 0,
+            temperatureC: pt.temperatureC[i] ?? 0,
+            groundTempC: pt.groundTempC[i] ?? 0,
+            precipMm: pt.precipMm[i] ?? 0,
+            rainMm: pt.rainMm[i] ?? 0,
+            freezingLevelM: pt.freezingLevelM[i] ?? 0,
+            snowQuality: sq,
+            snowAgeHours: pt.snowAgeHours[i] ?? 0,
+            freshSnow24hCm: pt.freshSnow24hCm[i] ?? 0,
+            freshSnow72hCm: pt.freshSnow72hCm[i] ?? 0,
+            snowQualityLabel: snowQualityLabel(sq),
+            source: 'point' as const,
+          };
+        });
+        this.pointCache.set(key, series);
+      } catch (err) {
+        const fallback = this.sampleFromGrid(lng, lat, hourIdx, pinGroundAltM);
+        if (fallback) return fallback;
+        throw err;
       }
-      const raw = (await res.json()) as OpenMeteoResponse;
-      const pt = normalizeGridPoint(raw, lng, lat);
-      series = pt.times.map((time, i) => ({
-        time,
-        snowDepthCm: pt.snowDepthCm[i] ?? 0,
-        cloudTotal: pt.cloudTotal[i] ?? 0,
-        cloudLow: pt.cloudLow[i] ?? 0,
-        cloudMid: pt.cloudMid[i] ?? 0,
-        cloudHigh: pt.cloudHigh[i] ?? 0,
-        windSpeedKmh: pt.windSpeedKmh[i] ?? 0,
-        windGustsKmh: pt.windGustsKmh[i] ?? 0,
-        windDirectionDeg: pt.windDirectionDeg[i] ?? 0,
-        temperatureC: pt.temperatureC[i] ?? 0,
-        freezingLevelM: pt.freezingLevelM[i] ?? 0,
-        source: 'point' as const,
-      }));
-      this.pointCache.set(key, series);
     }
 
-    const idx = Math.min(Math.max(0, hourIdx), Math.max(0, series.length - 1));
-    return series[idx];
+    const idx = clampIdx(hourIdx, series.length);
+    const base = series[idx];
+    return {
+      ...base,
+      cloudOffsetFromPinM:
+        base.cloudAltitudeM !== null && pinGroundAltM !== null
+          ? base.cloudAltitudeM - pinGroundAltM
+          : null,
+    };
   }
 }

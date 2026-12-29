@@ -12,14 +12,68 @@ import type {
   GeoJsonFeature,
   GeoJsonFeatureCollection,
   GeoJsonGeometry,
+  SlabsRegionSummary,
 } from '../types';
+
+const CACHE_KEY = 'mt_avalanche_cache_v1';
+const TREELINE_ELEVATION_M = 1900;
+
+const ASPECT_BITS: Record<string, number> = {
+  N: 1,
+  NE: 2,
+  E: 4,
+  SE: 8,
+  S: 16,
+  SW: 32,
+  W: 64,
+  NW: 128,
+};
+
+const ASPECT_ORDER = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+
+export function aspectsToBitmask(aspects: string[]): number {
+  let mask = 0;
+  for (const raw of aspects) {
+    const bit = ASPECT_BITS[raw.trim().toUpperCase()];
+    if (bit !== undefined) {
+      mask |= bit;
+    }
+  }
+  return mask;
+}
+
+export function bitmaskToAspects(mask: number): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < ASPECT_ORDER.length; i++) {
+    if ((mask & (1 << i)) !== 0) {
+      out.push(ASPECT_ORDER[i]);
+    }
+  }
+  return out;
+}
 
 interface CaamlPayload {
   bulletins?: CaamlBulletin[];
 }
 
+interface CaamlDangerRating {
+  mainValue?: string;
+  elevation?: {
+    lowerBound?: string;
+    upperBound?: string;
+  };
+  validTimePeriod?: string;
+  aspects?: string[];
+  customData?: {
+    CH?: {
+      subdivision?: string;
+    };
+  };
+}
+
 interface CaamlBulletin {
   bulletinID?: string;
+  publicationTime?: string;
   validTime?: {
     startTime?: string;
     endTime?: string;
@@ -28,15 +82,7 @@ interface CaamlBulletin {
     regionID?: string;
     name?: string;
   }>;
-  dangerRatings?: Array<{
-    mainValue?: string;
-    elevation?: {
-      lowerBound?: string;
-      upperBound?: string;
-    };
-    validTimePeriod?: string;
-    aspects?: string[];
-  }>;
+  dangerRatings?: CaamlDangerRating[];
   avalancheProblems?: Array<{
     problemType?: string;
     aspects?: string[];
@@ -57,6 +103,63 @@ interface CaamlBulletin {
   };
 }
 
+function parseSubdivision(raw?: string): 'minus' | 'neutral' | 'plus' | undefined {
+  const norm = raw?.trim().toLowerCase();
+  if (norm === 'minus' || norm === 'neutral' || norm === 'plus') {
+    return norm;
+  }
+  return undefined;
+}
+
+function subdivisionOffset(sub?: 'minus' | 'neutral' | 'plus'): number {
+  if (sub === 'minus') return -0.33;
+  if (sub === 'plus') return 0.33;
+  return 0;
+}
+
+function parseElevationBound(bound?: string): number | null {
+  if (!bound) return null;
+  const trimmed = bound.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed === 'treeline') return TREELINE_ELEVATION_M;
+  const num = Number(trimmed);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function extractCriticalElevation(
+  ratings: AvalancheDangerRating[],
+  problems: AvalancheProblem[],
+  maxNumericDL: number
+): { criticalElevationM: number | null; elevationDirection: 'above' | 'below' | 'all' } {
+  const topRatings = ratings.filter(
+    (r) => r.numericLevel > 0 && Math.abs(r.numericLevel - maxNumericDL) < 0.01
+  );
+
+  for (const r of topRatings) {
+    const lower = parseElevationBound(r.lowerBound);
+    if (lower !== null) {
+      return { criticalElevationM: lower, elevationDirection: 'above' };
+    }
+    const upper = parseElevationBound(r.upperBound);
+    if (upper !== null) {
+      return { criticalElevationM: upper, elevationDirection: 'below' };
+    }
+  }
+
+  for (const p of problems) {
+    const lower = parseElevationBound(p.lowerBound);
+    if (lower !== null) {
+      return { criticalElevationM: lower, elevationDirection: 'above' };
+    }
+    const upper = parseElevationBound(p.upperBound);
+    if (upper !== null) {
+      return { criticalElevationM: upper, elevationDirection: 'below' };
+    }
+  }
+
+  return { criticalElevationM: null, elevationDirection: 'all' };
+}
+
 export function parseCaamlBulletins(
   payload: CaamlPayload,
   regionGroup: string,
@@ -71,8 +174,15 @@ export function parseCaamlBulletins(
   for (const bulletin of payload.bulletins ?? []) {
     const ratings: AvalancheDangerRating[] = (bulletin.dangerRatings ?? []).map((r) => {
       const level = dangerStringToLevel(r.mainValue);
+      const subdivision = parseSubdivision(r.customData?.CH?.subdivision);
+      const numericLevel =
+        level > 0
+          ? Math.max(1, Math.min(5, Number((level + subdivisionOffset(subdivision)).toFixed(2))))
+          : 0;
       return {
         level,
+        numericLevel,
+        subdivision,
         label: EAWS_DANGER_SCALE[level]?.label ?? 'No rating',
         mainValue: r.mainValue ?? 'no_rating',
         lowerBound: r.elevation?.lowerBound,
@@ -82,12 +192,42 @@ export function parseCaamlBulletins(
       };
     });
 
-    const maxLevel = ratings.reduce((acc, r) => Math.max(acc, r.level), 0);
+    let maxLevel = 0;
+    let numericDL = 0;
+    let topSubdivision: 'minus' | 'neutral' | 'plus' | undefined;
+    let earlierMax = 0;
+    let laterMax = 0;
+    let allDayMax = 0;
+
+    for (const r of ratings) {
+      if (r.level > maxLevel) maxLevel = r.level;
+      if (r.numericLevel > numericDL) {
+        numericDL = r.numericLevel;
+        topSubdivision = r.subdivision;
+      }
+
+      const period = r.validTimePeriod?.trim().toLowerCase();
+      if (period === 'earlier') {
+        if (r.numericLevel > earlierMax) earlierMax = r.numericLevel;
+      } else if (period === 'later') {
+        if (r.numericLevel > laterMax) laterMax = r.numericLevel;
+      } else {
+        if (r.numericLevel > allDayMax) allDayMax = r.numericLevel;
+      }
+    }
+
+    const amRaw = Math.max(earlierMax, allDayMax);
+    const pmRaw = Math.max(laterMax, allDayMax);
+    const amLevel = amRaw > 0 ? amRaw : numericDL > 0 ? numericDL : undefined;
+    const pmLevel = pmRaw > 0 ? pmRaw : numericDL > 0 ? numericDL : undefined;
+
     const scale = EAWS_DANGER_SCALE[maxLevel] ?? EAWS_DANGER_SCALE[0];
 
     const problems: AvalancheProblem[] = (bulletin.avalancheProblems ?? []).map((p) => ({
       problemType: p.problemType ?? 'unknown',
-      label: AVALANCHE_PROBLEM_LABELS[p.problemType ?? ''] ?? (p.problemType ?? 'Unknown').replace(/_/g, ' '),
+      label:
+        AVALANCHE_PROBLEM_LABELS[p.problemType ?? ''] ??
+        (p.problemType ?? 'Unknown').replace(/_/g, ' '),
       aspects: p.aspects ?? [],
       lowerBound: p.elevation?.lowerBound,
       upperBound: p.elevation?.upperBound,
@@ -97,6 +237,12 @@ export function parseCaamlBulletins(
       frequency: p.frequency,
       comment: p.comment,
     }));
+
+    const { criticalElevationM, elevationDirection } = extractCriticalElevation(
+      ratings,
+      problems,
+      numericDL
+    );
 
     const aspectSet = new Set<string>();
     for (const p of problems) {
@@ -120,6 +266,12 @@ export function parseCaamlBulletins(
         regionGroup,
         regionName: region.name ?? regionId,
         maxLevel,
+        numericDL,
+        subdivision: topSubdivision,
+        amLevel,
+        pmLevel,
+        criticalElevationM,
+        elevationDirection,
         dangerLabel: scale.label,
         fillColor: scale.color,
         ratings,
@@ -129,6 +281,7 @@ export function parseCaamlBulletins(
         activityComment,
         validFrom: bulletin.validTime?.startTime,
         validUntil: bulletin.validTime?.endTime,
+        publicationTime: bulletin.publicationTime,
         providerName: provider.name,
         providerUrl: provider.url,
         bulletinDate,
@@ -185,14 +338,99 @@ export function findRegionAtPoint(
   return null;
 }
 
+function extractOuterRings(geom: GeoJsonGeometry): number[][][] {
+  if (geom.type === 'Polygon') {
+    return geom.coordinates.length > 0 ? [geom.coordinates[0]] : [];
+  }
+  if (geom.type === 'MultiPolygon') {
+    const rings: number[][][] = [];
+    for (const poly of geom.coordinates) {
+      if (poly.length > 0) rings.push(poly[0]);
+    }
+    return rings;
+  }
+  return [];
+}
+
+function computeRingsBboxAndCentroid(
+  rings: number[][][],
+  fallbackBbox?: [number, number, number, number]
+): { bbox: [number, number, number, number]; centroid: [number, number] } {
+  let west = Infinity;
+  let south = Infinity;
+  let east = -Infinity;
+  let north = -Infinity;
+
+  let totalArea = 0;
+  let weightedCx = 0;
+  let weightedCy = 0;
+
+  for (const ring of rings) {
+    if (ring.length < 3) continue;
+    let area2 = 0;
+    let cx = 0;
+    let cy = 0;
+
+    for (let i = 0; i < ring.length; i++) {
+      const [x0, y0] = ring[i];
+      if (x0 < west) west = x0;
+      if (x0 > east) east = x0;
+      if (y0 < south) south = y0;
+      if (y0 > north) north = y0;
+
+      const [x1, y1] = ring[(i + 1) % ring.length];
+      const cross = x0 * y1 - x1 * y0;
+      area2 += cross;
+      cx += (x0 + x1) * cross;
+      cy += (y0 + y1) * cross;
+    }
+
+    const absArea = Math.abs(area2) * 0.5;
+    if (absArea > 1e-10) {
+      const ringCx = cx / (3 * area2);
+      const ringCy = cy / (3 * area2);
+      weightedCx += ringCx * absArea;
+      weightedCy += ringCy * absArea;
+      totalArea += absArea;
+    }
+  }
+
+  const bbox: [number, number, number, number] =
+    Number.isFinite(west) && Number.isFinite(east)
+      ? [west, south, east, north]
+      : fallbackBbox ?? [0, 0, 0, 0];
+
+  const centroid: [number, number] =
+    totalArea > 1e-10
+      ? [weightedCx / totalArea, weightedCy / totalArea]
+      : [(bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2];
+
+  return { bbox, centroid };
+}
+
 function formatUtcDate(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
-async function fetchRegionGroupBulletin(code: string): Promise<Map<string, AvalancheRegionData>> {
+function buildFetchDates(requestedDate?: string): string[] {
   const now = new Date();
-  const yesterday = new Date(now.getTime() - 86400_000);
-  const dates = [formatUtcDate(now), formatUtcDate(yesterday)];
+  const today = formatUtcDate(now);
+  const yesterday = formatUtcDate(new Date(now.getTime() - 86400_000));
+  const dates: string[] = [];
+
+  if (requestedDate && (requestedDate === today || requestedDate === yesterday)) {
+    dates.push(requestedDate);
+  }
+  if (!dates.includes(today)) dates.push(today);
+  if (!dates.includes(yesterday)) dates.push(yesterday);
+  return dates;
+}
+
+async function fetchRegionGroupBulletin(
+  code: string,
+  requestedDate?: string
+): Promise<Map<string, AvalancheRegionData>> {
+  const dates = buildFetchDates(requestedDate);
 
   for (const dateStr of dates) {
     try {
@@ -208,6 +446,8 @@ async function fetchRegionGroupBulletin(code: string): Promise<Map<string, Avala
     }
   }
 
+  const fallbackDate = dates[0];
+
   // Fallback for Switzerland via official SLF GeoJSON API
   if (code === 'CH') {
     try {
@@ -217,7 +457,7 @@ async function fetchRegionGroupBulletin(code: string): Promise<Map<string, Avala
       if (res.ok) {
         const fc = (await res.json()) as GeoJsonFeatureCollection;
         const bulletins = (fc.features ?? []).map((f) => f.properties as CaamlBulletin);
-        return parseCaamlBulletins({ bulletins }, 'CH', formatUtcDate(now));
+        return parseCaamlBulletins({ bulletins }, 'CH', fallbackDate);
       }
     } catch {
       // Ignore fallback error
@@ -232,7 +472,7 @@ async function fetchRegionGroupBulletin(code: string): Promise<Map<string, Avala
       });
       if (res.ok) {
         const json = (await res.json()) as CaamlPayload;
-        return parseCaamlBulletins(json, code, formatUtcDate(now));
+        return parseCaamlBulletins(json, code, fallbackDate);
       }
     } catch {
       // Ignore fallback error
@@ -242,28 +482,90 @@ async function fetchRegionGroupBulletin(code: string): Promise<Map<string, Avala
   return new Map();
 }
 
+interface CachedBulletinsPayload {
+  savedAt: number;
+  entries: Array<[string, AvalancheRegionData]>;
+}
+
+function saveBulletinsToCache(bulletins: Map<string, AvalancheRegionData>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const payload: CachedBulletinsPayload = {
+      savedAt: Date.now(),
+      entries: Array.from(bulletins.entries()),
+    };
+    localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode / Node errors
+  }
+}
+
+function loadBulletinsFromCache(): Map<string, AvalancheRegionData> {
+  const out = new Map<string, AvalancheRegionData>();
+  try {
+    if (typeof localStorage === 'undefined') return out;
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return out;
+    const parsed = JSON.parse(raw) as CachedBulletinsPayload;
+    if (!Array.isArray(parsed?.entries)) return out;
+    for (const entry of parsed.entries) {
+      if (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && entry[1]) {
+        out.set(entry[0], entry[1]);
+      }
+    }
+  } catch {
+    // Ignore parse / storage errors
+  }
+  return out;
+}
+
+function bboxesIntersect(
+  a: [number, number, number, number],
+  b: [number, number, number, number]
+): boolean {
+  return a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+}
+
 export class AvalancheService {
   private geojson: GeoJsonFeatureCollection<GeoJsonGeometry, EawsRegionProperties> | null = null;
   private bulletins = new Map<string, AvalancheRegionData>();
+  private regionMeta = new Map<
+    string,
+    {
+      bbox: [number, number, number, number];
+      centroid: [number, number];
+      rings: number[][][];
+    }
+  >();
+  private lastRequestedDate: string | undefined;
   private loadPromise: Promise<{
     geojson: GeoJsonFeatureCollection<GeoJsonGeometry, EawsRegionProperties>;
     loadedRegions: number;
     totalRegions: number;
+    fromCache: boolean;
   }> | null = null;
 
-  async load(): Promise<{
+  async load(dateStr?: string): Promise<{
     geojson: GeoJsonFeatureCollection<GeoJsonGeometry, EawsRegionProperties>;
     loadedRegions: number;
     totalRegions: number;
+    fromCache: boolean;
   }> {
-    if (this.geojson && this.bulletins.size > 0) {
+    if (
+      this.geojson &&
+      this.bulletins.size > 0 &&
+      (dateStr === undefined || dateStr === this.lastRequestedDate)
+    ) {
       return {
         geojson: this.geojson,
         loadedRegions: this.bulletins.size,
         totalRegions: this.geojson.features.length,
+        fromCache: false,
       };
     }
     if (this.loadPromise) return this.loadPromise;
+
+    this.lastRequestedDate = dateStr;
 
     this.loadPromise = (async () => {
       const mod = await import('./eaws-alps-regions.json');
@@ -272,8 +574,16 @@ export class AvalancheService {
         EawsRegionProperties
       >;
 
+      this.regionMeta.clear();
+      for (const feature of fc.features) {
+        const rings = extractOuterRings(feature.geometry);
+        const { bbox, centroid } = computeRingsBboxAndCentroid(rings, feature.properties.bbox);
+        feature.properties.bbox = bbox;
+        this.regionMeta.set(feature.properties.id, { bbox, centroid, rings });
+      }
+
       const results = await Promise.allSettled(
-        EAWS_REGION_GROUPS.map((code) => fetchRegionGroupBulletin(code))
+        EAWS_REGION_GROUPS.map((code) => fetchRegionGroupBulletin(code, dateStr))
       );
 
       this.bulletins.clear();
@@ -285,11 +595,27 @@ export class AvalancheService {
         }
       }
 
+      let fromCache = false;
+      if (this.bulletins.size > 0) {
+        saveBulletinsToCache(this.bulletins);
+      } else {
+        const cached = loadBulletinsFromCache();
+        if (cached.size > 0) {
+          this.bulletins = cached;
+          fromCache = true;
+        }
+      }
+
       let matched = 0;
       for (const feature of fc.features) {
         const id = feature.properties.id;
+        const meta = this.regionMeta.get(id);
         const bulletin = this.bulletins.get(id);
         if (bulletin) {
+          if (meta) {
+            bulletin.bbox = meta.bbox;
+            bulletin.centroid = meta.centroid;
+          }
           feature.properties.dangerLevel = bulletin.maxLevel;
           feature.properties.dangerLabel = bulletin.dangerLabel;
           feature.properties.fillColor = bulletin.fillColor;
@@ -310,6 +636,7 @@ export class AvalancheService {
         geojson: fc,
         loadedRegions: matched,
         totalRegions: fc.features.length,
+        fromCache,
       };
     })().finally(() => {
       this.loadPromise = null;
@@ -332,11 +659,15 @@ export class AvalancheService {
       name: group,
       url: 'https://www.avalanches.org/',
     };
+    const meta = this.regionMeta.get(id);
     return {
       regionId: id,
       regionGroup: group,
       regionName: feature.properties.regionName ?? feature.properties.name ?? id,
       maxLevel: 0,
+      numericDL: 0,
+      criticalElevationM: null,
+      elevationDirection: 'all',
       dangerLabel: 'No rating',
       fillColor: EAWS_DANGER_SCALE[0].color,
       ratings: [],
@@ -345,6 +676,57 @@ export class AvalancheService {
       highlights: 'No active CAAMLv6 bulletin returned for this micro-region right now.',
       providerName: provider.name,
       providerUrl: provider.url,
+      bbox: meta?.bbox ?? feature.properties.bbox,
+      centroid: meta?.centroid,
     };
+  }
+
+  getSlabsRegionSummaries(): SlabsRegionSummary[] {
+    const summaries: SlabsRegionSummary[] = [];
+    for (const [id, bulletin] of this.bulletins.entries()) {
+      if (bulletin.numericDL <= 0) continue;
+      const meta = this.regionMeta.get(id);
+      if (!meta || meta.rings.length === 0) continue;
+
+      const rawMask = aspectsToBitmask(bulletin.criticalAspects);
+      // If a bulletin has no valid aspect restriction listed, all aspects are considered affected
+      const criticalAspectsMask = rawMask > 0 ? rawMask : 255;
+
+      summaries.push({
+        id,
+        regionName: bulletin.regionName,
+        bbox: meta.bbox,
+        centroid: meta.centroid,
+        rings: meta.rings,
+        numericDL: bulletin.numericDL,
+        amLevel: bulletin.amLevel,
+        pmLevel: bulletin.pmLevel,
+        criticalElevationM: bulletin.criticalElevationM,
+        elevationDirection: bulletin.elevationDirection,
+        criticalAspectsMask,
+      });
+    }
+    return summaries;
+  }
+
+  getAllBulletins(): AvalancheRegionData[] {
+    return Array.from(this.bulletins.values());
+  }
+
+  getViewportRange(bbox: [number, number, number, number]): { min: number; max: number } | null {
+    let min = Infinity;
+    let max = -Infinity;
+
+    for (const [id, bulletin] of this.bulletins.entries()) {
+      if (bulletin.maxLevel <= 0) continue;
+      const regBbox = bulletin.bbox ?? this.regionMeta.get(id)?.bbox;
+      if (!regBbox || !bboxesIntersect(regBbox, bbox)) continue;
+
+      if (bulletin.maxLevel < min) min = bulletin.maxLevel;
+      if (bulletin.maxLevel > max) max = bulletin.maxLevel;
+    }
+
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+    return { min, max };
   }
 }

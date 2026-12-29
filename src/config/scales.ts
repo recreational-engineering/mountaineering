@@ -1,3 +1,5 @@
+import type { LayerId } from '../types';
+
 export type Rgba = [number, number, number, number];
 
 export interface ColorStop {
@@ -5,38 +7,225 @@ export interface ColorStop {
   color: Rgba;
 }
 
-export const SLOPE_BANDS = [
-  { min: 30, max: 35, hex: '#FDE047', label: '30–35°', risk: 'Moderately steep' },
-  { min: 35, max: 40, hex: '#FB923C', label: '35–40°', risk: 'Prime slab zone' },
-  { min: 40, max: 45, hex: '#EF4444', label: '40–45°', risk: 'Very steep' },
-  { min: 45, max: 90, hex: '#9333EA', label: '≥45°', risk: 'Extreme / cliff' },
-] as const;
+export interface LayerLegendSpec {
+  id: LayerId;
+  title: string;
+  unit: string;
+  gradientCss: string;
+  lowLabel: string;
+  midLabel?: string;
+  highLabel: string;
+}
+
+function interpolateStops(value: number, stops: ColorStop[]): Rgba {
+  if (!Number.isFinite(value)) return [0, 0, 0, 0];
+  if (value <= stops[0].value) return stops[0].color;
+  const last = stops[stops.length - 1];
+  if (value >= last.value) return last.color;
+
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (value >= a.value && value <= b.value) {
+      const t = (value - a.value) / (b.value - a.value);
+      return [
+        Math.round(a.color[0] + (b.color[0] - a.color[0]) * t),
+        Math.round(a.color[1] + (b.color[1] - a.color[1]) * t),
+        Math.round(a.color[2] + (b.color[2] - a.color[2]) * t),
+        Math.round(a.color[3] + (b.color[3] - a.color[3]) * t),
+      ];
+    }
+  }
+  return last.color;
+}
+
+// 1. Cloud Cover — Mode A (No Pin): grey where clouds exist at any altitude
+const CLOUD_GREY_STOPS: ColorStop[] = [
+  { value: 0, color: [226, 232, 240, 0] },
+  { value: 12, color: [203, 213, 225, 35] },
+  { value: 35, color: [148, 163, 184, 120] },
+  { value: 65, color: [100, 116, 139, 185] },
+  { value: 100, color: [51, 65, 85, 228] },
+];
+
+export function cloudTotalToRgba(pct: number): Rgba {
+  return interpolateStops(Math.max(0, Math.min(100, pct)), CLOUD_GREY_STOPS);
+}
+
+// Backward-compatible alias
+export const cloudCoverToRgba = cloudTotalToRgba;
+
+/**
+ * Cloud Cover — Mode B (Pin Placed):
+ * - Clouds below pin ground altitude -> GREEN
+ * - Clouds above pin ground altitude -> RED
+ * - Offset magnitude controls darkness: darker = closer to pin height, lighter = further below/above.
+ */
+export function cloudPinOffsetToRgba(offsetM: number | null, cloudPct: number): Rgba {
+  if (offsetM === null || !Number.isFinite(offsetM) || !Number.isFinite(cloudPct) || cloudPct < 10) {
+    return [0, 0, 0, 0];
+  }
+  const distNorm = Math.min(1, Math.abs(offsetM) / 2500); // 0 = right at pin height (darkest), 1 = >=2500m away (lightest)
+  const alpha = Math.round(65 + Math.min(1, (cloudPct - 10) / 90) * 165);
+
+  if (offsetM < 0) {
+    // Below pin height: dark emerald [20, 83, 45] -> light mint [187, 247, 208]
+    const r = Math.round(20 + (187 - 20) * distNorm);
+    const g = Math.round(83 + (247 - 83) * distNorm);
+    const b = Math.round(45 + (208 - 45) * distNorm);
+    return [r, g, b, alpha];
+  } else {
+    // Above pin height: dark crimson [127, 29, 29] -> light rose [254, 202, 202]
+    const r = Math.round(127 + (254 - 127) * distNorm);
+    const g = Math.round(29 + (202 - 29) * distNorm);
+    const b = Math.round(29 + (202 - 29) * distNorm);
+    return [r, g, b, alpha];
+  }
+}
+
+// 2. Wind Strength — green (weak) -> yellow -> orange -> red (strong)
+const WIND_STOPS: ColorStop[] = [
+  { value: 0, color: [34, 197, 94, 70] },
+  { value: 15, color: [74, 222, 128, 130] },
+  { value: 30, color: [250, 204, 21, 175] },
+  { value: 50, color: [249, 115, 22, 205] },
+  { value: 75, color: [239, 68, 68, 225] },
+  { value: 100, color: [153, 27, 27, 240] },
+];
+
+export function windSpeedToRgba(kmh: number): Rgba {
+  return interpolateStops(Math.max(0, kmh), WIND_STOPS);
+}
+
+// 3. Ground Temperature — blue (cold) -> cyan -> neutral -> orange -> red (hot)
+const TEMP_STOPS: ColorStop[] = [
+  { value: -20, color: [30, 58, 138, 225] },
+  { value: -10, color: [37, 99, 235, 200] },
+  { value: 0, color: [96, 165, 250, 175] },
+  { value: 8, color: [226, 232, 240, 125] },
+  { value: 18, color: [251, 146, 60, 185] },
+  { value: 30, color: [220, 38, 38, 225] },
+];
+
+export function groundTempToRgba(tempC: number): Rgba {
+  return interpolateStops(tempC, TEMP_STOPS);
+}
+
+// 4. Precipitation — green (none) -> yellow -> orange -> red (strong)
+const PRECIP_STOPS: ColorStop[] = [
+  { value: 0, color: [34, 197, 94, 42] },
+  { value: 0.2, color: [74, 222, 128, 115] },
+  { value: 1.5, color: [250, 204, 21, 170] },
+  { value: 4.0, color: [249, 115, 22, 205] },
+  { value: 10.0, color: [220, 38, 38, 230] },
+  { value: 20.0, color: [153, 27, 27, 242] },
+];
+
+export function precipitationToRgba(mmh: number): Rgba {
+  return interpolateStops(Math.max(0, mmh), PRECIP_STOPS);
+}
+
+// 5. Slope Angle — green (flat) -> yellow -> orange -> red (steep)
+const SLOPE_STOPS: ColorStop[] = [
+  { value: 0, color: [34, 197, 94, 52] },
+  { value: 18, color: [74, 222, 128, 95] },
+  { value: 28, color: [250, 204, 21, 175] },
+  { value: 35, color: [249, 115, 22, 210] },
+  { value: 42, color: [239, 68, 68, 230] },
+  { value: 55, color: [153, 27, 27, 242] },
+];
 
 export function slopeAngleToRgba(deg: number): Rgba {
-  if (!Number.isFinite(deg) || deg < 30) return [0, 0, 0, 0];
-  if (deg < 35) return [253, 224, 71, 210];
-  if (deg < 40) return [251, 146, 60, 220];
-  if (deg < 45) return [239, 68, 68, 230];
-  return [147, 51, 234, 235];
+  if (!Number.isFinite(deg) || deg < 0) return [0, 0, 0, 0];
+  return interpolateStops(deg, SLOPE_STOPS);
 }
 
 export function slopeAngleToHex(deg: number): string {
-  if (!Number.isFinite(deg) || deg < 30) return '#0369A1';
-  if (deg < 35) return '#EAB308';
-  if (deg < 40) return '#EA580C';
+  if (!Number.isFinite(deg) || deg < 25) return '#16A34A';
+  if (deg < 32) return '#CA8A04';
+  if (deg < 38) return '#EA580C';
   if (deg < 45) return '#DC2626';
-  return '#7E22CE';
+  return '#991B1B';
 }
 
 export function slopeSteepnessLabel(deg: number): string {
   if (deg < 20) return 'Gentle';
-  if (deg < 30) return 'Moderate';
-  if (deg < 35) return 'Steep (30–35°)';
+  if (deg < 28) return 'Moderate';
+  if (deg < 35) return 'Steep (28–35°)';
   if (deg < 40) return 'Very Steep (35–40°)';
   if (deg < 45) return 'Extreme (40–45°)';
   return 'Severe / Cliff (≥45°)';
 }
 
+// 6. Snow Height — red (none) -> orange -> yellow -> green (most)
+const SNOW_HEIGHT_STOPS: ColorStop[] = [
+  { value: 0, color: [239, 68, 68, 85] },
+  { value: 15, color: [249, 115, 22, 145] },
+  { value: 45, color: [250, 204, 21, 180] },
+  { value: 100, color: [74, 222, 128, 200] },
+  { value: 200, color: [21, 128, 61, 225] },
+  { value: 320, color: [20, 83, 45, 238] },
+];
+
+export function snowHeightToRgba(cm: number): Rgba {
+  return interpolateStops(Math.max(0, cm), SNOW_HEIGHT_STOPS);
+}
+
+// 7. Snow Quality — red (oldest 0) -> orange -> yellow -> green (freshest 100)
+const SNOW_QUALITY_STOPS: ColorStop[] = [
+  { value: 0, color: [220, 38, 38, 170] },
+  { value: 30, color: [249, 115, 22, 185] },
+  { value: 60, color: [250, 204, 21, 195] },
+  { value: 82, color: [74, 222, 128, 210] },
+  { value: 100, color: [21, 128, 61, 230] },
+];
+
+export function snowQualityToRgba(score: number): Rgba {
+  return interpolateStops(Math.max(0, Math.min(100, score)), SNOW_QUALITY_STOPS);
+}
+
+// 8. SLABS-1LR Avalanche Risk Detail — fuzzy green (lower exposure) -> yellow/orange -> red (high exposure)
+const SLABS_STOPS: ColorStop[] = [
+  { value: 0.0, color: [34, 197, 94, 155] },
+  { value: 0.35, color: [250, 204, 21, 190] },
+  { value: 0.62, color: [249, 115, 22, 215] },
+  { value: 0.85, color: [220, 38, 38, 232] },
+  { value: 1.0, color: [153, 27, 27, 242] },
+];
+
+/**
+ * Maps SLABS-1LR exposure score (0..1) to RGBA:
+ * - Unavailable bulletin -> transparent
+ * - Low-angle terrain (MSA40 < 26°) -> transparent
+ * - Danger Level 5 -> uniform extreme red (no green)
+ * - Soft snowline mask modulates alpha conservatively
+ */
+export function slabsExposureToRgba(
+  exposure01: number,
+  msa40Deg: number,
+  dangerLevel: number,
+  available: boolean,
+  snowlineMaskFactor = 1
+): Rgba {
+  if (!available || !Number.isFinite(msa40Deg)) return [0, 0, 0, 0];
+  const mask = Math.max(0, Math.min(1, snowlineMaskFactor));
+  if (mask <= 0.02) return [0, 0, 0, 0];
+
+  if (dangerLevel >= 5) {
+    // Uniform extreme hazard at DL 5 (no green anywhere on avalanche terrain)
+    if (msa40Deg < 22) return [0, 0, 0, 0];
+    return [185, 28, 28, Math.round(230 * mask)];
+  }
+
+  if (msa40Deg < 26) return [0, 0, 0, 0];
+
+  // Smooth fade-in between 26° and 28° to avoid harsh jagged stair-stepping
+  const angleFade = msa40Deg < 28 ? (msa40Deg - 26) / 2 : 1;
+  const [r, g, b, a] = interpolateStops(Math.max(0, Math.min(1, exposure01)), SLABS_STOPS);
+  return [r, g, b, Math.round(a * angleFade * mask)];
+}
+
+// 9. EAWS Official Avalanche Danger Scale
 export const EAWS_DANGER_SCALE: Record<number, { label: string; color: string; text: string }> = {
   0: { label: 'No rating', color: '#94A3B8', text: '#0F172A' },
   1: { label: '1 · Low', color: '#CCFF66', text: '#1A2E05' },
@@ -74,66 +263,89 @@ export const AVALANCHE_PROBLEM_LABELS: Record<string, string> = {
   no_distinct_avalanche_problem: 'No distinct problem',
 };
 
-const SNOW_STOPS: ColorStop[] = [
-  { value: 0, color: [255, 255, 255, 0] },
-  { value: 5, color: [224, 242, 254, 40] },
-  { value: 15, color: [186, 230, 253, 130] },
-  { value: 35, color: [125, 211, 252, 175] },
-  { value: 70, color: [56, 189, 248, 200] },
-  { value: 110, color: [2, 132, 199, 215] },
-  { value: 170, color: [30, 64, 175, 225] },
-  { value: 260, color: [49, 46, 129, 235] },
-  { value: 360, color: [15, 23, 42, 240] },
-];
+export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
+  cloud: {
+    id: 'cloud',
+    title: 'Cloud Cover',
+    unit: '%',
+    gradientCss: 'linear-gradient(90deg, rgba(226,232,240,0.25), #94a3b8, #334155)',
+    lowLabel: '0%',
+    midLabel: '50%',
+    highLabel: '100%',
+  },
+  wind: {
+    id: 'wind',
+    title: 'Wind',
+    unit: 'km/h',
+    gradientCss: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #dc2626)',
+    lowLabel: 'Weak',
+    midLabel: '40',
+    highLabel: 'Strong',
+  },
+  temp: {
+    id: 'temp',
+    title: 'Ground Temp',
+    unit: '°C',
+    gradientCss: 'linear-gradient(90deg, #1e3a8a, #60a5fa, #e2e8f0, #fb923c, #dc2626)',
+    lowLabel: 'Cold',
+    midLabel: '0°C',
+    highLabel: 'Hot',
+  },
+  precip: {
+    id: 'precip',
+    title: 'Precipitation',
+    unit: 'mm/h',
+    gradientCss: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #dc2626)',
+    lowLabel: 'None',
+    midLabel: '3',
+    highLabel: 'Strong',
+  },
+  'avalanche-detail': {
+    id: 'avalanche-detail',
+    title: 'SLABS Exposure Aid',
+    unit: '',
+    gradientCss: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #dc2626)',
+    lowLabel: 'Lower',
+    midLabel: 'Elevated',
+    highLabel: 'High',
+  },
+  'avalanche-official': {
+    id: 'avalanche-official',
+    title: 'Official Bulletin',
+    unit: 'DL',
+    gradientCss: 'linear-gradient(90deg, #ccff66 0% 20%, #ffff00 20% 40%, #ff9900 40% 60%, #ff0000 60% 80%, #8b0000 80% 100%)',
+    lowLabel: '1 Low',
+    midLabel: '3 Consid.',
+    highLabel: '5 V.High',
+  },
+  slope: {
+    id: 'slope',
+    title: 'Slope Angle',
+    unit: '°',
+    gradientCss: 'linear-gradient(90deg, #22c55e, #facc15, #f97316, #dc2626)',
+    lowLabel: 'Flat',
+    midLabel: '30°',
+    highLabel: 'Steep',
+  },
+  'snow-height': {
+    id: 'snow-height',
+    title: 'Snow Height',
+    unit: 'cm',
+    gradientCss: 'linear-gradient(90deg, #ef4444, #f97316, #facc15, #4ade80, #15803d)',
+    lowLabel: 'None',
+    midLabel: '70 cm',
+    highLabel: 'Deep',
+  },
+  'snow-quality': {
+    id: 'snow-quality',
+    title: 'Snow Quality',
+    unit: '/100',
+    gradientCss: 'linear-gradient(90deg, #dc2626, #f97316, #facc15, #4ade80, #15803d)',
+    lowLabel: 'Oldest',
+    midLabel: 'Settled',
+    highLabel: 'Freshest',
+  },
+};
 
-const CLOUD_STOPS: ColorStop[] = [
-  { value: 0, color: [241, 245, 249, 0] },
-  { value: 15, color: [226, 232, 240, 25] },
-  { value: 40, color: [203, 213, 225, 110] },
-  { value: 70, color: [148, 163, 184, 175] },
-  { value: 100, color: [51, 65, 85, 225] },
-];
-
-const WIND_STOPS: ColorStop[] = [
-  { value: 0, color: [167, 243, 208, 35] },
-  { value: 12, color: [52, 211, 153, 130] },
-  { value: 25, color: [250, 204, 21, 180] },
-  { value: 40, color: [249, 115, 22, 205] },
-  { value: 60, color: [239, 68, 68, 220] },
-  { value: 85, color: [185, 28, 28, 235] },
-  { value: 110, color: [127, 29, 29, 245] },
-];
-
-function interpolateStops(value: number, stops: ColorStop[]): Rgba {
-  if (!Number.isFinite(value)) return [0, 0, 0, 0];
-  if (value <= stops[0].value) return stops[0].color;
-  const last = stops[stops.length - 1];
-  if (value >= last.value) return last.color;
-
-  for (let i = 0; i < stops.length - 1; i++) {
-    const a = stops[i];
-    const b = stops[i + 1];
-    if (value >= a.value && value <= b.value) {
-      const t = (value - a.value) / (b.value - a.value);
-      return [
-        Math.round(a.color[0] + (b.color[0] - a.color[0]) * t),
-        Math.round(a.color[1] + (b.color[1] - a.color[1]) * t),
-        Math.round(a.color[2] + (b.color[2] - a.color[2]) * t),
-        Math.round(a.color[3] + (b.color[3] - a.color[3]) * t),
-      ];
-    }
-  }
-  return last.color;
-}
-
-export function snowHeightToRgba(cm: number): Rgba {
-  return interpolateStops(cm, SNOW_STOPS);
-}
-
-export function cloudCoverToRgba(pct: number): Rgba {
-  return interpolateStops(Math.max(0, Math.min(100, pct)), CLOUD_STOPS);
-}
-
-export function windSpeedToRgba(kmh: number): Rgba {
-  return interpolateStops(Math.max(0, kmh), WIND_STOPS);
-}
+export const CLOUD_PIN_LEGEND_GRADIENT =
+  'linear-gradient(90deg, #bbf7d0 0%, #14532d 49%, #7f1d1d 51%, #fecaca 100%)';

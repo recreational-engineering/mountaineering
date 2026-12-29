@@ -1,0 +1,421 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  WeatherService,
+  computeGridViewportRange,
+  estimateDominantCloudAltitudeM,
+  findHourIndexInTimes,
+  getAvailableDatesFromTimes,
+} from '../data/weather-grid';
+import type { WeatherGrid, WeatherGridPoint } from '../types';
+
+function makeGridPoint(
+  overrides: Partial<WeatherGridPoint> & { lng?: number; lat?: number } = {}
+): WeatherGridPoint {
+  const times = overrides.times ?? ['2026-12-28T12:00', '2026-12-29T12:00'];
+  const n = times.length;
+  const fill = (v: number) => new Float32Array(n).fill(v);
+
+  return {
+    lng: overrides.lng ?? 11.4,
+    lat: overrides.lat ?? 47.2,
+    elevation: overrides.elevation ?? 1500,
+    times,
+    snowDepthCm: overrides.snowDepthCm ?? fill(80),
+    snowfallCm: overrides.snowfallCm ?? fill(0),
+    cloudTotal: overrides.cloudTotal ?? fill(60),
+    cloudLow: overrides.cloudLow ?? fill(0),
+    cloudMid: overrides.cloudMid ?? fill(0),
+    cloudHigh: overrides.cloudHigh ?? fill(0),
+    cloud925: overrides.cloud925 ?? fill(0),
+    cloud850: overrides.cloud850 ?? fill(0),
+    cloud750: overrides.cloud750 ?? fill(0),
+    cloud700: overrides.cloud700 ?? fill(0),
+    cloud600: overrides.cloud600 ?? fill(0),
+    cloud500: overrides.cloud500 ?? fill(0),
+    gh925: overrides.gh925 ?? fill(780),
+    gh850: overrides.gh850 ?? fill(1480),
+    gh750: overrides.gh750 ?? fill(2500),
+    gh700: overrides.gh700 ?? fill(3050),
+    gh600: overrides.gh600 ?? fill(4250),
+    gh500: overrides.gh500 ?? fill(5600),
+    windSpeedKmh: overrides.windSpeedKmh ?? fill(25),
+    windGustsKmh: overrides.windGustsKmh ?? fill(40),
+    windDirectionDeg: overrides.windDirectionDeg ?? fill(270),
+    temperatureC: overrides.temperatureC ?? fill(-3),
+    groundTempC: overrides.groundTempC ?? fill(-4),
+    precipMm: overrides.precipMm ?? fill(0.5),
+    rainMm: overrides.rainMm ?? fill(0),
+    freezingLevelM: overrides.freezingLevelM ?? fill(1800),
+    snowQuality: overrides.snowQuality ?? fill(72),
+    snowAgeHours: overrides.snowAgeHours ?? fill(18),
+    freshSnow24hCm: overrides.freshSnow24hCm ?? fill(10),
+    freshSnow72hCm: overrides.freshSnow72hCm ?? fill(20),
+  };
+}
+
+function makeTestGrid(points: WeatherGridPoint[], cols = 2, rows = 2): WeatherGrid {
+  return {
+    id: 'test-grid',
+    bbox: [10.0, 46.0, 12.0, 48.0],
+    cols,
+    rows,
+    times: points[0].times,
+    points,
+    fetchedAt: Date.now(),
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('Weather grid engine & pin-relative cloud altitude', () => {
+  it('returns null cloud altitude when total cloud cover < 10%', () => {
+    const pt = makeGridPoint({
+      cloudTotal: new Float32Array([5, 9.9]),
+      cloud850: new Float32Array([80, 80]),
+    });
+    expect(estimateDominantCloudAltitudeM(pt, 0)).toBeNull();
+    expect(estimateDominantCloudAltitudeM(pt, 1)).toBeNull();
+  });
+
+  it('estimates weighted dominant cloud altitude across pressure levels (>= 15%)', () => {
+    const pt = makeGridPoint({
+      cloudTotal: new Float32Array([85, 85]),
+      cloud850: new Float32Array([60, 0]),
+      cloud700: new Float32Array([30, 0]),
+      cloud500: new Float32Array([10, 0]), // < 15%, excluded when >= 15% levels exist
+      gh850: new Float32Array([1500, 1500]),
+      gh700: new Float32Array([3000, 3000]),
+      gh500: new Float32Array([5600, 5600]),
+    });
+
+    // (60 * 1500 + 30 * 3000) / (60 + 30) = 180000 / 90 = 2000 m
+    expect(estimateDominantCloudAltitudeM(pt, 0)).toBeCloseTo(2000, 3);
+  });
+
+  it('falls back to standard atmosphere heights when geopotential heights are missing', () => {
+    const pt = makeGridPoint({
+      cloudTotal: new Float32Array([70]),
+      times: ['2026-12-29T12:00'],
+      cloud750: new Float32Array([80]),
+      gh750: new Float32Array([0]), // missing -> fallback 2470 m
+    });
+
+    expect(estimateDominantCloudAltitudeM(pt, 0)).toBeCloseTo(2470, 3);
+  });
+
+  it('falls back to highest-cloud pressure level when all levels < 15%, and to low/mid/high when all 0', () => {
+    const faintPressure = makeGridPoint({
+      times: ['2026-12-29T12:00'],
+      cloudTotal: new Float32Array([25]),
+      cloud850: new Float32Array([8]),
+      cloud600: new Float32Array([12]),
+      gh600: new Float32Array([4210]),
+    });
+    expect(estimateDominantCloudAltitudeM(faintPressure, 0)).toBeCloseTo(4210, 3);
+
+    const lmhFallback = makeGridPoint({
+      times: ['2026-12-29T12:00'],
+      cloudTotal: new Float32Array([60]),
+      cloudLow: new Float32Array([50]),
+      cloudHigh: new Float32Array([50]),
+    });
+    // (50 * 1400 + 50 * 6800) / 100 = 4100 m
+    expect(estimateDominantCloudAltitudeM(lmhFallback, 0)).toBeCloseTo(4100, 3);
+  });
+
+  it('computes pin-relative cloud offset sign & magnitude across viewport', () => {
+    const times = ['2026-12-29T12:00'];
+    // South points: low cloud deck at 1500m; North points: high cloud deck at 4200m
+    const pSW = makeGridPoint({
+      lng: 10,
+      lat: 46,
+      times,
+      cloudTotal: new Float32Array([80]),
+      cloud850: new Float32Array([80]),
+      gh850: new Float32Array([1500]),
+    });
+    const pSE = makeGridPoint({
+      lng: 12,
+      lat: 46,
+      times,
+      cloudTotal: new Float32Array([80]),
+      cloud850: new Float32Array([80]),
+      gh850: new Float32Array([1500]),
+    });
+    const pNW = makeGridPoint({
+      lng: 10,
+      lat: 48,
+      times,
+      cloudTotal: new Float32Array([80]),
+      cloud600: new Float32Array([80]),
+      gh600: new Float32Array([4200]),
+    });
+    const pNE = makeGridPoint({
+      lng: 12,
+      lat: 48,
+      times,
+      cloudTotal: new Float32Array([80]),
+      cloud600: new Float32Array([80]),
+      gh600: new Float32Array([4200]),
+    });
+
+    const grid = makeTestGrid([pSW, pSE, pNW, pNE]);
+    const pinGroundAltM = 2500;
+
+    // Below pin: 1500 - 2500 = -1000m (negative -> green)
+    // Above pin: 4200 - 2500 = +1700m (positive -> red)
+    const range = computeGridViewportRange(grid, 'cloud', 0, [10, 46, 12, 48], pinGroundAltM);
+    expect(range).not.toBeNull();
+    expect(range!.min).toBeCloseTo(-1000, 1);
+    expect(range!.max).toBeCloseTo(1700, 1);
+  });
+
+  it('finds tomorrow noon hour index and lists available dates from today onward', () => {
+    const times: string[] = [];
+    for (const day of ['2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30']) {
+      for (let h = 0; h < 24; h++) {
+        times.push(`${day}T${String(h).padStart(2, '0')}:00`);
+      }
+    }
+
+    const dates = getAvailableDatesFromTimes(times, '2026-12-28');
+    expect(dates).toEqual(['2026-12-28', '2026-12-29', '2026-12-30']);
+
+    const tomorrowNoonIdx = findHourIndexInTimes(times, '2026-12-29', 12);
+    expect(times[tomorrowNoonIdx]).toBe('2026-12-29T12:00');
+    expect(tomorrowNoonIdx).toBe(3 * 24 + 12);
+  });
+
+  it('computes viewport min/max range for wind, temp, precip, snow-height, and snow-quality', () => {
+    const times = ['2026-12-29T12:00'];
+    const pSW = makeGridPoint({
+      lng: 10,
+      lat: 46,
+      times,
+      windSpeedKmh: new Float32Array([10]),
+      groundTempC: new Float32Array([-12]),
+      precipMm: new Float32Array([0]),
+      snowDepthCm: new Float32Array([20]),
+      snowQuality: new Float32Array([30]),
+    });
+    const pSE = makeGridPoint({
+      lng: 12,
+      lat: 46,
+      times,
+      windSpeedKmh: new Float32Array([30]),
+      groundTempC: new Float32Array([2]),
+      precipMm: new Float32Array([2]),
+      snowDepthCm: new Float32Array([100]),
+      snowQuality: new Float32Array([60]),
+    });
+    const pNW = makeGridPoint({
+      lng: 10,
+      lat: 48,
+      times,
+      windSpeedKmh: new Float32Array([40]),
+      groundTempC: new Float32Array([-6]),
+      precipMm: new Float32Array([4]),
+      snowDepthCm: new Float32Array([140]),
+      snowQuality: new Float32Array([80]),
+    });
+    const pNE = makeGridPoint({
+      lng: 12,
+      lat: 48,
+      times,
+      windSpeedKmh: new Float32Array([60]),
+      groundTempC: new Float32Array([6]),
+      precipMm: new Float32Array([8]),
+      snowDepthCm: new Float32Array([220]),
+      snowQuality: new Float32Array([95]),
+    });
+
+    const grid = makeTestGrid([pSW, pSE, pNW, pNE]);
+
+    // Full grid viewport
+    expect(computeGridViewportRange(grid, 'wind', 0, [10, 46, 12, 48], null)).toEqual({
+      min: 10,
+      max: 60,
+    });
+    expect(computeGridViewportRange(grid, 'temp', 0, [10, 46, 12, 48], null)).toEqual({
+      min: -12,
+      max: 6,
+    });
+    expect(computeGridViewportRange(grid, 'precip', 0, [10, 46, 12, 48], null)).toEqual({
+      min: 0,
+      max: 8,
+    });
+    expect(computeGridViewportRange(grid, 'snow-height', 0, [10, 46, 12, 48], null)).toEqual({
+      min: 20,
+      max: 220,
+    });
+    expect(computeGridViewportRange(grid, 'snow-quality', 0, [10, 46, 12, 48], null)).toEqual({
+      min: 30,
+      max: 95,
+    });
+
+    // Sub-viewport (center quadrant) should have tighter min/max than full grid
+    const subWind = computeGridViewportRange(grid, 'wind', 0, [10.5, 46.5, 11.5, 47.5], null);
+    expect(subWind).not.toBeNull();
+    expect(subWind!.min).toBeGreaterThan(10);
+    expect(subWind!.max).toBeLessThan(60);
+
+    // Non-overlapping viewport returns null
+    expect(computeGridViewportRange(grid, 'wind', 0, [20, 50, 22, 52], null)).toBeNull();
+  });
+
+  it('fetches 8x5 base grid with past_days=4&forecast_days=6, falls back soil_temperature_0cm to temperature_2m, and exposes WorkerSnowGrid', async () => {
+    const times = ['2026-12-28T12:00', '2026-12-29T12:00'];
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      expect(url).toContain('past_days=4');
+      expect(url).toContain('forecast_days=6');
+      expect(url).toContain('soil_temperature_0cm');
+      expect(url).toContain('cloud_cover_925hPa');
+      expect(url).toContain('geopotential_height_500hPa');
+
+      const latsParam = new URL(url).searchParams.get('latitude') ?? '';
+      const count = latsParam.split(',').length;
+      expect(count).toBe(40); // 8 x 5
+
+      const payload = Array.from({ length: count }, (_, idx) => ({
+        latitude: 44 + (idx % 5),
+        longitude: 5.5 + (idx % 8),
+        elevation: 1600,
+        hourly: {
+          time: times,
+          temperature_2m: [-4, -2],
+          soil_temperature_0cm: [null, -3], // index 0 null -> fallback to -4
+          precipitation: [0, 1.2],
+          rain: [0, 0],
+          snowfall: [0, 2.5],
+          snow_depth: [0.85, 0.9], // meters -> 85, 90 cm
+          wind_speed_10m: [18, 22],
+          wind_gusts_10m: [30, 38],
+          wind_direction_10m: [270, 280],
+          cloud_cover: [60, 80],
+          cloud_cover_low: [20, 40],
+          cloud_cover_mid: [40, 60],
+          cloud_cover_high: [10, 20],
+          cloud_cover_925hPa: [0, 0],
+          cloud_cover_850hPa: [10, 20],
+          cloud_cover_750hPa: [50, 70],
+          cloud_cover_700hPa: [20, 40],
+          cloud_cover_600hPa: [0, 10],
+          cloud_cover_500hPa: [0, 0],
+          geopotential_height_925hPa: [760, 760],
+          geopotential_height_850hPa: [1460, 1460],
+          geopotential_height_750hPa: [2480, 2480],
+          geopotential_height_700hPa: [3020, 3020],
+          geopotential_height_600hPa: [4200, 4200],
+          geopotential_height_500hPa: [5570, 5570],
+          freezing_level_height: [1400, 1600],
+        },
+      }));
+
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    vi.stubGlobal('fetch', mockFetch);
+
+    const svc = new WeatherService();
+    const grid = await svc.ensureBaseGrid();
+
+    expect(grid.cols).toBe(8);
+    expect(grid.rows).toBe(5);
+    expect(grid.points).toHaveLength(40);
+    // soil_temperature_0cm fallback at index 0 -> temperature_2m (-4), explicit at index 1 (-3)
+    expect(grid.points[0].groundTempC[0]).toBe(-4);
+    expect(grid.points[0].groundTempC[1]).toBe(-3);
+
+    const workerSnow = svc.getWorkerSnowGrid(1);
+    expect(workerSnow).not.toBeNull();
+    expect(workerSnow!.cols).toBe(8);
+    expect(workerSnow!.rows).toBe(5);
+    expect(workerSnow!.snowDepthCm[0]).toBeCloseTo(90, 2);
+
+    const sample = svc.sampleFromGrid(11.4, 47.2, 1, 2000);
+    expect(sample).not.toBeNull();
+    expect(sample!.cloudAltitudeM).not.toBeNull();
+    expect(sample!.cloudOffsetFromPinM).toBeCloseTo(sample!.cloudAltitudeM! - 2000, 2);
+  });
+
+  it('persists base grid to localStorage and falls back with isCached=true when offline', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    });
+
+    const times = ['2026-12-28T12:00', '2026-12-29T12:00'];
+    const payload = Array.from({ length: 40 }, () => ({
+      latitude: 47.2,
+      longitude: 11.4,
+      elevation: 1500,
+      hourly: {
+        time: times,
+        temperature_2m: [-3, -2],
+        soil_temperature_0cm: [-4, -3],
+        precipitation: [0, 0.5],
+        rain: [0, 0],
+        snowfall: [0, 1],
+        snow_depth: [1.1, 1.15],
+        wind_speed_10m: [15, 20],
+        wind_gusts_10m: [25, 30],
+        wind_direction_10m: [260, 270],
+        cloud_cover: [50, 70],
+        cloud_cover_low: [20, 30],
+        cloud_cover_mid: [30, 40],
+        cloud_cover_high: [0, 10],
+        cloud_cover_925hPa: [0, 0],
+        cloud_cover_850hPa: [20, 30],
+        cloud_cover_750hPa: [40, 50],
+        cloud_cover_700hPa: [10, 20],
+        cloud_cover_600hPa: [0, 0],
+        cloud_cover_500hPa: [0, 0],
+        geopotential_height_925hPa: [760, 760],
+        geopotential_height_850hPa: [1460, 1460],
+        geopotential_height_750hPa: [2470, 2470],
+        geopotential_height_700hPa: [3010, 3010],
+        geopotential_height_600hPa: [4200, 4200],
+        geopotential_height_500hPa: [5570, 5570],
+        freezing_level_height: [1500, 1600],
+      },
+    }));
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 }))
+    );
+
+    const onlineSvc = new WeatherService();
+    const liveGrid = await onlineSvc.ensureBaseGrid();
+    expect(liveGrid.isCached).toBe(false);
+    expect(store.has('mt_weather_cache_v1')).toBe(true);
+
+    // Simulate offline failure on a fresh service instance
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('Network offline');
+      })
+    );
+
+    const offlineSvc = new WeatherService();
+    const cachedGrid = await offlineSvc.ensureBaseGrid();
+    expect(cachedGrid.isCached).toBe(true);
+    expect(cachedGrid.points).toHaveLength(40);
+    expect(cachedGrid.points[0].snowDepthCm[1]).toBeCloseTo(115, 1);
+
+    vi.unstubAllGlobals();
+  });
+});
