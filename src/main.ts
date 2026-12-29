@@ -10,12 +10,15 @@ import {
   WINTER_ONLY_LAYERS,
 } from './config/alps';
 import { AvalancheService } from './data/avalanche';
-import { DemTileCache, lngLatToTilePixel } from './data/dem';
+import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
 import {
-  cacheAreaForOffline,
-  clearOfflineCache,
-  getOfflineCacheStats,
+  clearAllOfflineStorage,
+  clearPassiveTileCache,
+  deleteOfflinePack,
+  downloadOfflinePack,
+  getOfflineStorageStats,
+  listOfflinePacks,
   registerOfflineSw,
 } from './data/offline-cache';
 import { evaluateSlabsPoint } from './data/slabs';
@@ -33,6 +36,14 @@ import { TerrainProtocolManager } from './data/terrain-protocol';
 import { WeatherService } from './data/weather-grid';
 import { WeatherProtocolManager } from './data/weather-protocol';
 import { MapController } from './map/map-controller';
+import {
+  exportGpxFile,
+  getCurrentGpsPosition,
+  getRuntimePlatform,
+  initNativePlatform,
+  isDeviceOnline,
+  onConnectivityChange,
+} from './platform/ios';
 import { filterToursByAttributes, rankToursByConditions } from './tour/ranking';
 import type {
   AppMode,
@@ -41,6 +52,8 @@ import type {
   FavoriteLocation,
   LayerId,
   LayerState,
+  OfflineDownloadProgress,
+  OfflineMapPack,
   PinLocation,
   PointInspection,
   SavedTour,
@@ -82,7 +95,9 @@ function bootstrap(): void {
   const legendMount = document.getElementById('legend-bar-mount')!;
   const bottomMount = document.getElementById('bottom-bar-mount')!;
 
+  setDemOnlineChecker(isDeviceOnline);
   void registerOfflineSw(import.meta.env.BASE_URL);
+  const gpsLocateBtn = document.getElementById('gps-locate-btn') as HTMLButtonElement | null;
 
   const urlState = readUrlState();
   const settings: AppSettings = loadSettings();
@@ -145,10 +160,27 @@ function bootstrap(): void {
   let drawProfile: TourProfilePoint[] = [];
   let tourOfflineStatusMsg = '';
   let settingsOfflineStatusMsg = '';
+  let offlinePacks: OfflineMapPack[] = [];
+  let offlineProgress: OfflineDownloadProgress | null = null;
   let loadedAvalancheDate: string | null = null;
   let avalancheRequestSeq = 0;
   let inspectSeq = 0;
   let tourSelectSeq = 0;
+
+  const platformLabel =
+    getRuntimePlatform() === 'ios'
+      ? 'iOS Native App'
+      : getRuntimePlatform() === 'android'
+        ? 'Android App'
+        : 'Web App';
+
+  const refreshOfflinePacks = async () => {
+    offlinePacks = await listOfflinePacks();
+  };
+  void refreshOfflinePacks().then(() => {
+    if (mode === 'tour' && !settingsOpen) renderTourPanel();
+    if (settingsOpen) void renderSettingsPanel();
+  });
 
   const demCache = new DemTileCache(96);
   const weatherService = new WeatherService();
@@ -249,16 +281,16 @@ function bootstrap(): void {
     syncLegends();
   };
 
-  const ensureWeatherLoaded = async (trigger?: WeatherLayerId) => {
+  const ensureWeatherLoaded = async (trigger?: WeatherLayerId, forceRefresh = false) => {
     for (const w of WEATHER_LAYERS) {
       if (w === trigger || layers[w].visible) {
-        if (layers[w].status === 'idle') layers[w].status = 'loading';
+        if (forceRefresh || layers[w].status === 'idle') layers[w].status = 'loading';
       }
     }
     layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
     try {
-      const grid = await weatherService.ensureBaseGrid();
+      const grid = await weatherService.ensureBaseGrid(forceRefresh);
       const dates = weatherService.getAvailableDates();
       if (dates.length > 0 && !dates.includes(selectedDate)) {
         selectedDate = dates.includes(defaultSchedule.dateStr)
@@ -308,7 +340,7 @@ function bootstrap(): void {
 
     try {
       const { geojson, loadedRegions, totalRegions, fromCache } =
-        await avalancheService.load(targetDate);
+        await avalancheService.load(targetDate, force);
       if (reqSeq !== avalancheRequestSeq) return;
       loadedAvalancheDate = targetDate;
       mapController.setAvalancheData(geojson);
@@ -500,14 +532,76 @@ function bootstrap(): void {
       drawMode,
       drawWaypoints,
       drawProfile,
+      offlinePacks,
+      offlineProgress,
       offlineStatus: tourOfflineStatusMsg,
     });
   };
 
   const renderSettingsPanel = async () => {
-    const stats = await getOfflineCacheStats();
+    const stats = await getOfflineStorageStats();
+    offlinePacks = stats.packs;
     if (!settingsOpen) return;
-    settingsPanel.render(season, settings, { ...stats, statusMsg: settingsOfflineStatusMsg });
+    settingsPanel.render(season, settings, {
+      ...stats,
+      statusMsg: settingsOfflineStatusMsg,
+      platformLabel,
+      online: isDeviceOnline(),
+      progress: offlineProgress,
+    });
+  };
+
+  const runPackDownload = async (opts: {
+    id: string;
+    name: string;
+    kind: 'tour' | 'area';
+    tourId?: string;
+    bbox: [number, number, number, number];
+    includeBothBasemaps?: boolean;
+  }) => {
+    const report = (p: OfflineDownloadProgress) => {
+      offlineProgress = p;
+      if (opts.kind === 'tour') {
+        tourOfflineStatusMsg = p.message;
+        if (mode === 'tour' && !settingsOpen) renderTourPanel();
+      } else {
+        settingsOfflineStatusMsg = p.message;
+        if (settingsOpen) void renderSettingsPanel();
+      }
+    };
+
+    const res = await downloadOfflinePack({
+      id: opts.id,
+      name: opts.name,
+      kind: opts.kind,
+      tourId: opts.tourId,
+      bbox: opts.bbox,
+      basemap,
+      season,
+      includeBothBasemaps: opts.includeBothBasemaps,
+      onProgress: report,
+      prefetchWeather: () => weatherService.prefetchAreaWeather(opts.bbox, opts.id),
+      prefetchAvalanche: async () => {
+        if (season !== 'winter') return false;
+        try {
+          const avy = await avalancheService.load(selectedDate, true);
+          return avy.loadedRegions > 0 && !avy.fromCache;
+        } catch {
+          return false;
+        }
+      },
+    });
+
+    await refreshOfflinePacks();
+    offlineProgress = null;
+    const summary = `Saved ${res.cached}/${res.total} tiles (${(res.bytesDownloaded / (1024 * 1024)).toFixed(1)} MB)${res.pack.hasWeather ? ' + weather' : ''}${res.pack.hasAvalanche ? ' + bulletins' : ''}.`;
+    if (opts.kind === 'tour') {
+      tourOfflineStatusMsg = summary;
+      if (mode === 'tour' && !settingsOpen) renderTourPanel();
+    } else {
+      settingsOfflineStatusMsg = summary;
+      if (settingsOpen) void renderSettingsPanel();
+    }
   };
 
   const applySeason = (nextSeason: SeasonMode, persistManual = false) => {
@@ -925,28 +1019,32 @@ function bootstrap(): void {
     },
     onExportTourGpx: (tour) => {
       const xml = tour.gpxXml ?? exportTourToGpx(tour.waypoints, tour.name);
-      const blob = new Blob([xml], { type: 'application/gpx+xml' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${tour.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.gpx`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const filename = `${tour.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.gpx`;
+      void exportGpxFile(filename, xml);
     },
-    onCacheTourOffline: async (tour) => {
+    onDownloadTourOffline: async (tour) => {
       const lngs = tour.waypoints.map((w) => w.lng);
       const lats = tour.waypoints.map((w) => w.lat);
-      const pad = 0.04;
+      if (lngs.length === 0 || lats.length === 0) return;
+      const pad = 0.025;
       const bbox: [number, number, number, number] = [
         Math.min(...lngs) - pad,
         Math.min(...lats) - pad,
         Math.max(...lngs) + pad,
         Math.max(...lats) + pad,
       ];
-      tourOfflineStatusMsg = 'Caching tiles…';
-      renderTourPanel();
-      const res = await cacheAreaForOffline(bbox, basemap);
-      tourOfflineStatusMsg = `Cached ${res.cached}/${res.total} map & DEM tiles for offline use.`;
+      await runPackDownload({
+        id: `tour-${tour.id}`,
+        name: tour.name,
+        kind: 'tour',
+        tourId: tour.id,
+        bbox,
+      });
+    },
+    onDeleteTourOffline: async (packId) => {
+      await deleteOfflinePack(packId);
+      await refreshOfflinePacks();
+      tourOfflineStatusMsg = 'Offline map removed.';
       renderTourPanel();
     },
     onStartDrawTour: () => {
@@ -1029,23 +1127,89 @@ function bootstrap(): void {
       saveSettings(settings);
       if (layers.wind.visible) mapController.setWindArrowsVisibility(enabled);
     },
-    onCacheViewportOffline: async () => {
-      settingsOfflineStatusMsg = 'Downloading tiles for current view…';
-      await renderSettingsPanel();
-      const res = await cacheAreaForOffline(mapController.getViewportBbox(), basemap);
-      settingsOfflineStatusMsg = `Cached ${res.cached}/${res.total} tiles.`;
+    onDownloadViewportOffline: async (includeBothBasemaps) => {
+      const c = mapController.map.getCenter();
+      const areaName = `Area ${c.lat.toFixed(2)}°N ${c.lng.toFixed(2)}°E`;
+      await runPackDownload({
+        id: `area-${Date.now()}`,
+        name: areaName,
+        kind: 'area',
+        bbox: mapController.getViewportBbox(),
+        includeBothBasemaps,
+      });
+    },
+    onClearFallbackCache: async () => {
+      await clearPassiveTileCache();
+      settingsOfflineStatusMsg = 'Passive fallback cache cleared (downloaded packs kept).';
       await renderSettingsPanel();
     },
-    onClearOfflineCache: async () => {
-      await clearOfflineCache();
-      settingsOfflineStatusMsg = 'Offline cache cleared.';
+    onClearAllOfflineData: async () => {
+      await clearAllOfflineStorage();
+      await refreshOfflinePacks();
+      settingsOfflineStatusMsg = 'All offline maps & cached data cleared.';
       await renderSettingsPanel();
     },
+    onViewOfflinePack: (pack) => {
+      mapController.fitBbox(pack.bbox);
+    },
+    onUpdateOfflinePack: async (pack) => {
+      await runPackDownload({
+        id: pack.id,
+        name: pack.name,
+        kind: pack.kind,
+        tourId: pack.tourId,
+        bbox: pack.bbox,
+        includeBothBasemaps: pack.includeBothBasemaps,
+      });
+    },
+    onDeleteOfflinePack: async (packId) => {
+      await deleteOfflinePack(packId);
+      await refreshOfflinePacks();
+      settingsOfflineStatusMsg = 'Offline pack removed.';
+      await renderSettingsPanel();
+    },
+  });
+
+  // On-device GPS button (CoreLocation on iOS, Geolocation API on web)
+  gpsLocateBtn?.addEventListener('click', () => {
+    void (async () => {
+      gpsLocateBtn.disabled = true;
+      gpsLocateBtn.classList.add('locating');
+      try {
+        const pos = await getCurrentGpsPosition();
+        mapController.setUserLocation(pos.lng, pos.lat, pos.accuracyM);
+        mapController.flyTo(pos.lng, pos.lat, Math.max(13, mapController.map.getZoom()));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to get GPS fix';
+        gpsLocateBtn.title = `GPS error: ${msg}`;
+      } finally {
+        gpsLocateBtn.disabled = false;
+        gpsLocateBtn.classList.remove('locating');
+      }
+    })();
+  });
+
+  // Connectivity listener: strict live-first refresh on offline -> online transition
+  let lastOnline = isDeviceOnline();
+  onConnectivityChange((online) => {
+    const reconnected = !lastOnline && online;
+    lastOnline = online;
+    topBar.syncConnectivity(online);
+    terrainProtocol.setOnlineStatus(online);
+    if (settingsOpen) void renderSettingsPanel();
+    if (reconnected) {
+      void ensureWeatherLoaded(undefined, true);
+      if (season === 'winter') {
+        void ensureAvalancheLoaded(true);
+      }
+    }
   });
 
   // Initial UI Sync
   topBar.syncSeason(season);
   topBar.syncMode(mode, settingsOpen);
+  topBar.syncConnectivity(isDeviceOnline());
+  terrainProtocol.setOnlineStatus(isDeviceOnline());
   favoritesBar.render(favorites);
   favoritesBar.setVisible(mode === 'location');
   bottomBar.setSchedule([selectedDate], selectedDate, selectedHour);
@@ -1056,6 +1220,14 @@ function bootstrap(): void {
     mapController.setLayerOpacity(id, layers[id].opacity);
   }
   syncLegends();
+
+  void initNativePlatform().then(() => {
+    const online = isDeviceOnline();
+    lastOnline = online;
+    topBar.syncConnectivity(online);
+    terrainProtocol.setOnlineStatus(online);
+    if (settingsOpen) void renderSettingsPanel();
+  });
 
   // Trigger initial background data loads
   void ensureWeatherLoaded();

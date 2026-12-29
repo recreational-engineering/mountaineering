@@ -1,6 +1,14 @@
 import { DEM_FALLBACK_TILES, DEM_PRIMARY_TILES } from '../config/alps';
 import type { DemSample, TourProfilePoint, TourWaypoint } from '../types';
 import { decodeBlobToImageSource } from '../utils/tile-image';
+import { fetchTileNetworkFirst } from './offline-store';
+
+let demOnlineChecker: () => boolean = () =>
+  typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+
+export function setDemOnlineChecker(fn: () => boolean): void {
+  demOnlineChecker = fn;
+}
 
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
@@ -209,28 +217,19 @@ export class DemTileCache {
     y: number,
     signal?: AbortSignal
   ): Promise<DemTile> {
-    const urls = [
-      fillTemplate(DEM_PRIMARY_TILES[0], z, x, y),
-      fillTemplate(DEM_FALLBACK_TILES[0], z, x, y),
-    ];
+    const primaryUrl = fillTemplate(DEM_PRIMARY_TILES[0], z, x, y);
+    const fallbackUrl = fillTemplate(DEM_FALLBACK_TILES[0], z, x, y);
 
-    let lastErr: unknown = null;
-    for (const url of urls) {
-      try {
-        const res = await fetch(url, { signal });
-        if (!res.ok) {
-          throw new Error(`DEM HTTP ${res.status} for ${url}`);
-        }
-        const blob = await res.blob();
-        const imgSource = await decodeBlobToImageSource(blob);
-        const { size, elevations } = decodeBitmapToElevations(imgSource);
-        return { z, x, y, size, elevations };
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        lastErr = err;
-      }
-    }
-    throw lastErr ?? new Error(`Failed to load DEM tile ${z}/${x}/${y}`);
+    const res = await fetchTileNetworkFirst(primaryUrl, {
+      online: demOnlineChecker(),
+      signal,
+      fallbackUrl,
+      timeoutMs: 6500,
+    });
+    const blob = new Blob([res.data], { type: res.contentType });
+    const imgSource = await decodeBlobToImageSource(blob);
+    const { size, elevations } = decodeBitmapToElevations(imgSource);
+    return { z, x, y, size, elevations };
   }
 
   /** Fast synchronous lookup if tile is already cached (used on mousemove). */

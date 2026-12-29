@@ -975,6 +975,137 @@
   background: #dc2626;
 }
 
+/* Offline Connectivity Pill */
+.offline-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+/* Offline Pack Badges, Progress & List */
+.tag-chip.offline {
+  background: var(--ok-soft);
+  border-color: #86efac;
+  color: #166534;
+}
+
+.tag-chip.online {
+  background: var(--accent-soft);
+  border-color: #7dd3fc;
+  color: var(--accent);
+}
+
+.offline-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.offline-pack-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.offline-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.offline-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.offline-progress-bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 150ms ease;
+}
+
+.offline-pack-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.offline-pack-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-solid);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* Floating On-Device GPS Button */
+.gps-locate-btn {
+  position: absolute;
+  right: calc(8px + env(safe-area-inset-right));
+  bottom: 36px;
+  z-index: calc(var(--z-overlay) + 3);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.gps-locate-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.gps-locate-btn:hover:not(:disabled) {
+  background: var(--bg-solid);
+  border-color: var(--accent);
+}
+
+.gps-locate-btn.locating {
+  opacity: 0.65;
+  animation: gps-pulse 1.2s ease-in-out infinite;
+}
+
+/* Live GPS Position Dot */
+.gps-marker {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #2563eb;
+  border: 3px solid #ffffff;
+  box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.25), 0 2px 6px rgba(15, 23, 42, 0.35);
+}
+
+@keyframes gps-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(0.92); }
+}
+
 @media (max-width: 640px) {
   .top-brand-title {
     font-size: 11px;
@@ -987,6 +1118,19 @@
 
   .top-tool-btn {
     padding: 0 7px;
+  }
+
+  .offline-pill {
+    font-size: 9px;
+    padding: 0 5px;
+    height: 20px;
+  }
+
+  /* Prevent iOS WKWebView/Safari auto-zoom when focusing text inputs */
+  input[type='text'],
+  .search-input,
+  #draw-tour-name {
+    font-size: 16px !important;
   }
 
   .date-display {

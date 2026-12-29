@@ -16,6 +16,7 @@ export class TopBar {
   private readonly settingsBtn: HTMLButtonElement;
   private readonly searchBtn: HTMLButtonElement;
   private readonly seasonBtn: HTMLButtonElement;
+  private readonly offlinePill: HTMLElement;
   private readonly searchPopover: HTMLElement;
   private readonly searchInput: HTMLInputElement;
   private readonly resultsEl: HTMLUListElement;
@@ -72,6 +73,8 @@ export class TopBar {
 
       <div class="top-spacer"></div>
 
+      <span class="offline-pill hidden" id="top-offline-pill" title="Offline — using downloaded &amp; cached on-device data">Offline</span>
+
       <button type="button" class="season-pill winter" id="top-season-btn" title="Toggle Winter / Summer mode">
         Winter
       </button>
@@ -93,6 +96,7 @@ export class TopBar {
     this.settingsBtn = container.querySelector<HTMLButtonElement>('#tool-settings-btn')!;
     this.searchBtn = container.querySelector<HTMLButtonElement>('#tool-search-btn')!;
     this.seasonBtn = container.querySelector<HTMLButtonElement>('#top-season-btn')!;
+    this.offlinePill = container.querySelector<HTMLElement>('#top-offline-pill')!;
     this.searchPopover = container.querySelector<HTMLElement>('#unified-search-popover')!;
     this.searchInput = container.querySelector<HTMLInputElement>('#unified-search-input')!;
     this.resultsEl = container.querySelector<HTMLUListElement>('#unified-search-results')!;
@@ -152,6 +156,10 @@ export class TopBar {
   syncSeason(season: SeasonMode): void {
     this.seasonBtn.className = `season-pill ${season}`;
     this.seasonBtn.textContent = season === 'winter' ? '❄ Winter' : '☀ Summer';
+  }
+
+  syncConnectivity(online: boolean): void {
+    this.offlinePill.classList.toggle('hidden', online);
   }
 
   private async runSearch(query: string, callbacks: TopBarCallbacks): Promise<void> {

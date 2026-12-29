@@ -15,7 +15,11 @@ import type {
   SlabsRegionSummary,
 } from '../types';
 
+import { isDeviceOnline } from '../platform/ios';
+import { getKvRecord, putKvRecord } from './offline-store';
+
 const CACHE_KEY = 'mt_avalanche_cache_v1';
+const AVALANCHE_KV_KEY = 'avalanche:bulletins';
 const TREELINE_ELEVATION_M = 1900;
 
 const ASPECT_BITS: Record<string, number> = {
@@ -509,35 +513,48 @@ interface CachedBulletinsPayload {
 }
 
 function saveBulletinsToCache(bulletins: Map<string, AvalancheRegionData>): void {
+  const payload: CachedBulletinsPayload = {
+    savedAt: Date.now(),
+    entries: Array.from(bulletins.entries()),
+  };
+  void putKvRecord(AVALANCHE_KV_KEY, payload);
   try {
     if (typeof localStorage === 'undefined') return;
-    const payload: CachedBulletinsPayload = {
-      savedAt: Date.now(),
-      entries: Array.from(bulletins.entries()),
-    };
     localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage quota / private mode / Node errors
   }
 }
 
-function loadBulletinsFromCache(): Map<string, AvalancheRegionData> {
+function parseCachedPayload(parsed: CachedBulletinsPayload | null): Map<string, AvalancheRegionData> {
   const out = new Map<string, AvalancheRegionData>();
-  try {
-    if (typeof localStorage === 'undefined') return out;
-    const raw = localStorage.getItem(CACHE_KEY);
-    if (!raw) return out;
-    const parsed = JSON.parse(raw) as CachedBulletinsPayload;
-    if (!Array.isArray(parsed?.entries)) return out;
-    for (const entry of parsed.entries) {
-      if (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && entry[1]) {
-        out.set(entry[0], entry[1]);
-      }
+  if (!Array.isArray(parsed?.entries)) return out;
+  for (const entry of parsed.entries) {
+    if (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && entry[1]) {
+      out.set(entry[0], entry[1]);
     }
-  } catch {
-    // Ignore parse / storage errors
   }
   return out;
+}
+
+function loadBulletinsFromCacheSync(): Map<string, AvalancheRegionData> {
+  try {
+    if (typeof localStorage === 'undefined') return new Map();
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return new Map();
+    return parseCachedPayload(JSON.parse(raw) as CachedBulletinsPayload);
+  } catch {
+    return new Map();
+  }
+}
+
+async function loadBulletinsFromCacheAsync(): Promise<Map<string, AvalancheRegionData>> {
+  const kv = await getKvRecord<CachedBulletinsPayload>(AVALANCHE_KV_KEY);
+  if (kv) {
+    const map = parseCachedPayload(kv);
+    if (map.size > 0) return map;
+  }
+  return loadBulletinsFromCacheSync();
 }
 
 function bboxesIntersect(
@@ -559,6 +576,7 @@ export class AvalancheService {
     }
   >();
   private lastRequestedDate: string | undefined;
+  private loadedFromCache = false;
   private loadPromise: Promise<{
     geojson: GeoJsonFeatureCollection<GeoJsonGeometry, EawsRegionProperties>;
     loadedRegions: number;
@@ -566,13 +584,16 @@ export class AvalancheService {
     fromCache: boolean;
   }> | null = null;
 
-  async load(dateStr?: string): Promise<{
+  async load(dateStr?: string, forceRefresh = false): Promise<{
     geojson: GeoJsonFeatureCollection<GeoJsonGeometry, EawsRegionProperties>;
     loadedRegions: number;
     totalRegions: number;
     fromCache: boolean;
   }> {
+    const online = isDeviceOnline();
     if (
+      !forceRefresh &&
+      !(this.loadedFromCache && online) &&
       this.geojson &&
       this.bulletins.size > 0 &&
       (dateStr === undefined || dateStr === this.lastRequestedDate)
@@ -581,14 +602,14 @@ export class AvalancheService {
         geojson: this.geojson,
         loadedRegions: this.bulletins.size,
         totalRegions: this.geojson.features.length,
-        fromCache: false,
+        fromCache: this.loadedFromCache,
       };
     }
-    if (this.loadPromise) return this.loadPromise;
+    if (!forceRefresh && this.loadPromise) return this.loadPromise;
 
     this.lastRequestedDate = dateStr;
 
-    this.loadPromise = (async () => {
+    const promise = (async () => {
       const mod = await import('./eaws-alps-regions.json');
       const fc = structuredClone(mod.default) as unknown as GeoJsonFeatureCollection<
         GeoJsonGeometry,
@@ -603,28 +624,30 @@ export class AvalancheService {
         this.regionMeta.set(feature.properties.id, { bbox, centroid, rings });
       }
 
-      const results = await Promise.allSettled(
-        EAWS_REGION_GROUPS.map((code) => fetchRegionGroupBulletin(code, dateStr))
-      );
-
-      this.bulletins.clear();
-      for (const r of results) {
-        if (r.status === 'fulfilled') {
-          for (const [id, data] of r.value.entries()) {
-            this.bulletins.set(id, data);
+      const freshBulletins = new Map<string, AvalancheRegionData>();
+      if (online) {
+        const results = await Promise.allSettled(
+          EAWS_REGION_GROUPS.map((code) => fetchRegionGroupBulletin(code, dateStr))
+        );
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            for (const [id, data] of r.value.entries()) {
+              freshBulletins.set(id, data);
+            }
           }
         }
       }
 
       let fromCache = false;
-      if (this.bulletins.size > 0) {
+      if (freshBulletins.size > 0) {
+        this.bulletins = freshBulletins;
+        this.loadedFromCache = false;
         saveBulletinsToCache(this.bulletins);
       } else {
-        const cached = loadBulletinsFromCache();
-        if (cached.size > 0) {
-          this.bulletins = cached;
-          fromCache = true;
-        }
+        const cached = await loadBulletinsFromCacheAsync();
+        this.bulletins = cached;
+        fromCache = cached.size > 0;
+        this.loadedFromCache = fromCache;
       }
 
       let matched = 0;
@@ -660,10 +683,13 @@ export class AvalancheService {
         fromCache,
       };
     })().finally(() => {
-      this.loadPromise = null;
+      if (this.loadPromise === promise) {
+        this.loadPromise = null;
+      }
     });
 
-    return this.loadPromise;
+    this.loadPromise = promise;
+    return promise;
   }
 
   lookupAtPoint(lng: number, lat: number): AvalancheRegionData | null {

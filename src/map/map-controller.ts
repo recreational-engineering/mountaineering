@@ -20,8 +20,11 @@ import {
   SWISS_BOUNDS,
   WAYMARKED_HIKING_TILES,
 } from '../config/alps';
+import { registerCachedTileProtocol } from '../data/offline-cache';
+import { toCachedTileUrl } from '../data/offline-store';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { WeatherProtocolManager } from '../data/weather-protocol';
+import { isDeviceOnline } from '../platform/ios';
 import type {
   BasemapId,
   EawsRegionProperties,
@@ -124,6 +127,7 @@ export class MapController {
   private is3D = DEFAULT_VIEW.is3D;
   private season: SeasonMode;
   private pinMarker: Marker | null = null;
+  private gpsMarker: Marker | null = null;
   private waypointMarkers: Marker[] = [];
   private settleTimer: number | null = null;
   private ready = false;
@@ -151,6 +155,7 @@ export class MapController {
     setWorkerUrl(workerUrl);
     terrainProtocol.register();
     weatherProtocol.register();
+    registerCachedTileProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
     this.weatherVersion = weatherProtocol.getVersion();
@@ -164,7 +169,7 @@ export class MapController {
       sources: {
         dem: {
           type: 'raster-dem',
-          tiles: DEM_PRIMARY_TILES,
+          tiles: DEM_PRIMARY_TILES.map(toCachedTileUrl),
           tileSize: 512,
           maxzoom: 14,
           encoding: 'terrarium',
@@ -173,14 +178,14 @@ export class MapController {
         },
         'dem-hillshade': {
           type: 'raster-dem',
-          tiles: DEM_PRIMARY_TILES,
+          tiles: DEM_PRIMARY_TILES.map(toCachedTileUrl),
           tileSize: 512,
           maxzoom: 14,
           encoding: 'terrarium',
         },
         opentopomap: {
           type: 'raster',
-          tiles: BASEMAP_SOURCES.opentopomap,
+          tiles: BASEMAP_SOURCES.opentopomap.map(toCachedTileUrl),
           tileSize: 256,
           maxzoom: 17,
           attribution:
@@ -188,7 +193,7 @@ export class MapController {
         },
         'swisstopo-topo': {
           type: 'raster',
-          tiles: BASEMAP_SOURCES.swisstopoTopo,
+          tiles: BASEMAP_SOURCES.swisstopoTopo.map(toCachedTileUrl),
           tileSize: 256,
           maxzoom: 18,
           bounds: SWISS_BOUNDS,
@@ -197,14 +202,14 @@ export class MapController {
         },
         'esri-satellite': {
           type: 'raster',
-          tiles: BASEMAP_SOURCES.esriSatellite,
+          tiles: BASEMAP_SOURCES.esriSatellite.map(toCachedTileUrl),
           tileSize: 256,
           maxzoom: 18,
           attribution: '© Esri World Imagery',
         },
         'swisstopo-aerial': {
           type: 'raster',
-          tiles: BASEMAP_SOURCES.swisstopoAerial,
+          tiles: BASEMAP_SOURCES.swisstopoAerial.map(toCachedTileUrl),
           tileSize: 256,
           maxzoom: 19,
           bounds: SWISS_BOUNDS,
@@ -217,7 +222,7 @@ export class MapController {
         },
         'summer-hiking': {
           type: 'raster',
-          tiles: WAYMARKED_HIKING_TILES,
+          tiles: WAYMARKED_HIKING_TILES.map(toCachedTileUrl),
           tileSize: 256,
           maxzoom: 17,
           attribution:
@@ -225,7 +230,7 @@ export class MapController {
         },
         'winter-pistes': {
           type: 'raster',
-          tiles: OPENSNOWMAP_PISTES_TILES,
+          tiles: OPENSNOWMAP_PISTES_TILES.map(toCachedTileUrl),
           tileSize: 256,
           maxzoom: 17,
           attribution:
@@ -622,6 +627,15 @@ export class MapController {
     this.map.on('idle', () => {
       callbacks.onIdle?.();
     });
+
+    this.map.on('error', (e) => {
+      const msg = String(e.error?.message ?? e.error ?? '');
+      if (!isDeviceOnline() || msg.includes('Offline') || msg.includes('AbortError')) {
+        return;
+      }
+      // Keep unexpected online errors visible in devtools without throwing uncaught rejections
+      console.warn('[map]', msg);
+    });
   }
 
   private whenReady(fn: () => void): void {
@@ -848,6 +862,38 @@ export class MapController {
       const marker = new Marker({ element: el }).setLngLat([wp.lng, wp.lat]).addTo(this.map);
       this.waypointMarkers.push(marker);
     });
+  }
+
+  setUserLocation(lng: number | null, lat: number | null, accuracyM?: number): void {
+    if (lng === null || lat === null) {
+      this.gpsMarker?.remove();
+      this.gpsMarker = null;
+      return;
+    }
+    if (!this.gpsMarker) {
+      const el = document.createElement('div');
+      el.className = 'gps-marker';
+      if (accuracyM !== undefined && Number.isFinite(accuracyM)) {
+        el.title = `GPS position (±${Math.round(accuracyM)} m)`;
+      } else {
+        el.title = 'GPS position';
+      }
+      this.gpsMarker = new Marker({ element: el, anchor: 'center' })
+        .setLngLat([lng, lat])
+        .addTo(this.map);
+    } else {
+      this.gpsMarker.setLngLat([lng, lat]);
+    }
+  }
+
+  fitBbox(bbox: [number, number, number, number]): void {
+    this.map.fitBounds(
+      [
+        [bbox[0], bbox[1]],
+        [bbox[2], bbox[3]],
+      ],
+      { padding: 52, duration: 750, maxZoom: 14 }
+    );
   }
 
   fitTour(waypoints: TourWaypoint[]): void {

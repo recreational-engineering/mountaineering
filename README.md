@@ -45,6 +45,26 @@ VITE_BASE_PATH=/mountaineering/ npm run build
 npm run data:eaws
 ```
 
+## Native iOS App (100% On-Device & Offline Maps)
+
+The repository includes a native **Capacitor 8 + Swift Package Manager** Xcode project under `ios/` that embeds the compiled web bundle directly inside the app with **no remote server required**.
+
+- **100% On-Device Computation**: Terrain slope angle (Horn 3×3), SLABS-1LR dry-slab exposure (Web Worker with DEM tile halo), snow quality, point elevation/aspect inspection, GPX route profiles, tour ranking, and local Alpine POI search all execute directly on the iPhone.
+- **Strict Network-First → Cache Fallback**: When online, tiles (`mtcache://`), Open-Meteo forecasts, and EAWS avalanche bulletins are always fetched live from the network first and copied into on-device **IndexedDB** (`mt-offline-db`) as a passive fallback. Only when offline (or if a live request fails/times out) does the app read from downloaded packs or fallback cache. When connectivity returns, live weather and avalanche bulletins refresh automatically.
+- **Explicit Offline Downloads**: In **Tour Mode**, tap **Download Offline Map** on a selected tour to pin its basemap (plus Swisstopo when intersecting Switzerland), active seasonal overlay, Terrarium DEM tiles with a `+1` cardinal halo, high-resolution weather forecast, and winter avalanche bulletins. In **Settings → iOS & Offline Maps (On-Device)**, you can also download the current map area (optionally including both Topo & Satellite), inspect/update/delete packs, or clear only the passive fallback cache.
+- **On-Device GPS & GPX Share**: Uses native CoreLocation (`@capacitor/geolocation`) to display your live position offline and the iOS Share Sheet (`@capacitor/filesystem` + `@capacitor/share`) for exporting `.gpx` tracks.
+
+### Build & Run on iPhone / Simulator (macOS + Xcode)
+
+```bash
+npm ci
+npm run ios:sync   # Builds dist/ and syncs into ios/App/App/public + SPM plugins
+npm run ios:open   # Opens ios/App/App.xcodeproj in Xcode
+```
+
+In Xcode, select your Apple ID / Signing Team under **App → Signing & Capabilities**, choose your iPhone or Simulator, and press **Run**.
+
+
 ## Open Data Attributions
 
 - **DEM / Terrain**: [Mapterhorn](https://mapterhorn.com/) (Terrarium WebP) with [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) fallback.

@@ -94,6 +94,7 @@ export class TerrainProtocolManager {
   private tileStats = new Map<string, TileStats>();
   private latestSlabsState: StoredSlabsState | null = null;
   private readonly demCache: DemTileCache;
+  private online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 
   constructor(demCache?: DemTileCache) {
     this.demCache = demCache ?? new DemTileCache(64);
@@ -181,11 +182,25 @@ export class TerrainProtocolManager {
 
     this.worker = worker;
 
+    const onlineMsg: TerrainWorkerRequest = {
+      type: 'setOnlineStatus',
+      online: this.online,
+    };
+    worker.postMessage(onlineMsg);
+
     if (this.latestSlabsState) {
       this.postSlabsState(worker, this.latestSlabsState);
     }
 
     return worker;
+  }
+
+  setOnlineStatus(online: boolean): void {
+    this.online = online;
+    if (this.worker) {
+      const msg: TerrainWorkerRequest = { type: 'setOnlineStatus', online };
+      this.worker.postMessage(msg);
+    }
   }
 
   private postSlabsState(worker: Worker, state: StoredSlabsState): void {

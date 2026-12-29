@@ -1,9 +1,12 @@
 const CACHE_NAME = 'mt-offline-v2';
 
+const APP_SHELL = ['./', './index.html', './manifest.webmanifest'];
+
 const CACHEABLE_HOSTS = [
   'a.tile.opentopomap.org',
   'b.tile.opentopomap.org',
   'c.tile.opentopomap.org',
+  'tile.opentopomap.org',
   'server.arcgisonline.com',
   'wmts.geo.admin.ch',
   'tiles.mapterhorn.com',
@@ -19,7 +22,12 @@ const CACHEABLE_HOSTS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(APP_SHELL).catch(() => undefined))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -63,6 +71,7 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (!isCacheableRequest(request)) return;
 
+  // Strict network-first with cache fallback
   event.respondWith(
     fetch(request)
       .then((response) => {
@@ -80,7 +89,10 @@ self.addEventListener('fetch', (event) => {
       .catch(async (err) => {
         const cached = await caches.match(request);
         if (cached) return cached;
+
         if (request.mode === 'navigate') {
+          const fallbackShell = await caches.match('./index.html');
+          if (fallbackShell) return fallbackShell;
           return new Response('Offline and not cached', {
             status: 503,
             statusText: 'Service Unavailable',

@@ -1,4 +1,10 @@
-import type { AppSettings, SeasonMode } from '../types';
+import type {
+  AppSettings,
+  OfflineDownloadProgress,
+  OfflineMapPack,
+  OfflineStorageStats,
+  SeasonMode,
+} from '../types';
 import { escapeHtml } from '../utils/html';
 
 export interface SettingsPanelCallbacks {
@@ -8,13 +14,22 @@ export interface SettingsPanelCallbacks {
   onToggleHillshade: (enabled: boolean) => void;
   onToggleSnowlineMask: (enabled: boolean) => void;
   onToggleWindArrows: (enabled: boolean) => void;
-  onCacheViewportOffline: () => void;
-  onClearOfflineCache: () => void;
+  onDownloadViewportOffline: (includeBothBasemaps: boolean) => void;
+  onClearFallbackCache: () => void;
+  onClearAllOfflineData: () => void;
+  onViewOfflinePack: (pack: OfflineMapPack) => void;
+  onUpdateOfflinePack: (pack: OfflineMapPack) => void;
+  onDeleteOfflinePack: (packId: string) => void;
+}
+
+function formatMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export class SettingsPanel {
   private readonly container: HTMLElement;
   private readonly callbacks: SettingsPanelCallbacks;
+  private includeBothBasemaps = false;
 
   constructor(container: HTMLElement, callbacks: SettingsPanelCallbacks) {
     this.container = container;
@@ -29,8 +44,46 @@ export class SettingsPanel {
   render(
     season: SeasonMode,
     settings: AppSettings,
-    offlineStats: { tileCount: number; supported: boolean; statusMsg?: string }
+    offlineStats: OfflineStorageStats & {
+      statusMsg?: string;
+      platformLabel: string;
+      online: boolean;
+      progress: OfflineDownloadProgress | null;
+    }
   ): void {
+    const isDownloading =
+      offlineStats.progress !== null && offlineStats.progress.phase !== 'done';
+    const pct =
+      isDownloading && offlineStats.progress && offlineStats.progress.total > 0
+        ? Math.round((offlineStats.progress.done / offlineStats.progress.total) * 100)
+        : 0;
+
+    const packsHtml =
+      offlineStats.packs.length === 0
+        ? `<div style="font-size:10.5px;color:var(--ink-muted)">No downloaded offline packs yet. Select a tour or tap "Download Current Area".</div>`
+        : `<div class="offline-pack-list">
+            ${offlineStats.packs
+              .map(
+                (p) => `
+                  <div class="offline-pack-item" data-pack-id="${escapeHtml(p.id)}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                      <strong style="font-size:11.5px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.name)}</strong>
+                      <span class="tag-chip">${p.kind === 'tour' ? 'Tour' : 'Area'}</span>
+                    </div>
+                    <div class="mono" style="font-size:10px;color:var(--ink-muted)">
+                      ${p.tileCount} tiles · ${formatMb(p.bytesTotal)} · ${escapeHtml(p.basemap)}${p.includeBothBasemaps ? '+both' : ''} · ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}
+                    </div>
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:2px">
+                      <button type="button" class="btn" data-pack-view="${escapeHtml(p.id)}">View</button>
+                      <button type="button" class="btn" data-pack-update="${escapeHtml(p.id)}" ${isDownloading ? 'disabled' : ''}>Update</button>
+                      <button type="button" class="btn danger" data-pack-delete="${escapeHtml(p.id)}" ${isDownloading ? 'disabled' : ''}>Delete</button>
+                    </div>
+                  </div>
+                `
+              )
+              .join('')}
+          </div>`;
+
     this.container.innerHTML = `
       <aside class="glass-card drawer-panel" id="settings-panel" aria-label="Application settings">
         <div class="panel-header">
@@ -70,18 +123,45 @@ export class SettingsPanel {
             </label>
           </div>
 
-          <div class="section-divider" style="display:flex;flex-direction:column;gap:6px">
-            <p class="section-label" style="margin:0">Offline Cache (Web POC)</p>
-            <div style="font-size:11px;color:var(--ink-2)">
-              Cached entries: <strong class="mono">${offlineStats.tileCount}</strong>${offlineStats.supported ? '' : ' (Cache API unavailable)'}
+          <div class="section-divider" style="display:flex;flex-direction:column;gap:7px">
+            <p class="section-label" style="margin:0">iOS &amp; Offline Maps (On-Device)</p>
+            <div class="offline-meta-row">
+              <span class="tag-chip">${escapeHtml(offlineStats.platformLabel)}</span>
+              <span class="tag-chip ${offlineStats.online ? 'online' : 'offline'}">${offlineStats.online ? 'Online · Live-first' : 'Offline · Cache fallback'}</span>
+              <span class="tag-chip">100% On-Device Compute</span>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button type="button" class="btn primary" id="settings-cache-view-btn" ${offlineStats.supported ? '' : 'disabled'}>Download Current Area</button>
-              <button type="button" class="btn danger" id="settings-clear-cache-btn" ${offlineStats.supported ? '' : 'disabled'}>Clear Cache</button>
-            </div>
-            ${offlineStats.statusMsg ? `<div style="font-size:10.5px;color:var(--accent)">${escapeHtml(offlineStats.statusMsg)}</div>` : ''}
             <div style="font-size:10.5px;color:var(--ink-muted)">
-              Web app pulls live updates when online and falls back to cached tiles, weather, and bulletins offline (native iOS offline companion planned).
+              Always loads fresh live data when online; automatically falls back to explicitly downloaded tour maps &amp; local cache when offline. All slope, SLABS-1LR, snow, and tour calculations run locally on device with no server.
+            </div>
+            <div class="kv-grid" style="font-size:11px">
+              <div class="kv-row"><span>Packs</span><span>${offlineStats.packCount}</span></div>
+              <div class="kv-row"><span>Total size</span><span>${formatMb(offlineStats.totalBytes)}</span></div>
+              <div class="kv-row"><span>Downloaded</span><span>${offlineStats.downloadedTiles} tiles</span></div>
+              <div class="kv-row"><span>Fallback cache</span><span>${offlineStats.passiveTiles} tiles</span></div>
+            </div>
+            ${offlineStats.supported ? '' : `<div style="font-size:10.5px;color:var(--danger)">IndexedDB offline storage unavailable in this context.</div>`}
+            <label style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px">
+              <span>Include both Topo &amp; Satellite</span>
+              <input type="checkbox" id="settings-both-basemaps-cb" ${this.includeBothBasemaps ? 'checked' : ''} />
+            </label>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              <button type="button" class="btn primary" id="settings-cache-view-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>${isDownloading ? 'Downloading…' : 'Download Current Area'}</button>
+              <button type="button" class="btn" id="settings-clear-passive-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>Clear Fallback Cache</button>
+              <button type="button" class="btn danger" id="settings-clear-cache-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>Clear All Offline Data</button>
+            </div>
+            ${
+              isDownloading && offlineStats.progress
+                ? `<div class="offline-progress-wrap">
+                    <div class="offline-progress-track"><div class="offline-progress-bar" style="width:${pct}%"></div></div>
+                    <div style="font-size:10.5px;color:var(--accent)">${escapeHtml(offlineStats.progress.message)}</div>
+                  </div>`
+                : offlineStats.statusMsg
+                  ? `<div style="font-size:10.5px;color:var(--accent)">${escapeHtml(offlineStats.statusMsg)}</div>`
+                  : ''
+            }
+            <div style="margin-top:2px">
+              <p class="section-label">Downloaded Offline Packs (${offlineStats.packs.length})</p>
+              ${packsHtml}
             </div>
           </div>
 
@@ -132,10 +212,39 @@ export class SettingsPanel {
         this.callbacks.onToggleWindArrows((e.target as HTMLInputElement).checked)
       );
     this.container
+      .querySelector<HTMLInputElement>('#settings-both-basemaps-cb')!
+      .addEventListener('change', (e) => {
+        this.includeBothBasemaps = (e.target as HTMLInputElement).checked;
+      });
+    this.container
       .querySelector<HTMLButtonElement>('#settings-cache-view-btn')!
-      .addEventListener('click', () => this.callbacks.onCacheViewportOffline());
+      .addEventListener('click', () =>
+        this.callbacks.onDownloadViewportOffline(this.includeBothBasemaps)
+      );
+    this.container
+      .querySelector<HTMLButtonElement>('#settings-clear-passive-btn')!
+      .addEventListener('click', () => this.callbacks.onClearFallbackCache());
     this.container
       .querySelector<HTMLButtonElement>('#settings-clear-cache-btn')!
-      .addEventListener('click', () => this.callbacks.onClearOfflineCache());
+      .addEventListener('click', () => this.callbacks.onClearAllOfflineData());
+
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-pack-view]')) {
+      btn.addEventListener('click', () => {
+        const pack = offlineStats.packs.find((p) => p.id === btn.dataset.packView);
+        if (pack) this.callbacks.onViewOfflinePack(pack);
+      });
+    }
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-pack-update]')) {
+      btn.addEventListener('click', () => {
+        const pack = offlineStats.packs.find((p) => p.id === btn.dataset.packUpdate);
+        if (pack) this.callbacks.onUpdateOfflinePack(pack);
+      });
+    }
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-pack-delete]')) {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.packDelete;
+        if (id) this.callbacks.onDeleteOfflinePack(id);
+      });
+    }
   }
 }

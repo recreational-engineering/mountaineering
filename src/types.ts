@@ -403,3 +403,44 @@ export interface GeoJsonFeatureCollection<
   type: 'FeatureCollection';
   features: Array<GeoJsonFeature<G, P>>;
 }
+
+export interface OfflineMapPack {
+  id: string;
+  name: string;
+  kind: 'tour' | 'area';
+  tourId?: string;
+  bbox: [number, number, number, number];
+  basemap: BasemapId;
+  includeBothBasemaps?: boolean;
+  season: SeasonMode;
+  zooms: number[];
+  tileCount: number;
+  bytesTotal: number;
+  hasWeather: boolean;
+  hasAvalanche: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OfflineStorageStats {
+  supported: boolean;
+  totalTiles: number;
+  downloadedTiles: number;
+  passiveTiles: number;
+  totalBytes: number;
+  downloadedBytes: number;
+  packCount: number;
+  packs: OfflineMapPack[];
+}
+
+export interface OfflineDownloadProgress {
+  packId: string;
+  phase: 'tiles' | 'weather' | 'avalanche' | 'done';
+  done: number;
+  total: number;
+  cached: number;
+  failed: number;
+  bytesDownloaded: number;
+  message: string;
+}
+

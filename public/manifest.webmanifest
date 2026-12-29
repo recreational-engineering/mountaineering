@@ -1,0 +1,25 @@
+{
+  "name": "MOUNTAINEERING — Alps Tour Planner",
+  "short_name": "Mountaineering",
+  "description": "On-device Alps mountaineering tour planner with offline maps, SLABS-1LR avalanche detail, weather overlays, and GPX tours.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#dbe4ee",
+  "theme_color": "#f8fafc",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

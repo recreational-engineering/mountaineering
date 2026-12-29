@@ -1,6 +1,7 @@
 import { DEM_FALLBACK_TILES, DEM_PRIMARY_TILES } from '../config/alps';
 import { slabsExposureToRgba, slopeAngleToRgba } from '../config/scales';
 import { decodeTerrarium, metersPerPixelAtLat, tileYToLat } from '../data/dem';
+import { fetchTileNetworkFirst } from '../data/offline-store';
 import {
   aspectDegToSector,
   blendRegionsAtPoint,
@@ -12,6 +13,10 @@ import {
 import type { SlabsRegionSummary, WorkerSnowGrid } from '../types';
 
 export type TerrainWorkerRequest =
+  | {
+      type: 'setOnlineStatus';
+      online: boolean;
+    }
   | {
       type: 'setSlabsState';
       regions: SlabsRegionSummary[];
@@ -65,6 +70,7 @@ let slabsRegions: SlabsRegionSummary[] = [];
 let slabsPeriod: 'am' | 'pm' = 'am';
 let snowlineMaskEnabled = false;
 let snowGrid: WorkerSnowGrid | null = null;
+let deviceOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 
 // Single persistent OffscreenCanvas prevents iOS Safari canvas backing-store exhaustion
 let decodeCanvas: OffscreenCanvas | null = null;
@@ -185,28 +191,18 @@ async function fetchDemTile(z: number, x: number, y: number): Promise<Float32Arr
   if (inflight) return inflight;
 
   const promise = (async () => {
-    const urls = [
-      fillTemplate(DEM_PRIMARY_TILES[0], z, x, y),
-      fillTemplate(DEM_FALLBACK_TILES[0], z, x, y),
-    ];
-    let lastErr: unknown = null;
-    for (const url of urls) {
-      try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`DEM HTTP ${res.status}`);
-        const blob = await res.blob();
-        const bitmap = await decodeBlobToBitmap(blob);
-        const elev = decodeBitmapTo256Elevations(bitmap);
-        cachePut(key, elev);
-        return elev;
-      } catch (err) {
-        if (err instanceof Error && err.message === 'OFFSCREEN_UNSUPPORTED') {
-          throw err;
-        }
-        lastErr = err;
-      }
-    }
-    throw lastErr ?? new Error(`Failed to load DEM tile ${key}`);
+    const primaryUrl = fillTemplate(DEM_PRIMARY_TILES[0], z, x, y);
+    const fallbackUrl = fillTemplate(DEM_FALLBACK_TILES[0], z, x, y);
+    const res = await fetchTileNetworkFirst(primaryUrl, {
+      online: deviceOnline,
+      fallbackUrl,
+      timeoutMs: 6500,
+    });
+    const blob = new Blob([res.data], { type: res.contentType });
+    const bitmap = await decodeBlobToBitmap(blob);
+    const elev = decodeBitmapTo256Elevations(bitmap);
+    cachePut(key, elev);
+    return elev;
   })().finally(() => {
     demInflight.delete(key);
   });
@@ -691,6 +687,11 @@ const workerSelf = self as unknown as WorkerScopeLike;
 
 workerSelf.onmessage = (event: MessageEvent<TerrainWorkerRequest>) => {
   const msg = event.data;
+
+  if (msg.type === 'setOnlineStatus') {
+    deviceOnline = msg.online;
+    return;
+  }
 
   if (msg.type === 'setSlabsState') {
     slabsRegions = msg.regions;

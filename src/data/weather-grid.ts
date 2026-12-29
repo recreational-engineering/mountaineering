@@ -18,10 +18,30 @@ import type {
   WeatherPointSample,
   WorkerSnowGrid,
 } from '../types';
+import { isDeviceOnline } from '../platform/ios';
+import {
+  deleteKvRecord,
+  getKvRecord,
+  listKvByPrefix,
+  putKvRecord,
+} from './offline-store';
 import { deriveSnowQualitySeries, snowQualityLabel } from './snow-quality';
 
 const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
 const WEATHER_CACHE_KEY = 'mt_weather_cache_v1';
+const WEATHER_KV_BASE_KEY = 'weather:base';
+const WEATHER_KV_REFINED_PREFIX = 'weather:refined:';
+const WEATHER_KV_PACK_PREFIX = 'weather:pack:';
+const MAX_PASSIVE_REFINED_KV = 10;
+
+function createTimeoutSignal(ms: number): { signal: AbortSignal; cleanup: () => void } {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return { signal: AbortSignal.timeout(ms), cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return { signal: controller.signal, cleanup: () => clearTimeout(timer) };
+}
 
 const BASE_GRID_COLS = 8;
 const BASE_GRID_ROWS = 5;
@@ -920,15 +940,17 @@ function deserializeGrid(raw: SerializedWeatherGrid): WeatherGrid | null {
 }
 
 function saveBaseGridCache(grid: WeatherGrid): void {
+  const serialized = serializeGrid(grid);
+  void putKvRecord(WEATHER_KV_BASE_KEY, serialized);
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify(serializeGrid(grid)));
+    localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify(serialized));
   } catch {
     // Ignore storage quota or private browsing errors
   }
 }
 
-function loadBaseGridCache(): WeatherGrid | null {
+function loadBaseGridCacheSync(): WeatherGrid | null {
   if (typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(WEATHER_CACHE_KEY);
@@ -938,6 +960,75 @@ function loadBaseGridCache(): WeatherGrid | null {
   } catch {
     return null;
   }
+}
+
+async function loadBaseGridCacheAsync(): Promise<WeatherGrid | null> {
+  const kv = await getKvRecord<SerializedWeatherGrid>(WEATHER_KV_BASE_KEY);
+  if (kv) {
+    const grid = deserializeGrid(kv);
+    if (grid) return grid;
+  }
+  return loadBaseGridCacheSync();
+}
+
+async function saveRefinedGridToKv(grid: WeatherGrid, packId?: string): Promise<void> {
+  const serialized = serializeGrid(grid);
+  if (packId) {
+    await putKvRecord(`${WEATHER_KV_PACK_PREFIX}${packId}`, serialized);
+    return;
+  }
+
+  await putKvRecord(`${WEATHER_KV_REFINED_PREFIX}${grid.id}`, serialized);
+  try {
+    const existing = await listKvByPrefix<SerializedWeatherGrid>(WEATHER_KV_REFINED_PREFIX);
+    if (existing.length > MAX_PASSIVE_REFINED_KV) {
+      existing.sort((a, b) => a.updatedAt - b.updatedAt);
+      const dropCount = existing.length - MAX_PASSIVE_REFINED_KV;
+      for (let i = 0; i < dropCount; i++) {
+        await deleteKvRecord(existing[i].key);
+      }
+    }
+  } catch {
+    // Best-effort pruning
+  }
+}
+
+function bboxOverlapArea(
+  a: [number, number, number, number],
+  b: [number, number, number, number]
+): number {
+  const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+  const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+async function findCachedRefinedGridForBbox(
+  bbox: [number, number, number, number]
+): Promise<WeatherGrid | null> {
+  const [packs, passive] = await Promise.all([
+    listKvByPrefix<SerializedWeatherGrid>(WEATHER_KV_PACK_PREFIX),
+    listKvByPrefix<SerializedWeatherGrid>(WEATHER_KV_REFINED_PREFIX),
+  ]);
+  const candidates = [...packs, ...passive];
+  let best: { grid: WeatherGrid; score: number; fetchedAt: number } | null = null;
+  const targetArea = Math.max(1e-6, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]));
+
+  for (const item of candidates) {
+    const grid = deserializeGrid(item.value);
+    if (!grid) continue;
+    const overlap = bboxOverlapArea(grid.bbox, bbox);
+    if (overlap <= 0) continue;
+    const score = overlap / targetArea;
+    if (
+      !best ||
+      score > best.score + 0.05 ||
+      (Math.abs(score - best.score) <= 0.05 && grid.fetchedAt > best.fetchedAt)
+    ) {
+      best = { grid, score, fetchedAt: grid.fetchedAt };
+    }
+  }
+
+  return best ? best.grid : null;
 }
 
 export class WeatherService {
@@ -959,18 +1050,31 @@ export class WeatherService {
     return findHourIndexInTimes(this.getTimes(), dateStr, hour);
   }
 
-  async ensureBaseGrid(): Promise<WeatherGrid> {
-    if (this.baseGrid) return this.baseGrid;
-    if (this.basePromise) return this.basePromise;
+  async ensureBaseGrid(forceRefresh = false): Promise<WeatherGrid> {
+    const online = isDeviceOnline();
+    if (!forceRefresh && this.baseGrid && (!online || !this.baseGrid.isCached)) {
+      return this.baseGrid;
+    }
+    if (!forceRefresh && this.basePromise) return this.basePromise;
 
-    this.basePromise = this.fetchGrid('alps-base', ALPS_WEATHER_BBOX, BASE_GRID_COLS, BASE_GRID_ROWS)
+    if (!online) {
+      const cached = await loadBaseGridCacheAsync();
+      if (cached) {
+        cached.isCached = true;
+        this.baseGrid = cached;
+        return cached;
+      }
+      throw new Error('Offline and no cached weather forecast available');
+    }
+
+    const promise = this.fetchGrid('alps-base', ALPS_WEATHER_BBOX, BASE_GRID_COLS, BASE_GRID_ROWS)
       .then((grid) => {
         this.baseGrid = grid;
         saveBaseGridCache(grid);
         return grid;
       })
-      .catch((err) => {
-        const cached = loadBaseGridCache();
+      .catch(async (err) => {
+        const cached = await loadBaseGridCacheAsync();
         if (cached) {
           cached.isCached = true;
           this.baseGrid = cached;
@@ -979,18 +1083,22 @@ export class WeatherService {
         throw err;
       })
       .finally(() => {
-        this.basePromise = null;
+        if (this.basePromise === promise) {
+          this.basePromise = null;
+        }
       });
 
-    return this.basePromise;
+    this.basePromise = promise;
+    return promise;
   }
 
   async fetchRefinedGrid(
     bbox: [number, number, number, number],
-    zoom?: number
+    zoom?: number,
+    opts?: { forceRefresh?: boolean; packId?: string }
   ): Promise<WeatherGrid> {
-    if (zoom !== undefined && zoom < 9) {
-      return this.ensureBaseGrid();
+    if (zoom !== undefined && zoom < 9 && !opts?.packId) {
+      return this.ensureBaseGrid(opts?.forceRefresh);
     }
 
     const q = (n: number) => Math.round(n * 10) / 10;
@@ -1002,28 +1110,75 @@ export class WeatherService {
     ];
 
     if (clamped[2] - clamped[0] < 0.08 || clamped[3] - clamped[1] < 0.08) {
-      return this.ensureBaseGrid();
+      if (!opts?.packId) {
+        return this.ensureBaseGrid(opts?.forceRefresh);
+      }
+      clamped[0] -= 0.08;
+      clamped[1] -= 0.06;
+      clamped[2] += 0.08;
+      clamped[3] += 0.06;
     }
 
     const key = clamped.join(',');
+    const online = isDeviceOnline();
     const existing = this.refinedCache.get(key);
-    if (existing && Date.now() - existing.fetchedAt < 10 * 60 * 1000) {
+    if (
+      !opts?.forceRefresh &&
+      !opts?.packId &&
+      existing &&
+      !existing.isCached &&
+      Date.now() - existing.fetchedAt < 10 * 60 * 1000
+    ) {
       this.refinedGrid = existing;
       return existing;
     }
 
-    try {
-      const grid = await this.fetchGrid(key, clamped, REFINED_GRID_COLS, REFINED_GRID_ROWS);
-      if (this.refinedCache.size > 12) {
-        const oldest = this.refinedCache.keys().next().value;
-        if (oldest) this.refinedCache.delete(oldest);
+    if (online) {
+      try {
+        const grid = await this.fetchGrid(key, clamped, REFINED_GRID_COLS, REFINED_GRID_ROWS);
+        if (this.refinedCache.size > 12) {
+          const oldest = this.refinedCache.keys().next().value;
+          if (oldest) this.refinedCache.delete(oldest);
+        }
+        this.refinedCache.set(key, grid);
+        this.refinedGrid = grid;
+        void saveRefinedGridToKv(grid, opts?.packId);
+        return grid;
+      } catch {
+        // Fall through to cached refined grid / base grid
       }
-      this.refinedCache.set(key, grid);
-      this.refinedGrid = grid;
-      return grid;
-    } catch {
-      return this.ensureBaseGrid();
     }
+
+    const cachedRefined = await findCachedRefinedGridForBbox(clamped);
+    if (cachedRefined) {
+      cachedRefined.isCached = true;
+      this.refinedCache.set(key, cachedRefined);
+      this.refinedGrid = cachedRefined;
+      return cachedRefined;
+    }
+
+    return this.ensureBaseGrid();
+  }
+
+  async prefetchAreaWeather(
+    bbox: [number, number, number, number],
+    packId: string
+  ): Promise<boolean> {
+    let ok = false;
+    try {
+      const base = await this.ensureBaseGrid(true);
+      if (!base.isCached) ok = true;
+    } catch {
+      // Ignore base weather prefetch failure
+    }
+    try {
+      const refined = await this.fetchRefinedGrid(bbox, 11, { forceRefresh: true, packId });
+      if (!refined.isCached) ok = true;
+      else if (refined.id !== 'alps-base') ok = true;
+    } catch {
+      // Ignore refined weather prefetch failure
+    }
+    return ok;
   }
 
   getBaseGrid(): WeatherGrid | null {
@@ -1105,12 +1260,17 @@ export class WeatherService {
     const lngs = coords.map((p) => p.lng).join(',');
 
     const url = `${OPEN_METEO_URL}?latitude=${lats}&longitude=${lngs}&hourly=${HOURLY_VARS}&past_days=4&forecast_days=6&timezone=auto`;
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`Open-Meteo HTTP ${res.status}`);
+    const timeout = createTimeoutSignal(9000);
+    let json: unknown;
+    try {
+      const res = await fetch(url, { signal: timeout.signal });
+      if (!res.ok) {
+        throw new Error(`Open-Meteo HTTP ${res.status}`);
+      }
+      json = await res.json();
+    } finally {
+      timeout.cleanup();
     }
-
-    const json = await res.json();
     const list: OpenMeteoResponse[] = Array.isArray(json) ? json : [json];
     const points = list.map((raw, i) => normalizeGridPoint(raw, coords[i].lng, coords[i].lat));
 
@@ -1237,9 +1397,15 @@ export class WeatherService {
     let series = this.pointCache.get(key);
 
     if (!series) {
+      if (!isDeviceOnline()) {
+        const fallback = this.sampleFromGrid(lng, lat, hourIdx, pinGroundAltM);
+        if (fallback) return fallback;
+        throw new Error('Offline and no cached point weather available');
+      }
+      const timeout = createTimeoutSignal(9000);
       try {
         const url = `${OPEN_METEO_URL}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&hourly=${HOURLY_VARS}&past_days=4&forecast_days=6&timezone=auto`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: timeout.signal });
         if (!res.ok) {
           throw new Error(`Open-Meteo point HTTP ${res.status}`);
         }
@@ -1279,6 +1445,8 @@ export class WeatherService {
         const fallback = this.sampleFromGrid(lng, lat, hourIdx, pinGroundAltM);
         if (fallback) return fallback;
         throw err;
+      } finally {
+        timeout.cleanup();
       }
     }
 

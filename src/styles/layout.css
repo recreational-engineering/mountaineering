@@ -6,17 +6,18 @@
   overflow: hidden;
 }
 
-/* Slim Top Bar */
+/* Slim Top Bar with iOS safe-area insets */
 .top-bar {
-  height: var(--top-h);
+  height: calc(var(--top-h) + env(safe-area-inset-top));
   flex-shrink: 0;
   z-index: var(--z-bar);
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: env(safe-area-inset-top) calc(10px + env(safe-area-inset-right)) 0 calc(10px + env(safe-area-inset-left));
   background: var(--bg-chrome);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
   position: relative;
 }
@@ -29,9 +30,10 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 10px;
+  padding: 0 calc(10px + env(safe-area-inset-right)) 0 calc(10px + env(safe-area-inset-left));
   background: rgba(241, 245, 249, 0.92);
   backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   scrollbar-width: none;
@@ -64,7 +66,7 @@
 .layer-card-mount {
   position: absolute;
   top: 10px;
-  left: 10px;
+  left: calc(10px + env(safe-area-inset-left));
   z-index: var(--z-overlay);
   max-height: calc(100% - 76px);
   display: flex;
@@ -80,10 +82,10 @@
 .side-drawer-mount {
   position: absolute;
   top: 10px;
-  right: 10px;
+  right: calc(10px + env(safe-area-inset-right));
   bottom: 66px;
   z-index: var(--z-drawer);
-  width: min(350px, calc(100vw - 20px));
+  width: min(350px, calc(100vw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right)));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -113,7 +115,7 @@
   pointer-events: auto;
 }
 
-/* Slim Bottom Date/Time Bar */
+/* Slim Bottom Date/Time Bar with iOS Home Indicator inset */
 .bottom-bar {
   height: calc(var(--bot-h) + env(safe-area-inset-bottom, 0px));
   flex-shrink: 0;
@@ -122,15 +124,16 @@
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 0 10px env(safe-area-inset-bottom, 0px) 10px;
+  padding: 0 calc(10px + env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) calc(10px + env(safe-area-inset-left, 0px));
   background: var(--bg-chrome);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
 }
 
 /* MapLibre control refinements */
 .maplibregl-ctrl-bottom-right {
-  right: 6px;
+  right: calc(6px + env(safe-area-inset-right, 0px));
   bottom: 4px;
   z-index: calc(var(--z-overlay) + 2);
 }
@@ -152,7 +155,7 @@
 }
 
 .maplibregl-ctrl-bottom-left {
-  left: 8px;
+  left: calc(8px + env(safe-area-inset-left, 0px));
   bottom: 6px;
 }
 
@@ -175,14 +178,14 @@
   }
 
   .top-bar {
-    padding: 0 6px;
+    padding: env(safe-area-inset-top, 0px) calc(6px + env(safe-area-inset-right, 0px)) 0 calc(6px + env(safe-area-inset-left, 0px));
     gap: 5px;
   }
 
   .side-drawer-mount {
     top: auto;
-    left: 6px;
-    right: 6px;
+    left: calc(6px + env(safe-area-inset-left, 0px));
+    right: calc(6px + env(safe-area-inset-right, 0px));
     bottom: 58px;
     width: auto;
     max-height: 52dvh;
@@ -191,13 +194,13 @@
 
   .layer-card-mount {
     top: 6px;
-    left: 6px;
+    left: calc(6px + env(safe-area-inset-left));
     max-height: calc(100% - 62px);
   }
 
   .legend-bar-mount {
-    left: 8px;
-    right: 38px;
+    left: calc(8px + env(safe-area-inset-left));
+    right: calc(48px + env(safe-area-inset-right));
     bottom: 6px;
     transform: none;
     max-width: none;
