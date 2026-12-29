@@ -173,33 +173,70 @@ function renderOfficialBulletin(avy: AvalancheRegionData | null): string {
   `;
 }
 
-export class InspectorCard {
-  private readonly container: HTMLElement;
-  private readonly callbacks: InspectorCallbacks;
+const CHEVRON_DOWN_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
+const CHEVRON_UP_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>`;
 
-  constructor(container: HTMLElement, callbacks: InspectorCallbacks) {
-    this.container = container;
-    this.callbacks = callbacks;
-  }
+export function buildCompactInspectorHtml(
+  data: PointInspection,
+  season: SeasonMode,
+  alreadyFav: boolean
+): string {
+  const { dem, weather, avalanche, weatherLoading, placeName } = data;
+  const title = placeName ?? 'Pinned Location';
+  const slopeColor = slopeAngleToHex(dem.slopeDeg);
 
-  hide(): void {
-    const el = this.container.querySelector('#point-inspector');
-    el?.remove();
-  }
+  const avyBadgeHtml =
+    season === 'winter' && avalanche && avalanche.maxLevel > 0
+      ? (() => {
+          const scale = EAWS_DANGER_SCALE[avalanche.maxLevel] ?? EAWS_DANGER_SCALE[0];
+          return `<span class="inspector-compact-badge" style="background:${scale.color};color:${scale.text}">DL ${avalanche.maxLevel}</span>`;
+        })()
+      : '';
 
-  render(data: PointInspection, season: SeasonMode): void {
-    const { dem, weather, avalanche, slabs, weatherLoading, placeName } = data;
-    const slopeColor = slopeAngleToHex(dem.slopeDeg);
-    const windCard = weather ? aspectDegToCardinal(weather.windDirectionDeg) : '—';
-    const alreadyFav = this.callbacks.isFavorited(dem.lng, dem.lat);
+  const tempPart = weather
+    ? ` · ${weather.groundTempC.toFixed(0)}°C`
+    : weatherLoading
+      ? ' · …'
+      : '';
 
-    const cloudOffsetHtml =
-      weather && weather.cloudAltitudeM !== null && weather.cloudOffsetFromPinM !== null
-        ? `<div class="kv-row"><span>Cloud alt</span><span>${Math.round(weather.cloudAltitudeM)} m (${weather.cloudOffsetFromPinM >= 0 ? '+' : ''}${Math.round(weather.cloudOffsetFromPinM)} m)</span></div>`
-        : '';
+  return `
+      <aside class="glass-card inspector-compact" id="point-inspector" data-expanded="false" aria-label="Pinned location summary">
+        <button type="button" class="inspector-compact-trigger" id="inspector-expand-btn" aria-expanded="false" aria-label="Expand details for ${escapeHtml(title)}">
+          <div class="inspector-compact-title-row">
+            <span class="inspector-compact-title">${escapeHtml(title)}</span>
+            ${avyBadgeHtml}
+            <span class="inspector-compact-hint">Details ${CHEVRON_DOWN_SVG}</span>
+          </div>
+          <div class="inspector-compact-meta mono">
+            ${Math.round(dem.elevation)} m · <span style="color:${slopeColor}">${dem.slopeDeg.toFixed(0)}°</span> ${escapeHtml(dem.aspectCardinal)}${tempPart}
+          </div>
+        </button>
+        <div class="inspector-compact-actions">
+          <button type="button" class="icon-btn inspector-fav-icon${alreadyFav ? ' saved' : ''}" id="inspector-fav-btn" title="${alreadyFav ? 'Saved in favorites' : 'Add to favorites'}" aria-label="${alreadyFav ? 'Saved in favorites' : 'Add to favorites'}" ${alreadyFav ? 'disabled' : ''}>
+            ${alreadyFav ? '★' : '☆'}
+          </button>
+          <button type="button" class="icon-btn" id="inspector-close-btn" title="Clear pin" aria-label="Clear pin and close">&times;</button>
+        </div>
+      </aside>
+    `;
+}
 
-    this.container.innerHTML = `
-      <aside class="glass-card drawer-panel" id="point-inspector" aria-label="Pinned location inspector">
+export function buildExpandedInspectorHtml(
+  data: PointInspection,
+  season: SeasonMode,
+  alreadyFav: boolean
+): string {
+  const { dem, weather, avalanche, slabs, weatherLoading, placeName } = data;
+  const slopeColor = slopeAngleToHex(dem.slopeDeg);
+  const windCard = weather ? aspectDegToCardinal(weather.windDirectionDeg) : '—';
+
+  const cloudOffsetHtml =
+    weather && weather.cloudAltitudeM !== null && weather.cloudOffsetFromPinM !== null
+      ? `<div class="kv-row"><span>Cloud alt</span><span>${Math.round(weather.cloudAltitudeM)} m (${weather.cloudOffsetFromPinM >= 0 ? '+' : ''}${Math.round(weather.cloudOffsetFromPinM)} m)</span></div>`
+      : '';
+
+  return `
+      <aside class="glass-card drawer-panel" id="point-inspector" data-expanded="true" aria-label="Pinned location inspector">
         <div class="panel-header">
           <div style="min-width:0">
             <h2 class="panel-title" style="text-transform:none;letter-spacing:0;color:var(--ink)">${escapeHtml(placeName ?? 'Pinned Location')}</h2>
@@ -209,7 +246,8 @@ export class InspectorCard {
             <button type="button" class="btn${alreadyFav ? '' : ' primary'}" id="inspector-fav-btn" ${alreadyFav ? 'disabled' : ''}>
               ${alreadyFav ? '★ Saved' : '☆ Favorite'}
             </button>
-            <button type="button" class="icon-btn" id="inspector-close-btn" aria-label="Clear pin and close">&times;</button>
+            <button type="button" class="icon-btn" id="inspector-collapse-btn" aria-expanded="true" title="Collapse details" aria-label="Collapse location details">${CHEVRON_UP_SVG}</button>
+            <button type="button" class="icon-btn" id="inspector-close-btn" title="Clear pin" aria-label="Clear pin and close">&times;</button>
           </div>
         </div>
 
@@ -270,11 +308,80 @@ export class InspectorCard {
         </div>
       </aside>
     `;
+}
+
+export function buildInspectorMarkup(
+  data: PointInspection,
+  season: SeasonMode,
+  expanded: boolean,
+  alreadyFav: boolean
+): string {
+  return expanded
+    ? buildExpandedInspectorHtml(data, season, alreadyFav)
+    : buildCompactInspectorHtml(data, season, alreadyFav);
+}
+
+export class InspectorCard {
+  private readonly container: HTMLElement;
+  private readonly callbacks: InspectorCallbacks;
+  private expanded = false;
+  private lastData: PointInspection | null = null;
+  private lastSeason: SeasonMode = 'winter';
+
+  constructor(container: HTMLElement, callbacks: InspectorCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+  }
+
+  isExpanded(): boolean {
+    return this.expanded;
+  }
+
+  setExpanded(expanded: boolean): void {
+    this.expanded = expanded;
+    if (this.lastData && this.container.querySelector('#point-inspector')) {
+      this.render(this.lastData, this.lastSeason);
+    }
+  }
+
+  hide(): void {
+    const el = this.container.querySelector('#point-inspector');
+    el?.remove();
+  }
+
+  reset(): void {
+    this.expanded = false;
+    this.lastData = null;
+    this.hide();
+  }
+
+  render(data: PointInspection, season: SeasonMode): void {
+    this.lastData = data;
+    this.lastSeason = season;
+    const alreadyFav = this.callbacks.isFavorited(data.dem.lng, data.dem.lat);
+
+    this.container.innerHTML = buildInspectorMarkup(data, season, this.expanded, alreadyFav);
+
+    if (this.expanded) {
+      this.container
+        .querySelector<HTMLButtonElement>('#inspector-collapse-btn')
+        ?.addEventListener('click', () => {
+          this.expanded = false;
+          this.render(data, season);
+        });
+    } else {
+      this.container
+        .querySelector<HTMLButtonElement>('#inspector-expand-btn')
+        ?.addEventListener('click', () => {
+          this.expanded = true;
+          this.render(data, season);
+        });
+    }
 
     this.container
       .querySelector<HTMLButtonElement>('#inspector-close-btn')!
       .addEventListener('click', () => {
-        this.hide();
+        this.reset();
         this.callbacks.onClose();
       });
 

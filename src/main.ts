@@ -428,6 +428,7 @@ function bootstrap(): void {
       category,
     };
     lastInspection = inspection;
+    inspectorCard.setExpanded(false);
     inspectorCard.render(inspection, season);
 
     void refreshInspectionSlabs(inspection);
@@ -455,7 +456,7 @@ function bootstrap(): void {
     lastInspection = null;
     favoritesBar.setActive('');
     mapController.setPin(null, null);
-    inspectorCard.hide();
+    inspectorCard.reset();
     if (layers.cloud.visible) {
       renderWeatherLayers();
     } else {
