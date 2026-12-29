@@ -371,12 +371,23 @@ function bootstrap(): void {
     category: PinLocation['category'] = 'point'
   ) => {
     const seq = ++inspectSeq;
+    const wasTour = mode === 'tour';
     settingsOpen = false;
     mode = 'location';
+    drawMode = false;
+    drawWaypoints = [];
+    drawProfile = [];
+    mapEl.classList.remove('cursor-plan');
+    if (wasTour) {
+      mapController.setTourWaypoints([]);
+    }
     topBar.syncMode(mode, false);
     favoritesBar.setVisible(true);
     settingsPanel.hide();
     tourPanel.hide();
+    if (wasTour) {
+      persistUrl();
+    }
 
     mapController.setPin(lng, lat);
 
@@ -512,18 +523,21 @@ function bootstrap(): void {
           mapController.setLayerVisibility(wl, false, settings.windArrows);
         }
       }
+    } else {
+      void ensureAvalancheLoaded();
     }
 
     layerCard.sync(season, basemap, layers, settings.snowlineMask);
     syncLegends();
     persistUrl();
 
+    if (lastInspection) {
+      void refreshInspectionSlabs(lastInspection);
+    }
     if (mode === 'tour' && !settingsOpen) {
       renderTourPanel();
     } else if (settingsOpen) {
       void renderSettingsPanel();
-    } else if (lastInspection) {
-      void refreshInspectionSlabs(lastInspection);
     }
   };
 
@@ -580,6 +594,7 @@ function bootstrap(): void {
               aspectDeg: 0,
               aspectCardinal: '—',
             }));
+            if (mode !== 'tour' || !drawMode) return;
             drawWaypoints = [
               ...drawWaypoints,
               {
@@ -592,10 +607,12 @@ function bootstrap(): void {
               },
             ];
             mapController.setTourWaypoints(drawWaypoints);
-            drawProfile =
+            const profile =
               drawWaypoints.length >= 2
                 ? await demCache.sampleRouteProfile(drawWaypoints, 80).catch(() => [])
                 : [];
+            if (mode !== 'tour' || !drawMode) return;
+            drawProfile = profile;
             renderTourPanel();
           })();
         } else {
@@ -942,10 +959,12 @@ function bootstrap(): void {
     onUndoDrawPoint: async () => {
       drawWaypoints = drawWaypoints.slice(0, -1);
       mapController.setTourWaypoints(drawWaypoints);
-      drawProfile =
+      const profile =
         drawWaypoints.length >= 2
           ? await demCache.sampleRouteProfile(drawWaypoints, 80).catch(() => [])
           : [];
+      if (mode !== 'tour' || !drawMode) return;
+      drawProfile = profile;
       renderTourPanel();
     },
     onSaveDrawnTour: (name, attributes) => {

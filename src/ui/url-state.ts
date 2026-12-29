@@ -26,11 +26,16 @@ export function readUrlState(): AppUrlState {
     return Number.isFinite(val) ? val : undefined;
   };
 
-  out.lng = num('lng');
-  out.lat = num('lat');
-  out.zoom = num('z');
-  out.pitch = num('p');
-  out.bearing = num('b');
+  const lng = num('lng');
+  if (lng !== undefined && lng >= -180 && lng <= 180) out.lng = lng;
+  const lat = num('lat');
+  if (lat !== undefined && lat >= -90 && lat <= 90) out.lat = lat;
+  const zoom = num('z');
+  if (zoom !== undefined) out.zoom = Math.max(6.2, Math.min(18, zoom));
+  const pitch = num('p');
+  if (pitch !== undefined) out.pitch = Math.max(0, Math.min(75, pitch));
+  const bearing = num('b');
+  if (bearing !== undefined) out.bearing = ((((bearing + 180) % 360) + 360) % 360) - 180;
 
   const base = params.get('base');
   if (base === 'topo' || base === 'satellite') out.basemap = base as BasemapId;

@@ -143,7 +143,7 @@ export async function cacheAreaForOffline(
       const url = urls[cursor++];
       try {
         const res = await fetch(url, { mode: 'cors' });
-        if (res.ok || res.type === 'opaque') {
+        if (res.ok && res.type !== 'opaque') {
           await cache.put(url, res);
           cached++;
         } else {
