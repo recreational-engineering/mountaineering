@@ -29,7 +29,7 @@ import { deriveSnowQualitySeries, snowQualityLabel } from './snow-quality';
 
 const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
 const WEATHER_CACHE_KEY = 'mt_weather_cache_v2';
-const WEATHER_KV_BASE_KEY = 'weather:base';
+const WEATHER_KV_BASE_KEY = 'weather:base:v2';
 const WEATHER_KV_REFINED_PREFIX = 'weather:refined:';
 const WEATHER_KV_PACK_PREFIX = 'weather:pack:';
 const MAX_PASSIVE_REFINED_KV = 10;
@@ -45,8 +45,8 @@ function createTimeoutSignal(ms: number): { signal: AbortSignal; cleanup: () => 
 
 const BASE_GRID_COLS = 9;
 const BASE_GRID_ROWS = 6;
-const REFINED_GRID_COLS = 7;
-const REFINED_GRID_ROWS = 5;
+const REFINED_GRID_COLS = 8;
+const REFINED_GRID_ROWS = 6;
 
 const STD_ATMOS_HEIGHTS_M = [760, 1460, 2470, 3010, 4200, 5570] as const;
 
@@ -268,21 +268,17 @@ function buildCoords(
   return pts;
 }
 
-/**
- * Estimates dominant cloud altitude (meters ASL) from Open-Meteo pressure-level cloud layers
- * (925, 850, 750, 700, 600, 500 hPa) and their geopotential heights.
- * Returns null if total cloud cover < 10%.
- */
-export function estimateDominantCloudAltitudeM(
+function estimateCloudAltitudeCore(
   pt: WeatherGridPoint,
-  hourIdx: number
+  hourIdx: number,
+  minCloudTotal: number
 ): number | null {
   const maxLen = Math.max(pt.times.length, pt.cloudTotal.length);
   if (maxLen === 0) return null;
   const idx = Math.min(Math.max(0, hourIdx), maxLen - 1);
 
   const cloudTotal = pt.cloudTotal[idx] ?? 0;
-  if (!Number.isFinite(cloudTotal) || cloudTotal < 10) {
+  if (!Number.isFinite(cloudTotal) || cloudTotal < minCloudTotal) {
     return null;
   }
 
@@ -304,32 +300,53 @@ export function estimateDominantCloudAltitudeM(
     pt.gh500[idx] ?? 0,
   ];
 
-  let weightSum = 0;
-  let weightedAltSum = 0;
-  let bestCloud = 0;
-  let bestAlt = 0;
+  const minAboveGroundM = Number.isFinite(pt.elevation) && pt.elevation > 0 ? pt.elevation - 150 : -Infinity;
+
+  let aboveWeightSum = 0;
+  let aboveWeightedAltSum = 0;
+  let aboveBestCloud = 0;
+  let aboveBestAlt = 0;
+
+  let allWeightSum = 0;
+  let allWeightedAltSum = 0;
+  let allBestCloud = 0;
+  let allBestAlt = 0;
 
   for (let i = 0; i < 6; i++) {
     const c = Number.isFinite(levelClouds[i]) ? Math.max(0, levelClouds[i]) : 0;
     const rawH = levelHeights[i];
     const h = Number.isFinite(rawH) && rawH > 0 ? rawH : STD_ATMOS_HEIGHTS_M[i];
+    const isAboveGround = h >= minAboveGroundM;
 
     if (c >= 15) {
-      weightSum += c;
-      weightedAltSum += c * h;
+      allWeightSum += c;
+      allWeightedAltSum += c * h;
+      if (isAboveGround) {
+        aboveWeightSum += c;
+        aboveWeightedAltSum += c * h;
+      }
     }
-    if (c > bestCloud) {
-      bestCloud = c;
-      bestAlt = h;
+    if (c > allBestCloud) {
+      allBestCloud = c;
+      allBestAlt = h;
+    }
+    if (isAboveGround && c > aboveBestCloud) {
+      aboveBestCloud = c;
+      aboveBestAlt = h;
     }
   }
 
-  if (weightSum > 0) {
-    return weightedAltSum / weightSum;
+  if (aboveWeightSum > 0) {
+    return aboveWeightedAltSum / aboveWeightSum;
   }
-
-  if (bestCloud > 0) {
-    return bestAlt;
+  if (aboveBestCloud > 0) {
+    return aboveBestAlt;
+  }
+  if (allWeightSum > 0) {
+    return allWeightedAltSum / allWeightSum;
+  }
+  if (allBestCloud > 0) {
+    return allBestAlt;
   }
 
   // Fallback to low / mid / high cloud layers if pressure-level fields are all 0
@@ -342,6 +359,30 @@ export function estimateDominantCloudAltitudeM(
   }
 
   return 3000;
+}
+
+/**
+ * Estimates dominant cloud altitude (meters ASL) from Open-Meteo pressure-level cloud layers
+ * (925, 850, 750, 700, 600, 500 hPa) and their geopotential heights.
+ * Prefers pressure levels at or above terrain elevation when available.
+ * Returns null if total cloud cover < 10%.
+ */
+export function estimateDominantCloudAltitudeM(
+  pt: WeatherGridPoint,
+  hourIdx: number
+): number | null {
+  return estimateCloudAltitudeCore(pt, hourIdx, 10);
+}
+
+/**
+ * Lower-threshold (>= 5% cover) cloud altitude helper for smooth spatial interpolation
+ * across clear-to-cloudy grid cell edges without sudden null cliffs.
+ */
+export function estimateCloudAltitudeForInterpolation(
+  pt: WeatherGridPoint,
+  hourIdx: number
+): number | null {
+  return estimateCloudAltitudeCore(pt, hourIdx, 5);
 }
 
 function clampIdx(hourIdx: number, len: number): number {
@@ -395,7 +436,7 @@ export function sampleCloudAltitude(
   lat: number
 ): { cloudPct: number; cloudAltM: number | null } {
   const cloudPct = sampleField(grid, (p) => p.cloudTotal, hourIdx, lng, lat);
-  if (cloudPct < 10) {
+  if (cloudPct < 5) {
     return { cloudPct, cloudAltM: null };
   }
 
@@ -422,10 +463,16 @@ export function sampleCloudAltitude(
   let wSum = 0;
   let altSum = 0;
   for (const corner of corners) {
-    const alt = estimateDominantCloudAltitudeM(corner.pt, hourIdx);
-    if (alt !== null && Number.isFinite(alt)) {
-      wSum += corner.w;
-      altSum += corner.w * alt;
+    const alt = estimateCloudAltitudeForInterpolation(corner.pt, hourIdx);
+    const ptCloud =
+      corner.pt.cloudTotal.length > 0
+        ? corner.pt.cloudTotal[clampIdx(hourIdx, corner.pt.cloudTotal.length)]
+        : 0;
+    const coverWeight = Math.max(0, ptCloud - 5);
+    if (alt !== null && Number.isFinite(alt) && coverWeight > 0) {
+      const cw = corner.w * coverWeight;
+      wSum += cw;
+      altSum += cw * alt;
     }
   }
 
@@ -631,7 +678,7 @@ function renderPinCloudToDataUrl(
     const pt = grid.points[i];
     const idx = clampIdx(hourIdx, pt.cloudTotal.length);
     cloudPctGrid[i] = pt.cloudTotal[idx] ?? 0;
-    const alt = estimateDominantCloudAltitudeM(pt, hourIdx);
+    const alt = estimateCloudAltitudeForInterpolation(pt, hourIdx);
     cloudAltGrid[i] = alt === null ? Number.NaN : alt;
   }
 
@@ -666,24 +713,32 @@ function renderPinCloudToDataUrl(
         cloudPctGrid[i11] * w11;
 
       let offsetM: number | null = null;
-      if (cloudPct >= 10) {
+      if (cloudPct >= 5) {
         let wSum = 0;
         let altSum = 0;
-        if (Number.isFinite(cloudAltGrid[i00])) {
-          wSum += w00;
-          altSum += cloudAltGrid[i00] * w00;
+        const c00 = Math.max(0, cloudPctGrid[i00] - 5);
+        const c10 = Math.max(0, cloudPctGrid[i10] - 5);
+        const c01 = Math.max(0, cloudPctGrid[i01] - 5);
+        const c11 = Math.max(0, cloudPctGrid[i11] - 5);
+        if (Number.isFinite(cloudAltGrid[i00]) && c00 > 0) {
+          const cw = w00 * c00;
+          wSum += cw;
+          altSum += cloudAltGrid[i00] * cw;
         }
-        if (Number.isFinite(cloudAltGrid[i10])) {
-          wSum += w10;
-          altSum += cloudAltGrid[i10] * w10;
+        if (Number.isFinite(cloudAltGrid[i10]) && c10 > 0) {
+          const cw = w10 * c10;
+          wSum += cw;
+          altSum += cloudAltGrid[i10] * cw;
         }
-        if (Number.isFinite(cloudAltGrid[i01])) {
-          wSum += w01;
-          altSum += cloudAltGrid[i01] * w01;
+        if (Number.isFinite(cloudAltGrid[i01]) && c01 > 0) {
+          const cw = w01 * c01;
+          wSum += cw;
+          altSum += cloudAltGrid[i01] * cw;
         }
-        if (Number.isFinite(cloudAltGrid[i11])) {
-          wSum += w11;
-          altSum += cloudAltGrid[i11] * w11;
+        if (Number.isFinite(cloudAltGrid[i11]) && c11 > 0) {
+          const cw = w11 * c11;
+          wSum += cw;
+          altSum += cloudAltGrid[i11] * cw;
         }
 
         if (wSum > 0) {
@@ -1031,12 +1086,85 @@ async function findCachedRefinedGridForBbox(
   return best ? best.grid : null;
 }
 
+function computeRefinedBbox(
+  bbox: [number, number, number, number],
+  zoom?: number
+): [number, number, number, number] {
+  const padW = ALPS_WEATHER_BBOX[0] - 0.5;
+  const padS = ALPS_WEATHER_BBOX[1] - 0.5;
+  const padE = ALPS_WEATHER_BBOX[2] + 0.5;
+  const padN = ALPS_WEATHER_BBOX[3] + 0.5;
+
+  const vw = Math.max(0.01, bbox[2] - bbox[0]);
+  const vh = Math.max(0.01, bbox[3] - bbox[1]);
+  const cx = Math.max(padW, Math.min(padE, (bbox[0] + bbox[2]) * 0.5));
+  const cy = Math.max(padS, Math.min(padN, (bbox[1] + bbox[3]) * 0.5));
+
+  const z = zoom ?? 12;
+  const minSpanLng = z >= 12 ? 0.18 : 0.28;
+  const minSpanLat = z >= 12 ? 0.14 : 0.22;
+  const spanLng = Math.min(2.6, Math.max(minSpanLng, vw * 1.65));
+  const spanLat = Math.min(1.9, Math.max(minSpanLat, vh * 1.65));
+
+  const q = (n: number) => Math.round(n * 20) / 20;
+  let w = Math.max(padW, q(cx - spanLng * 0.5));
+  let e = Math.min(padE, q(cx + spanLng * 0.5));
+  let s = Math.max(padS, q(cy - spanLat * 0.5));
+  let n = Math.min(padN, q(cy + spanLat * 0.5));
+
+  if (e - w < minSpanLng * 0.5) {
+    w = Math.max(padW, q(cx - minSpanLng * 0.5));
+    e = Math.min(padE, q(w + minSpanLng));
+  }
+  if (n - s < minSpanLat * 0.5) {
+    s = Math.max(padS, q(cy - minSpanLat * 0.5));
+    n = Math.min(padN, q(s + minSpanLat));
+  }
+
+  return [
+    Number(w.toFixed(4)),
+    Number(s.toFixed(4)),
+    Number(e.toFixed(4)),
+    Number(n.toFixed(4)),
+  ];
+}
+
+function gridCoversViewportAtResolution(
+  grid: WeatherGrid,
+  bbox: [number, number, number, number],
+  zoom: number,
+  online: boolean
+): boolean {
+  if (online && !grid.isCached && Date.now() - grid.fetchedAt >= 10 * 60 * 1000) {
+    return false;
+  }
+  const [vw, vs, ve, vn] = bbox;
+  const [rw, rs, re, rn] = grid.bbox;
+  const rwSpan = re - rw;
+  const rhSpan = rn - rs;
+  const marginX = Math.min(0.025, rwSpan * 0.12);
+  const marginY = Math.min(0.02, rhSpan * 0.12);
+
+  if (vw < rw + marginX || ve > re - marginX || vs < rs + marginY || vn > rn - marginY) {
+    return false;
+  }
+
+  const maxAllowedSpanLng = Math.max((ve - vw) * 3.8, zoom >= 12 ? 0.28 : 0.45);
+  if (rwSpan > maxAllowedSpanLng) {
+    return false;
+  }
+
+  return true;
+}
+
 export class WeatherService {
   private baseGrid: WeatherGrid | null = null;
   private refinedGrid: WeatherGrid | null = null;
   private basePromise: Promise<WeatherGrid> | null = null;
   private refinedCache = new Map<string, WeatherGrid>();
+  private refinedInflight = new Map<string, Promise<WeatherGrid>>();
   private pointCache = new Map<string, WeatherPointSample[]>();
+  private rateLimitedUntil = 0;
 
   getTimes(): string[] {
     return this.baseGrid?.times ?? this.refinedGrid?.times ?? [];
@@ -1048,6 +1176,15 @@ export class WeatherService {
 
   findHourIndex(dateStr: string, hour: number): number {
     return findHourIndexInTimes(this.getTimes(), dateStr, hour);
+  }
+
+  needsRefinedGrid(bbox: [number, number, number, number], zoom: number): boolean {
+    if (zoom < 9) return false;
+    if (bboxOverlapArea(bbox, ALPS_WEATHER_BBOX) <= 0) return false;
+    if (this.refinedGrid && gridCoversViewportAtResolution(this.refinedGrid, bbox, zoom, isDeviceOnline())) {
+      return false;
+    }
+    return true;
   }
 
   async ensureBaseGrid(forceRefresh = false): Promise<WeatherGrid> {
@@ -1101,26 +1238,24 @@ export class WeatherService {
       return this.ensureBaseGrid(opts?.forceRefresh);
     }
 
-    const q = (n: number) => Math.round(n * 10) / 10;
-    const clamped: [number, number, number, number] = [
-      Math.max(ALPS_WEATHER_BBOX[0] - 0.5, q(bbox[0])),
-      Math.max(ALPS_WEATHER_BBOX[1] - 0.5, q(bbox[1])),
-      Math.min(ALPS_WEATHER_BBOX[2] + 0.5, q(bbox[2])),
-      Math.min(ALPS_WEATHER_BBOX[3] + 0.5, q(bbox[3])),
-    ];
+    const online = isDeviceOnline();
+    const effectiveZoom = zoom ?? 12;
 
-    if (clamped[2] - clamped[0] < 0.08 || clamped[3] - clamped[1] < 0.08) {
-      if (!opts?.packId) {
-        return this.ensureBaseGrid(opts?.forceRefresh);
+    if (!opts?.forceRefresh && !opts?.packId) {
+      if (this.refinedGrid && gridCoversViewportAtResolution(this.refinedGrid, bbox, effectiveZoom, online)) {
+        return this.refinedGrid;
       }
-      clamped[0] -= 0.08;
-      clamped[1] -= 0.06;
-      clamped[2] += 0.08;
-      clamped[3] += 0.06;
+      for (const cached of this.refinedCache.values()) {
+        if (!cached.isCached && gridCoversViewportAtResolution(cached, bbox, effectiveZoom, online)) {
+          this.refinedGrid = cached;
+          return cached;
+        }
+      }
     }
 
-    const key = clamped.join(',');
-    const online = isDeviceOnline();
+    const targetBbox = computeRefinedBbox(bbox, zoom);
+    const key = targetBbox.join(',');
+
     const existing = this.refinedCache.get(key);
     if (
       !opts?.forceRefresh &&
@@ -1133,23 +1268,41 @@ export class WeatherService {
       return existing;
     }
 
-    if (online) {
+    if (!opts?.forceRefresh && !opts?.packId) {
+      const inflight = this.refinedInflight.get(key);
+      if (inflight) return inflight;
+    }
+
+    if (online && Date.now() >= this.rateLimitedUntil) {
+      const req = this.fetchGrid(key, targetBbox, REFINED_GRID_COLS, REFINED_GRID_ROWS)
+        .then((grid) => {
+          if (this.refinedCache.size >= 16) {
+            const oldest = this.refinedCache.keys().next().value;
+            if (oldest) this.refinedCache.delete(oldest);
+          }
+          this.refinedCache.set(key, grid);
+          this.refinedGrid = grid;
+          void saveRefinedGridToKv(grid, opts?.packId);
+          return grid;
+        })
+        .finally(() => {
+          if (this.refinedInflight.get(key) === req) {
+            this.refinedInflight.delete(key);
+          }
+        });
+
+      this.refinedInflight.set(key, req);
       try {
-        const grid = await this.fetchGrid(key, clamped, REFINED_GRID_COLS, REFINED_GRID_ROWS);
-        if (this.refinedCache.size > 12) {
-          const oldest = this.refinedCache.keys().next().value;
-          if (oldest) this.refinedCache.delete(oldest);
+        return await req;
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('HTTP 429')) {
+          this.rateLimitedUntil = Date.now() + 60_000;
         }
-        this.refinedCache.set(key, grid);
-        this.refinedGrid = grid;
-        void saveRefinedGridToKv(grid, opts?.packId);
-        return grid;
-      } catch {
         // Fall through to cached refined grid / base grid
       }
     }
 
-    const cachedRefined = await findCachedRefinedGridForBbox(clamped);
+    const cachedRefined = await findCachedRefinedGridForBbox(targetBbox);
     if (cachedRefined) {
       cachedRefined.isCached = true;
       this.refinedCache.set(key, cachedRefined);

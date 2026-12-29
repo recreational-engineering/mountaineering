@@ -330,4 +330,64 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
     expect(vHour.weatherVersion).toBe(vPin.weatherVersion + 1);
     expect(vHour.cloudVersion).toBe(vPin.cloudVersion + 1);
   });
+
+  it('smoothly feathers clear-sky blue to cloudy red across a gradient grid without harsh edge jumps', () => {
+    // 4x4 grid over Innsbruck: west side clear (0% cloud), east side high cloud (90% at 4200 m)
+    const bbox: [number, number, number, number] = [10.0, 46.5, 12.5, 48.0];
+    const cols = 4;
+    const rows = 4;
+    const points: WeatherGridPoint[] = [];
+    for (let r = 0; r < rows; r++) {
+      const lat = bbox[1] + ((bbox[3] - bbox[1]) * r) / (rows - 1);
+      for (let c = 0; c < cols; c++) {
+        const lng = bbox[0] + ((bbox[2] - bbox[0]) * c) / (cols - 1);
+        const cloudy = c >= 2;
+        points.push(
+          makeGridPoint(lng, lat, {
+            cloudTotal: cloudy ? 90 : 0,
+            cloud600: cloudy ? 90 : 0,
+            gh600: 4200,
+          })
+        );
+      }
+    }
+    const gradGrid: WeatherGrid = {
+      id: 'grad',
+      bbox,
+      cols,
+      rows,
+      times: ['2026-12-30T12:00'],
+      points,
+      fetchedAt: Date.now(),
+      isCached: false,
+    };
+
+    const res = renderWeatherTileRgba({
+      layer: 'cloud',
+      ...INNSBRUCK_TILE,
+      tileSize: 64,
+      baseGrid: gradGrid,
+      refinedGrid: null,
+      hourIdx: 0,
+      pinGroundAltM: 2500,
+    });
+
+    expect(res.hasVisible).toBe(true);
+    // Scan horizontal centerline from west (clear blue) to east (cloudy red):
+    // There must be low-alpha feathered pixels (alpha <= 60) between the blue and red zones
+    const row = 32;
+    let sawBlue = false;
+    let sawFeathered = false;
+    let sawRed = false;
+    for (let px = 0; px < 64; px++) {
+      const p = (row * 64 + px) * 4;
+      const [r, _g, b, a] = [res.rgba[p], res.rgba[p + 1], res.rgba[p + 2], res.rgba[p + 3]];
+      if (b > r + 40 && a >= 100) sawBlue = true;
+      if (a > 0 && a <= 60) sawFeathered = true;
+      if (r > b + 40 && a >= 100) sawRed = true;
+    }
+    expect(sawBlue).toBe(true);
+    expect(sawFeathered).toBe(true);
+    expect(sawRed).toBe(true);
+  });
 });

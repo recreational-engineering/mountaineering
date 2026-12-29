@@ -63,7 +63,7 @@ export const cloudCoverToRgba = cloudTotalToRgba;
  * - Clouds above pin ground altitude -> RED
  * Global fixed range: -2000 m .. +2000 m.
  */
-export const CLOUD_PIN_NO_CLOUD_RGBA: Rgba = [59, 130, 246, 155]; // #3b82f6 clear-sky blue
+export const CLOUD_PIN_NO_CLOUD_RGBA: Rgba = [59, 130, 246, 140]; // #3b82f6 clear-sky blue
 export const CLOUD_PIN_NO_CLOUD_HEX = '#3b82f6';
 
 const CLOUD_PIN_OFFSET_STOPS: ColorStop[] = [
@@ -77,11 +77,25 @@ const CLOUD_PIN_OFFSET_STOPS: ColorStop[] = [
 ];
 
 export function cloudPinOffsetToRgba(offsetM: number | null, cloudPct: number): Rgba {
-  if (!Number.isFinite(cloudPct) || cloudPct < 10 || offsetM === null || !Number.isFinite(offsetM)) {
+  if (!Number.isFinite(cloudPct) || cloudPct <= 5) {
     return CLOUD_PIN_NO_CLOUD_RGBA;
   }
+  if (cloudPct < 10) {
+    const t = (cloudPct - 5) / 5;
+    const alpha = Math.round(CLOUD_PIN_NO_CLOUD_RGBA[3] * (1 - 0.82 * t));
+    return [CLOUD_PIN_NO_CLOUD_RGBA[0], CLOUD_PIN_NO_CLOUD_RGBA[1], CLOUD_PIN_NO_CLOUD_RGBA[2], alpha];
+  }
+  if (offsetM === null || !Number.isFinite(offsetM)) {
+    return [CLOUD_PIN_NO_CLOUD_RGBA[0], CLOUD_PIN_NO_CLOUD_RGBA[1], CLOUD_PIN_NO_CLOUD_RGBA[2], 25];
+  }
   const [r, g, b, baseAlpha] = interpolateStops(offsetM, CLOUD_PIN_OFFSET_STOPS);
-  const density = 0.58 + 0.42 * Math.min(1, (cloudPct - 10) / 90);
+  if (cloudPct < 22) {
+    const t = (cloudPct - 10) / 12;
+    const targetAlpha = Math.round(baseAlpha * 0.62);
+    const alpha = Math.round(25 + (targetAlpha - 25) * t);
+    return [r, g, b, alpha];
+  }
+  const density = 0.62 + 0.38 * Math.min(1, (cloudPct - 22) / 78);
   return [r, g, b, Math.round(baseAlpha * density)];
 }
 

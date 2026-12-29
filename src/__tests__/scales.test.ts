@@ -58,13 +58,21 @@ describe('Spec color scales & thresholds', () => {
     expect(cloudTotalToRgba(0)[3]).toBe(0);
     expect(cloudTotalToRgba(100)[3]).toBeGreaterThan(200);
 
-    // Clear sky / no cloud (<10% or null offset) -> separate blue entry
+    // Clear sky / no cloud (<= 5%) -> pure blue entry
     const clearSky = cloudPinOffsetToRgba(null, 0);
     const lowCover = cloudPinOffsetToRgba(-500, 4);
-    expect(clearSky[3]).toBeGreaterThan(0);
+    expect(clearSky[3]).toBeGreaterThan(100);
     expect(clearSky[2]).toBeGreaterThan(clearSky[0]); // blue dominant
     expect(clearSky[2]).toBeGreaterThan(clearSky[1]);
     expect(lowCover).toEqual(clearSky);
+
+    // Smooth feathering at the 10% clear-to-cloudy boundary (no harsh solid-blue -> solid-red cliff)
+    const blueEdge = cloudPinOffsetToRgba(null, 9.9);
+    const cloudEdge = cloudPinOffsetToRgba(1500, 10.1);
+    expect(blueEdge[2]).toBeGreaterThan(blueEdge[0]);
+    expect(blueEdge[3]).toBeLessThanOrEqual(40);
+    expect(cloudEdge[0]).toBeGreaterThan(cloudEdge[2]);
+    expect(cloudEdge[3]).toBeLessThanOrEqual(40);
 
     // Below pin height -> green
     const below = cloudPinOffsetToRgba(-1500, 80);

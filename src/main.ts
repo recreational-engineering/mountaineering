@@ -246,6 +246,40 @@ function bootstrap(): void {
     syncLegends();
   };
 
+  let refinedRequestSeq = 0;
+
+  const maybeLoadRefinedWeather = async (
+    bbox?: [number, number, number, number],
+    zoom?: number
+  ) => {
+    const targetBbox = bbox ?? mapController.getViewportBbox();
+    const targetZoom = zoom ?? mapController.map.getZoom();
+
+    if (weatherService.getActiveGrid()) {
+      mapController.setWeatherVectors(
+        weatherService.getOverlayVectors(getCurrentHourIdx(), targetBbox)
+      );
+    }
+
+    if (targetZoom < 9 || !anyWeatherVisible()) return;
+    if (!weatherService.needsRefinedGrid(targetBbox, targetZoom)) return;
+
+    const seq = ++refinedRequestSeq;
+    const prevRefined = weatherService.getRefinedGrid();
+    try {
+      await weatherService.fetchRefinedGrid(targetBbox, targetZoom);
+      if (seq !== refinedRequestSeq) return;
+      if (weatherService.getRefinedGrid() !== prevRefined) {
+        renderWeatherLayers();
+        if (layers['avalanche-detail'].visible && settings.snowlineMask) {
+          pushSlabsWorkerState();
+        }
+      }
+    } catch {
+      // Keep base grid seamlessly
+    }
+  };
+
   const ensureWeatherLoaded = async (trigger?: WeatherLayerId, forceRefresh = false) => {
     for (const w of WEATHER_LAYERS) {
       if (w === trigger || layers[w].visible) {
@@ -275,6 +309,9 @@ function bootstrap(): void {
       }
       if (mode === 'tour' && !settingsOpen) {
         renderTourPanel();
+      }
+      if (anyWeatherVisible() && mapController.map.getZoom() >= 9) {
+        void maybeLoadRefinedWeather();
       }
     } catch {
       for (const w of WEATHER_LAYERS) {
@@ -688,6 +725,9 @@ function bootstrap(): void {
       onViewChange: () => {
         persistUrl();
       },
+      onViewportSettle: (bbox, zoom) => {
+        void maybeLoadRefinedWeather(bbox, zoom);
+      },
     }
   );
 
@@ -818,6 +858,9 @@ function bootstrap(): void {
           layers[id].status = weatherService.getActiveGrid()?.isCached ? 'cached' : 'live';
           layerCard.sync(season, basemap, layers, settings.snowlineMask);
           renderWeatherLayers();
+          if (mapController.map.getZoom() >= 9) {
+            void maybeLoadRefinedWeather();
+          }
         } else {
           void ensureWeatherLoaded(id);
         }

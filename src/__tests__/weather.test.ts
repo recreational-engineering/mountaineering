@@ -418,4 +418,109 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('prefers above-ground pressure levels in estimateDominantCloudAltitudeM for high-elevation peaks', () => {
+    const highPeakPt = makeGridPoint({
+      times: ['2026-12-29T12:00'],
+      elevation: 3200,
+      cloudTotal: new Float32Array([80]),
+      cloud925: new Float32Array([90]), // 780 m -> underground at 3200 m peak!
+      cloud850: new Float32Array([90]), // 1480 m -> underground at 3200 m peak!
+      cloud600: new Float32Array([70]), // 4250 m -> above ground
+      gh925: new Float32Array([780]),
+      gh850: new Float32Array([1480]),
+      gh600: new Float32Array([4250]),
+    });
+
+    expect(estimateDominantCloudAltitudeM(highPeakPt, 0)).toBeCloseTo(4250, 1);
+  });
+
+  it('expands tight z13 viewports into buffered 8x6 refined grids, avoids redundant fetches on small pans, and backs off on HTTP 429', async () => {
+    const times = ['2026-12-28T12:00', '2026-12-29T12:00'];
+    const makePayload = (count: number) =>
+      Array.from({ length: count }, () => ({
+        latitude: 47.26,
+        longitude: 11.4,
+        elevation: 1800,
+        hourly: {
+          time: times,
+          temperature_2m: [-2, -1],
+          soil_temperature_0cm: [-3, -2],
+          precipitation: [0, 0.2],
+          rain: [0, 0],
+          snowfall: [0, 0.5],
+          snow_depth: [0.9, 0.95],
+          wind_speed_10m: [20, 24],
+          wind_gusts_10m: [32, 36],
+          wind_direction_10m: [270, 270],
+          cloud_cover: [65, 70],
+          cloud_cover_low: [20, 20],
+          cloud_cover_mid: [40, 50],
+          cloud_cover_high: [10, 10],
+          cloud_cover_925hPa: [0, 0],
+          cloud_cover_850hPa: [10, 10],
+          cloud_cover_750hPa: [50, 60],
+          cloud_cover_700hPa: [20, 20],
+          cloud_cover_600hPa: [0, 0],
+          cloud_cover_500hPa: [0, 0],
+          geopotential_height_925hPa: [760, 760],
+          geopotential_height_850hPa: [1460, 1460],
+          geopotential_height_750hPa: [2470, 2470],
+          geopotential_height_700hPa: [3010, 3010],
+          geopotential_height_600hPa: [4200, 4200],
+          geopotential_height_500hPa: [5570, 5570],
+          freezing_level_height: [1600, 1700],
+        },
+      }));
+
+    let fetchCount = 0;
+    let return429 = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        fetchCount += 1;
+        if (return429) {
+          return new Response('Rate limit exceeded', { status: 429 });
+        }
+        const url = new URL(String(input));
+        const count = (url.searchParams.get('latitude') ?? '').split(',').length;
+        return new Response(JSON.stringify(makePayload(count)), { status: 200 });
+      })
+    );
+
+    const svc = new WeatherService();
+    // Tight z13 viewport around Innsbruck (< 0.05 deg wide) should NOT fall back to baseGrid
+    const tightViewport: [number, number, number, number] = [11.38, 47.24, 11.42, 47.28];
+    expect(svc.needsRefinedGrid(tightViewport, 13)).toBe(true);
+
+    const refined = await svc.fetchRefinedGrid(tightViewport, 13);
+    expect(refined.id).not.toBe('alps-base');
+    expect(refined.cols).toBe(8);
+    expect(refined.rows).toBe(6);
+    expect(refined.points).toHaveLength(48);
+    expect(fetchCount).toBe(1);
+
+    // Small pan inside buffered refined bbox -> needsRefinedGrid is false, 0 extra fetches
+    const nudgedViewport: [number, number, number, number] = [11.40, 47.25, 11.44, 47.29];
+    expect(svc.needsRefinedGrid(nudgedViewport, 13)).toBe(false);
+    const reused = await svc.fetchRefinedGrid(nudgedViewport, 13);
+    expect(reused).toBe(refined);
+    expect(fetchCount).toBe(1);
+
+    // Simulate HTTP 429 when panning far away -> triggers cooldown and falls back gracefully
+    await svc.ensureBaseGrid(); // populate baseGrid for fallback
+    const fetchesBefore429 = fetchCount;
+    return429 = true;
+    const farViewport: [number, number, number, number] = [7.72, 45.98, 7.78, 46.03];
+    const fallback1 = await svc.fetchRefinedGrid(farViewport, 13);
+    expect(fallback1.id).toBe('alps-base');
+    expect(fetchCount).toBe(fetchesBefore429 + 1);
+
+    // Subsequent call during 429 cooldown skips network completely
+    const fallback2 = await svc.fetchRefinedGrid([9.80, 46.48, 9.86, 46.53], 13);
+    expect(fallback2.id).toBe('alps-base');
+    expect(fetchCount).toBe(fetchesBefore429 + 1);
+
+    vi.unstubAllGlobals();
+  });
 });

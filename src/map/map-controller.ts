@@ -175,6 +175,14 @@ export class MapController {
 
     const weatherV = this.desiredWeatherVersions.weatherVersion;
     const cloudV = this.desiredWeatherVersions.cloudVersion;
+    this.appliedWeatherVersions = {
+      cloud: cloudV,
+      wind: weatherV,
+      temp: weatherV,
+      precip: weatherV,
+      'snow-height': weatherV,
+      'snow-quality': weatherV,
+    };
 
     const style: StyleSpecification = {
       version: 8,
@@ -272,42 +280,42 @@ export class MapController {
           type: 'raster',
           tiles: [`weather://v${cloudV}/cloud/{z}/{x}/{y}`],
           tileSize: 512,
-          maxzoom: 12,
+          maxzoom: 13,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-wind': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/wind/{z}/{x}/{y}`],
           tileSize: 512,
-          maxzoom: 12,
+          maxzoom: 13,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-temp': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/temp/{z}/{x}/{y}`],
           tileSize: 512,
-          maxzoom: 12,
+          maxzoom: 13,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-precip': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/precip/{z}/{x}/{y}`],
           tileSize: 512,
-          maxzoom: 12,
+          maxzoom: 13,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-snow-height': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/snow-height/{z}/{x}/{y}`],
           tileSize: 512,
-          maxzoom: 12,
+          maxzoom: 13,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-snow-quality': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/snow-quality/{z}/{x}/{y}`],
           tileSize: 512,
-          maxzoom: 12,
+          maxzoom: 13,
           bounds: ALPS_WEATHER_BBOX,
         },
         'snow-labels': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
@@ -573,6 +581,24 @@ export class MapController {
     this.map.getCanvas().addEventListener('webglcontextrestored', () => {
       this.appliedWeatherVersions = {};
       this.appliedSlabsVersion = 0;
+      if (this.ready) {
+        const weatherLayers: WeatherLayerId[] = [
+          'cloud',
+          'wind',
+          'temp',
+          'precip',
+          'snow-height',
+          'snow-quality',
+        ];
+        for (const wl of weatherLayers) {
+          if (this.map.getLayoutProperty(`layer-${wl}`, 'visibility') === 'visible') {
+            this.syncWeatherSourceVersion(wl);
+          }
+        }
+        if (this.map.getLayoutProperty('layer-avalanche-detail', 'visibility') === 'visible') {
+          this.syncSlabsSourceVersion();
+        }
+      }
       this.map.triggerRepaint();
     });
 
@@ -638,7 +664,7 @@ export class MapController {
         if (this.settleTimer !== null) window.clearTimeout(this.settleTimer);
         this.settleTimer = window.setTimeout(() => {
           callbacks.onViewportSettle?.(this.getViewportBbox(), this.map.getZoom());
-        }, 600);
+        }, 850);
       }
     });
 
@@ -718,24 +744,37 @@ export class MapController {
     });
   }
 
+  private reloadRasterSource(sourceId: string, tiles: string[]): boolean {
+    const src = this.map.getSource(sourceId) as RasterTileSource | undefined;
+    if (!src || typeof src.setTiles !== 'function') return false;
+    const styleInternal = (
+      this.map as unknown as {
+        style?: { tileManagers?: Record<string, { clearTiles?: () => void }> };
+      }
+    ).style;
+    styleInternal?.tileManagers?.[sourceId]?.clearTiles?.();
+    src.setTiles(tiles);
+    return true;
+  }
+
   private syncWeatherSourceVersion(layer: WeatherLayerId): void {
     const targetVersion =
       layer === 'cloud'
         ? this.desiredWeatherVersions.cloudVersion
         : this.desiredWeatherVersions.weatherVersion;
     if (this.appliedWeatherVersions[layer] === targetVersion) return;
-    const src = this.map.getSource(`weather-${layer}`) as RasterTileSource | undefined;
-    if (src && typeof src.setTiles === 'function') {
-      src.setTiles([`weather://v${targetVersion}/${layer}/{z}/{x}/{y}`]);
+    if (
+      this.reloadRasterSource(`weather-${layer}`, [
+        `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
+      ])
+    ) {
       this.appliedWeatherVersions[layer] = targetVersion;
     }
   }
 
   private syncSlabsSourceVersion(): void {
     if (this.appliedSlabsVersion === this.slabsVersion) return;
-    const src = this.map.getSource('slabs') as RasterTileSource | undefined;
-    if (src && typeof src.setTiles === 'function') {
-      src.setTiles([`slabs://v${this.slabsVersion}/{z}/{x}/{y}`]);
+    if (this.reloadRasterSource('slabs', [`slabs://v${this.slabsVersion}/{z}/{x}/{y}`])) {
       this.appliedSlabsVersion = this.slabsVersion;
     }
   }
