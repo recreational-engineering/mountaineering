@@ -4,7 +4,6 @@ import {
   ScaleControl,
   setWorkerUrl,
   type GeoJSONSource,
-  type ImageSource,
   type RasterTileSource,
   type StyleSpecification,
 } from 'maplibre-gl';
@@ -22,7 +21,7 @@ import {
   WAYMARKED_HIKING_TILES,
 } from '../config/alps';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
-import { bboxToImageCoords, type RenderedWeatherOverlay } from '../data/weather-grid';
+import { WeatherProtocolManager } from '../data/weather-protocol';
 import type {
   BasemapId,
   EawsRegionProperties,
@@ -43,12 +42,14 @@ export interface MapControllerCallbacks {
 
 const EMPTY_FC: GeoJsonFeatureCollection = { type: 'FeatureCollection', features: [] };
 
-function createBlankImageDataUrl(): string {
-  const c = document.createElement('canvas');
-  c.width = 2;
-  c.height = 2;
-  return c.toDataURL('image/png');
-}
+const WEATHER_LAYER_SET = new Set<string>([
+  'cloud',
+  'wind',
+  'temp',
+  'precip',
+  'snow-height',
+  'snow-quality',
+]);
 
 function createWindArrowCanvas(): HTMLCanvasElement {
   const size = 44;
@@ -127,10 +128,13 @@ export class MapController {
   private settleTimer: number | null = null;
   private ready = false;
   private readyQueue: Array<() => void> = [];
+  private weatherVersion = 1;
+  private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
 
   constructor(
     container: HTMLElement,
     terrainProtocol: TerrainProtocolManager,
+    weatherProtocol: WeatherProtocolManager,
     initial: {
       lng: number;
       lat: number;
@@ -146,11 +150,12 @@ export class MapController {
   ) {
     setWorkerUrl(workerUrl);
     terrainProtocol.register();
+    weatherProtocol.register();
     this.is3D = initial.is3D;
     this.season = initial.season;
+    this.weatherVersion = weatherProtocol.getVersion();
 
-    const blankImg = createBlankImageDataUrl();
-    const initialCoords = bboxToImageCoords(ALPS_WEATHER_BBOX);
+    const weatherV = this.weatherVersion;
 
     const style: StyleSpecification = {
       version: 8,
@@ -165,6 +170,13 @@ export class MapController {
           encoding: 'terrarium',
           attribution:
             '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">© Mapterhorn</a>',
+        },
+        'dem-hillshade': {
+          type: 'raster-dem',
+          tiles: DEM_PRIMARY_TILES,
+          tileSize: 512,
+          maxzoom: 14,
+          encoding: 'terrarium',
         },
         opentopomap: {
           type: 'raster',
@@ -237,12 +249,48 @@ export class MapController {
           attribution:
             '© <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / Euregio</a> · <a href="https://www.slf.ch/" target="_blank" rel="noopener">SLF</a>',
         },
-        'weather-cloud': { type: 'image', url: blankImg, coordinates: initialCoords },
-        'weather-wind': { type: 'image', url: blankImg, coordinates: initialCoords },
-        'weather-temp': { type: 'image', url: blankImg, coordinates: initialCoords },
-        'weather-precip': { type: 'image', url: blankImg, coordinates: initialCoords },
-        'weather-snow-height': { type: 'image', url: blankImg, coordinates: initialCoords },
-        'weather-snow-quality': { type: 'image', url: blankImg, coordinates: initialCoords },
+        'weather-cloud': {
+          type: 'raster',
+          tiles: [`weather://v${weatherV}/cloud/{z}/{x}/{y}`],
+          tileSize: 256,
+          maxzoom: 10,
+          bounds: ALPS_WEATHER_BBOX,
+        },
+        'weather-wind': {
+          type: 'raster',
+          tiles: [`weather://v${weatherV}/wind/{z}/{x}/{y}`],
+          tileSize: 256,
+          maxzoom: 10,
+          bounds: ALPS_WEATHER_BBOX,
+        },
+        'weather-temp': {
+          type: 'raster',
+          tiles: [`weather://v${weatherV}/temp/{z}/{x}/{y}`],
+          tileSize: 256,
+          maxzoom: 10,
+          bounds: ALPS_WEATHER_BBOX,
+        },
+        'weather-precip': {
+          type: 'raster',
+          tiles: [`weather://v${weatherV}/precip/{z}/{x}/{y}`],
+          tileSize: 256,
+          maxzoom: 10,
+          bounds: ALPS_WEATHER_BBOX,
+        },
+        'weather-snow-height': {
+          type: 'raster',
+          tiles: [`weather://v${weatherV}/snow-height/{z}/{x}/{y}`],
+          tileSize: 256,
+          maxzoom: 10,
+          bounds: ALPS_WEATHER_BBOX,
+        },
+        'weather-snow-quality': {
+          type: 'raster',
+          tiles: [`weather://v${weatherV}/snow-quality/{z}/{x}/{y}`],
+          tileSize: 256,
+          maxzoom: 10,
+          bounds: ALPS_WEATHER_BBOX,
+        },
         'snow-labels': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         'wind-arrows': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         'tour-line': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
@@ -280,7 +328,7 @@ export class MapController {
         {
           id: 'terrain-hillshade',
           type: 'hillshade',
-          source: 'dem',
+          source: 'dem-hillshade',
           layout: { visibility: initial.hillshade ? 'visible' : 'none' },
           paint: {
             'hillshade-exaggeration': 0.34,
@@ -358,14 +406,14 @@ export class MapController {
           type: 'raster',
           source: 'slope',
           layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.58, 'raster-resampling': 'nearest' },
+          paint: { 'raster-opacity': 0.58, 'raster-resampling': 'linear', 'raster-fade-duration': 0 },
         },
         {
           id: 'layer-avalanche-detail',
           type: 'raster',
           source: 'slabs',
           layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.7, 'raster-resampling': 'nearest' },
+          paint: { 'raster-opacity': 0.7, 'raster-resampling': 'linear', 'raster-fade-duration': 0 },
         },
         // Season-specific Alpine Cartography Overlays (shown on BOTH Topo & Satellite)
         {
@@ -485,6 +533,8 @@ export class MapController {
       ],
     };
 
+    const isMobileScreen = typeof window !== 'undefined' && window.innerWidth <= 640;
+
     this.map = new MapLibreMap({
       container,
       style,
@@ -496,7 +546,13 @@ export class MapController {
       minZoom: 6.2,
       maxZoom: 18,
       maxPitch: 75,
+      pixelRatio: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1,
+      maxTileCacheSize: isMobileScreen ? 64 : undefined,
       attributionControl: { compact: true },
+    });
+
+    this.map.getCanvas().addEventListener('webglcontextrestored', () => {
+      this.map.triggerRepaint();
     });
 
     this.map.addControl(
@@ -630,6 +686,15 @@ export class MapController {
     });
   }
 
+  private syncWeatherSourceVersion(layer: WeatherLayerId): void {
+    if (this.appliedWeatherVersions[layer] === this.weatherVersion) return;
+    const src = this.map.getSource(`weather-${layer}`) as RasterTileSource | undefined;
+    if (src && typeof src.setTiles === 'function') {
+      src.setTiles([`weather://v${this.weatherVersion}/${layer}/{z}/{x}/{y}`]);
+      this.appliedWeatherVersions[layer] = this.weatherVersion;
+    }
+  }
+
   setLayerVisibility(id: LayerId, visible: boolean, showWindArrows = true): void {
     this.whenReady(() => {
       const vis = visible ? 'visible' : 'none';
@@ -668,6 +733,10 @@ export class MapController {
             visible && showWindArrows ? 'visible' : 'none'
           );
           break;
+      }
+
+      if (visible && WEATHER_LAYER_SET.has(id)) {
+        this.syncWeatherSourceVersion(id as WeatherLayerId);
       }
     });
   }
@@ -708,21 +777,24 @@ export class MapController {
     });
   }
 
-  setWeatherOverlay(layer: WeatherLayerId, overlay: RenderedWeatherOverlay): void {
+  refreshWeatherSources(version: number, visibleLayers: WeatherLayerId[]): void {
+    this.weatherVersion = version;
     this.whenReady(() => {
-      const imgSrc = this.map.getSource(`weather-${layer}`) as ImageSource | undefined;
-      imgSrc?.updateImage({
-        url: overlay.dataUrl,
-        coordinates: overlay.coordinates,
-      });
-
-      if (layer === 'snow-height') {
-        const lblSrc = this.map.getSource('snow-labels') as GeoJSONSource | undefined;
-        lblSrc?.setData(overlay.snowLabels as unknown as Parameters<GeoJSONSource['setData']>[0]);
-      } else if (layer === 'wind') {
-        const arrowSrc = this.map.getSource('wind-arrows') as GeoJSONSource | undefined;
-        arrowSrc?.setData(overlay.windArrows as unknown as Parameters<GeoJSONSource['setData']>[0]);
+      for (const layer of visibleLayers) {
+        this.syncWeatherSourceVersion(layer);
       }
+    });
+  }
+
+  setWeatherVectors(vectors: {
+    snowLabels: GeoJsonFeatureCollection;
+    windArrows: GeoJsonFeatureCollection;
+  }): void {
+    this.whenReady(() => {
+      const lblSrc = this.map.getSource('snow-labels') as GeoJSONSource | undefined;
+      lblSrc?.setData(vectors.snowLabels as unknown as Parameters<GeoJSONSource['setData']>[0]);
+      const arrowSrc = this.map.getSource('wind-arrows') as GeoJSONSource | undefined;
+      arrowSrc?.setData(vectors.windArrows as unknown as Parameters<GeoJSONSource['setData']>[0]);
     });
   }
 

@@ -329,7 +329,7 @@ function clampIdx(hourIdx: number, len: number): number {
   return Math.min(len - 1, Math.max(0, hourIdx));
 }
 
-function sampleField(
+export function sampleField(
   grid: WeatherGrid,
   accessor: (pt: WeatherGridPoint) => Float32Array,
   hourIdx: number,
@@ -368,7 +368,7 @@ function sampleField(
   );
 }
 
-function sampleCloudAltitude(
+export function sampleCloudAltitude(
   grid: WeatherGrid,
   hourIdx: number,
   lng: number,
@@ -1026,8 +1026,54 @@ export class WeatherService {
     }
   }
 
+  getBaseGrid(): WeatherGrid | null {
+    return this.baseGrid;
+  }
+
+  getRefinedGrid(): WeatherGrid | null {
+    return this.refinedGrid;
+  }
+
   getActiveGrid(): WeatherGrid | null {
     return this.refinedGrid ?? this.baseGrid;
+  }
+
+  private selectGridForViewport(
+    viewportBbox?: [number, number, number, number]
+  ): WeatherGrid | null {
+    if (!viewportBbox) return this.getActiveGrid();
+    if (this.refinedGrid) {
+      const [vw, vs, ve, vn] = viewportBbox;
+      const [rw, rs, re, rn] = this.refinedGrid.bbox;
+      const cx = (vw + ve) * 0.5;
+      const cy = (vs + vn) * 0.5;
+      const centerInside = cx >= rw && cx <= re && cy >= rs && cy <= rn;
+      const iw = Math.max(0, Math.min(ve, re) - Math.max(vw, rw));
+      const ih = Math.max(0, Math.min(vn, rn) - Math.max(vs, rs));
+      const viewArea = Math.max(1e-9, (ve - vw) * (vn - vs));
+      const coverage = (iw * ih) / viewArea;
+      if (centerInside && coverage >= 0.6) {
+        return this.refinedGrid;
+      }
+    }
+    return this.baseGrid ?? this.refinedGrid;
+  }
+
+  getOverlayVectors(
+    hourIdx: number,
+    viewportBbox?: [number, number, number, number]
+  ): {
+    snowLabels: GeoJsonFeatureCollection;
+    windArrows: GeoJsonFeatureCollection;
+  } {
+    const grid = this.selectGridForViewport(viewportBbox);
+    if (!grid) {
+      return {
+        snowLabels: { type: 'FeatureCollection', features: [] },
+        windArrows: { type: 'FeatureCollection', features: [] },
+      };
+    }
+    return buildOverlayFeatures(grid, hourIdx);
   }
 
   getWorkerSnowGrid(hourIdx: number): WorkerSnowGrid | null {
@@ -1130,7 +1176,7 @@ export class WeatherService {
     pinGroundAltM: number | null,
     gridOverride?: WeatherGrid | null
   ): { min: number; max: number } | null {
-    const grid = gridOverride ?? this.getActiveGrid();
+    const grid = gridOverride ?? this.selectGridForViewport(viewportBbox);
     if (!grid) return null;
     return computeGridViewportRange(grid, layer, hourIdx, viewportBbox, pinGroundAltM);
   }

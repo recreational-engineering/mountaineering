@@ -426,6 +426,18 @@ function buildFetchDates(requestedDate?: string): string[] {
   return dates;
 }
 
+function createTimeoutSignal(ms: number): { signal: AbortSignal; cleanup: () => void } {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return { signal: AbortSignal.timeout(ms), cleanup: () => {} };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return {
+    signal: ctrl.signal,
+    cleanup: () => clearTimeout(timer),
+  };
+}
+
 async function fetchRegionGroupBulletin(
   code: string,
   requestedDate?: string
@@ -433,9 +445,10 @@ async function fetchRegionGroupBulletin(
   const dates = buildFetchDates(requestedDate);
 
   for (const dateStr of dates) {
+    const t = createTimeoutSignal(7000);
     try {
       const url = `https://static.avalanche.report/eaws_bulletins/${dateStr}/${dateStr}-${code}.json`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
+      const res = await fetch(url, { signal: t.signal });
       if (res.ok) {
         const json = (await res.json()) as CaamlPayload;
         const parsed = parseCaamlBulletins(json, code, dateStr);
@@ -443,6 +456,8 @@ async function fetchRegionGroupBulletin(
       }
     } catch {
       // Try next date or fallback
+    } finally {
+      t.cleanup();
     }
   }
 
@@ -450,9 +465,10 @@ async function fetchRegionGroupBulletin(
 
   // Fallback for Switzerland via official SLF GeoJSON API
   if (code === 'CH') {
+    const t = createTimeoutSignal(7000);
     try {
       const res = await fetch('https://aws.slf.ch/api/bulletin/caaml/en/geojson', {
-        signal: AbortSignal.timeout(7000),
+        signal: t.signal,
       });
       if (res.ok) {
         const fc = (await res.json()) as GeoJsonFeatureCollection;
@@ -461,14 +477,17 @@ async function fetchRegionGroupBulletin(
       }
     } catch {
       // Ignore fallback error
+    } finally {
+      t.cleanup();
     }
   }
 
   // Fallback for Euregio regions
   if (code === 'AT-07' || code === 'IT-32-BZ' || code === 'IT-32-TN') {
+    const t = createTimeoutSignal(7000);
     try {
       const res = await fetch('https://avalanche.report/bulletins/latest/EUREGIO_en_CAAMLv6.json', {
-        signal: AbortSignal.timeout(7000),
+        signal: t.signal,
       });
       if (res.ok) {
         const json = (await res.json()) as CaamlPayload;
@@ -476,6 +495,8 @@ async function fetchRegionGroupBulletin(
       }
     } catch {
       // Ignore fallback error
+    } finally {
+      t.cleanup();
     }
   }
 

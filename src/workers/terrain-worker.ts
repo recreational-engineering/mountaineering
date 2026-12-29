@@ -36,7 +36,9 @@ export type TerrainWorkerResponse =
   | {
       type: 'tileResult';
       id: number;
-      data: ArrayBuffer;
+      rgba: ArrayBuffer | null;
+      width: number;
+      height: number;
       minVal: number;
       maxVal: number;
       hasData: boolean;
@@ -64,7 +66,9 @@ let slabsPeriod: 'am' | 'pm' = 'am';
 let snowlineMaskEnabled = false;
 let snowGrid: WorkerSnowGrid | null = null;
 
-let transparentPngCache: ArrayBuffer | null = null;
+// Single persistent OffscreenCanvas prevents iOS Safari canvas backing-store exhaustion
+let decodeCanvas: OffscreenCanvas | null = null;
+let decodeCtx: OffscreenCanvasRenderingContext2D | null = null;
 
 function tileXToLng(x: number, z: number): number {
   return (x / Math.pow(2, z)) * 360 - 180;
@@ -83,18 +87,43 @@ function cachePut(key: string, elev: Float32Array): void {
   }
 }
 
+async function decodeBlobToBitmap(blob: Blob): Promise<ImageBitmap> {
+  if (typeof createImageBitmap !== 'function') {
+    throw new Error('OFFSCREEN_UNSUPPORTED');
+  }
+  try {
+    return await createImageBitmap(blob, {
+      colorSpaceConversion: 'none',
+      premultiplyAlpha: 'none',
+    });
+  } catch {
+    return createImageBitmap(blob);
+  }
+}
+
 function decodeBitmapTo256Elevations(bitmap: ImageBitmap): Float32Array {
   const w = bitmap.width;
   const h = bitmap.height;
-  const canvas = new OffscreenCanvas(w, h);
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) {
+  if (typeof OffscreenCanvas === 'undefined') {
     bitmap.close();
-    throw new Error('OffscreenCanvas 2D context unavailable in terrain worker');
+    throw new Error('OFFSCREEN_UNSUPPORTED');
+  }
+  if (!decodeCanvas) {
+    decodeCanvas = new OffscreenCanvas(w, h);
+    decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true });
+  } else if (decodeCanvas.width !== w || decodeCanvas.height !== h) {
+    decodeCanvas.width = w;
+    decodeCanvas.height = h;
+    decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (!decodeCtx) {
+    bitmap.close();
+    throw new Error('OFFSCREEN_UNSUPPORTED');
   }
 
-  ctx.drawImage(bitmap, 0, 0);
-  const { data } = ctx.getImageData(0, 0, w, h);
+  decodeCtx.clearRect(0, 0, w, h);
+  decodeCtx.drawImage(bitmap, 0, 0);
+  const { data } = decodeCtx.getImageData(0, 0, w, h);
   bitmap.close();
 
   const out = new Float32Array(TILE_SIZE * TILE_SIZE);
@@ -166,11 +195,14 @@ async function fetchDemTile(z: number, x: number, y: number): Promise<Float32Arr
         const res = await fetch(url);
         if (!res.ok) throw new Error(`DEM HTTP ${res.status}`);
         const blob = await res.blob();
-        const bitmap = await createImageBitmap(blob);
+        const bitmap = await decodeBlobToBitmap(blob);
         const elev = decodeBitmapTo256Elevations(bitmap);
         cachePut(key, elev);
         return elev;
       } catch (err) {
+        if (err instanceof Error && err.message === 'OFFSCREEN_UNSUPPORTED') {
+          throw err;
+        }
         lastErr = err;
       }
     }
@@ -275,20 +307,17 @@ async function buildPaddedElevationGrid(
   return padded;
 }
 
-async function encodePng(rgba: Uint8ClampedArray<ArrayBuffer>): Promise<ArrayBuffer> {
-  const canvas = new OffscreenCanvas(TILE_SIZE, TILE_SIZE);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('OffscreenCanvas 2D context unavailable');
-  ctx.putImageData(new ImageData(rgba, TILE_SIZE, TILE_SIZE), 0, 0);
-  const blob = await canvas.convertToBlob({ type: 'image/png' });
-  return blob.arrayBuffer();
+interface RawTileRenderResult {
+  rgba: ArrayBuffer | null;
+  width: number;
+  height: number;
+  minVal: number;
+  maxVal: number;
+  hasData: boolean;
 }
 
-async function getTransparentPng(): Promise<ArrayBuffer> {
-  if (!transparentPngCache) {
-    transparentPngCache = await encodePng(new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4));
-  }
-  return transparentPngCache.slice(0);
+function emptyRawTile(): RawTileRenderResult {
+  return { rgba: null, width: TILE_SIZE, height: TILE_SIZE, minVal: 0, maxVal: 0, hasData: false };
 }
 
 async function renderSlopeTile(
@@ -296,7 +325,7 @@ async function renderSlopeTile(
   x: number,
   y: number,
   reqId: number
-): Promise<{ data: ArrayBuffer; minVal: number; maxVal: number; hasData: boolean }> {
+): Promise<RawTileRenderResult> {
   const padded = await buildPaddedElevationGrid(z, x, y, reqId);
   if (cancelledIds.has(reqId)) throw new Error('Aborted');
   const centerLat = tileYToLat(y + 0.5, z);
@@ -307,6 +336,7 @@ async function renderSlopeTile(
   const rgba = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4);
   let minVal = Infinity;
   let maxVal = -Infinity;
+  let hasVisible = false;
 
   for (let py = 0; py < TILE_SIZE; py++) {
     const gy = py + HALO;
@@ -334,17 +364,21 @@ async function renderSlopeTile(
       if (slopeDeg > maxVal) maxVal = slopeDeg;
 
       const [r, gr, bl, al] = slopeAngleToRgba(slopeDeg);
-      const p = (outRow + px) * 4;
-      rgba[p] = r;
-      rgba[p + 1] = gr;
-      rgba[p + 2] = bl;
-      rgba[p + 3] = al;
+      if (al > 0) {
+        const p = (outRow + px) * 4;
+        rgba[p] = r;
+        rgba[p + 1] = gr;
+        rgba[p + 2] = bl;
+        rgba[p + 3] = al;
+        hasVisible = true;
+      }
     }
   }
 
-  const data = await encodePng(rgba);
   return {
-    data,
+    rgba: hasVisible ? rgba.buffer : null,
+    width: TILE_SIZE,
+    height: TILE_SIZE,
     minVal: Number.isFinite(minVal) ? minVal : 0,
     maxVal: Number.isFinite(maxVal) ? maxVal : 0,
     hasData: Number.isFinite(minVal),
@@ -379,10 +413,10 @@ async function renderSlabsTile(
   x: number,
   y: number,
   reqId: number
-): Promise<{ data: ArrayBuffer; minVal: number; maxVal: number; hasData: boolean }> {
+): Promise<RawTileRenderResult> {
   if (cancelledIds.has(reqId)) throw new Error('Aborted');
   if (slabsRegions.length === 0) {
-    return { data: await getTransparentPng(), minVal: 0, maxVal: 0, hasData: false };
+    return emptyRawTile();
   }
 
   const west = tileXToLng(x, z);
@@ -401,7 +435,7 @@ async function renderSlabsTile(
   });
 
   if (matchingRegions.length === 0) {
-    return { data: await getTransparentPng(), minVal: 0, maxVal: 0, hasData: false };
+    return emptyRawTile();
   }
 
   // Evaluate blended bulletin inputs on a 17x17 coarse grid covering the tile
@@ -418,7 +452,7 @@ async function renderSlabsTile(
   }
 
   if (!anyCoarseHit) {
-    return { data: await getTransparentPng(), minVal: 0, maxVal: 0, hasData: false };
+    return emptyRawTile();
   }
 
   const padded = await buildPaddedElevationGrid(z, x, y, reqId);
@@ -638,9 +672,10 @@ async function renderSlabsTile(
     }
   }
 
-  const data = await encodePng(rgba);
   return {
-    data,
+    rgba: hasData ? rgba.buffer : null,
+    width: TILE_SIZE,
+    height: TILE_SIZE,
     minVal: hasData ? minVal : 0,
     maxVal: hasData ? maxVal : 0,
     hasData,
@@ -677,18 +712,21 @@ workerSelf.onmessage = (event: MessageEvent<TerrainWorkerRequest>) => {
         : renderSlabsTile(msg.z, msg.x, msg.y, msg.id);
 
     task.then(
-      ({ data, minVal, maxVal, hasData }) => {
+      ({ rgba, width, height, minVal, maxVal, hasData }) => {
         cancelledIds.delete(msg.id);
+        const transfer: Transferable[] = rgba ? [rgba] : [];
         workerSelf.postMessage(
           {
             type: 'tileResult',
             id: msg.id,
-            data,
+            rgba,
+            width,
+            height,
             minVal,
             maxVal,
             hasData,
           },
-          [data]
+          transfer
         );
       },
       (err: unknown) => {

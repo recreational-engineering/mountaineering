@@ -1,10 +1,29 @@
 import { addProtocol } from 'maplibre-gl';
+import { slabsExposureToRgba, slopeAngleToRgba } from '../config/scales';
 import type { SlabsRegionSummary, WorkerSnowGrid } from '../types';
+import {
+  EMPTY_TILE_RESPONSE,
+  rgbaToMapLibreTile,
+  type MapLibreTileData,
+} from '../utils/tile-image';
 import type {
   TerrainWorkerRequest,
   TerrainWorkerResponse,
 } from '../workers/terrain-worker';
-import { lngLatToTilePixel } from './dem';
+import {
+  computeSlopeAndAspect,
+  DemTileCache,
+  lngLatToTilePixel,
+  metersPerPixelAtLat,
+  tileYToLat,
+} from './dem';
+import {
+  aspectDegToSector,
+  blendRegionsAtPoint,
+  computeDce,
+  computeSlabs1LR,
+  computeSnowlineMask,
+} from './slabs';
 
 interface TileStats {
   min: number;
@@ -13,7 +32,12 @@ interface TileStats {
 }
 
 interface PendingRequest {
-  resolve: (value: { data: ArrayBuffer }) => void;
+  mode: 'slope' | 'slabs';
+  z: number;
+  x: number;
+  y: number;
+  signal?: AbortSignal;
+  resolve: (value: { data: MapLibreTileData }) => void;
   reject: (reason?: unknown) => void;
   statsKey: string;
   cleanupAbort?: () => void;
@@ -27,22 +51,97 @@ interface StoredSlabsState {
 }
 
 const MAX_STATS_ENTRIES = 512;
+const FALLBACK_TILE_SIZE = 128;
+
+function tileXToLng(x: number, z: number): number {
+  return (x / Math.pow(2, z)) * 360 - 180;
+}
+
+function sampleSnowGridFallback(
+  grid: WorkerSnowGrid | null,
+  lng: number,
+  lat: number
+): number | null {
+  if (!grid || grid.cols < 2 || grid.rows < 2) return null;
+  const [west, south, east, north] = grid.bbox;
+  if (lng < west || lng > east || lat < south || lat > north) return null;
+
+  const fx = ((lng - west) / (east - west)) * (grid.cols - 1);
+  const fy = ((lat - south) / (north - south)) * (grid.rows - 1);
+  const x0 = Math.max(0, Math.min(grid.cols - 2, Math.floor(fx)));
+  const y0 = Math.max(0, Math.min(grid.rows - 2, Math.floor(fy)));
+  const tx = fx - x0;
+  const ty = fy - y0;
+
+  const i00 = y0 * grid.cols + x0;
+  const v00 = grid.snowDepthCm[i00];
+  const v10 = grid.snowDepthCm[i00 + 1];
+  const v01 = grid.snowDepthCm[i00 + grid.cols];
+  const v11 = grid.snowDepthCm[i00 + grid.cols + 1];
+
+  const v0 = v00 + (v10 - v00) * tx;
+  const v1 = v01 + (v11 - v01) * tx;
+  return v0 + (v1 - v0) * ty;
+}
 
 export class TerrainProtocolManager {
   private worker: Worker | null = null;
+  private workerDisabled = false;
   private registered = false;
   private nextRequestId = 1;
   private slabsVersion = 1;
   private pending = new Map<number, PendingRequest>();
   private tileStats = new Map<string, TileStats>();
   private latestSlabsState: StoredSlabsState | null = null;
+  private readonly demCache: DemTileCache;
 
-  private ensureWorker(): Worker {
+  constructor(demCache?: DemTileCache) {
+    this.demCache = demCache ?? new DemTileCache(64);
+  }
+
+  private disableWorkerAndFallback(): void {
+    this.workerDisabled = true;
+    if (this.worker) {
+      try {
+        this.worker.terminate();
+      } catch {
+        // Ignore terminate errors
+      }
+      this.worker = null;
+    }
+
+    const toRetry = Array.from(this.pending.values());
+    this.pending.clear();
+    for (const req of toRetry) {
+      req.cleanupAbort?.();
+      if (req.signal?.aborted) {
+        req.reject(new DOMException('Tile request aborted', 'AbortError'));
+        continue;
+      }
+      this.renderTileMainThread(req.mode, req.z, req.x, req.y, req.statsKey, req.signal).then(
+        req.resolve,
+        req.reject
+      );
+    }
+  }
+
+  private ensureWorker(): Worker | null {
+    if (this.workerDisabled) return null;
     if (this.worker) return this.worker;
+    if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') {
+      this.workerDisabled = true;
+      return null;
+    }
 
-    const worker = new Worker(new URL('../workers/terrain-worker.ts', import.meta.url), {
-      type: 'module',
-    });
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('../workers/terrain-worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      this.workerDisabled = true;
+      return null;
+    }
 
     worker.onmessage = (event: MessageEvent<TerrainWorkerResponse>) => {
       const msg = event.data;
@@ -57,22 +156,27 @@ export class TerrainProtocolManager {
           max: msg.maxVal,
           hasData: msg.hasData,
         });
-        req.resolve({ data: msg.data });
+
+        if (!msg.rgba || !msg.hasData) {
+          req.resolve(EMPTY_TILE_RESPONSE());
+          return;
+        }
+
+        rgbaToMapLibreTile(new Uint8ClampedArray(msg.rgba), msg.width, msg.height).then(
+          req.resolve,
+          req.reject
+        );
+      } else if (msg.error === 'OFFSCREEN_UNSUPPORTED') {
+        // Re-enqueue this request and permanently fall back to main thread (e.g. older iOS Safari)
+        this.pending.set(msg.id, req);
+        this.disableWorkerAndFallback();
       } else {
         req.reject(new Error(msg.error));
       }
     };
 
-    worker.onerror = (err) => {
-      if (this.worker === worker) {
-        this.worker = null;
-      }
-      worker.terminate();
-      for (const req of this.pending.values()) {
-        req.cleanupAbort?.();
-        req.reject(err);
-      }
-      this.pending.clear();
+    worker.onerror = () => {
+      this.disableWorkerAndFallback();
     };
 
     this.worker = worker;
@@ -104,21 +208,184 @@ export class TerrainProtocolManager {
     }
   }
 
+  /**
+   * Main-thread fallback for browsers where ES module Workers or OffscreenCanvas
+   * are unavailable or fail (e.g. older iOS Safari / restricted WebViews).
+   */
+  private async renderTileMainThread(
+    mode: 'slope' | 'slabs',
+    z: number,
+    x: number,
+    y: number,
+    statsKey: string,
+    signal?: AbortSignal
+  ): Promise<{ data: MapLibreTileData }> {
+    if (signal?.aborted) {
+      throw new DOMException('Tile request aborted', 'AbortError');
+    }
+
+    const tileSize = FALLBACK_TILE_SIZE;
+
+    if (mode === 'slabs') {
+      const state = this.latestSlabsState;
+      if (!state || state.regions.length === 0) {
+        this.putStats(statsKey, { min: 0, max: 0, hasData: false });
+        return EMPTY_TILE_RESPONSE();
+      }
+
+      const west = tileXToLng(x, z);
+      const east = tileXToLng(x + 1, z);
+      const north = tileYToLat(y, z);
+      const south = tileYToLat(y + 1, z);
+
+      const matching = state.regions.filter((r) => {
+        const [rw, rs, re, rn] = r.bbox;
+        return rw - 0.03 <= east && re + 0.03 >= west && rs - 0.03 <= north && rn + 0.03 >= south;
+      });
+      if (matching.length === 0) {
+        this.putStats(statsKey, { min: 0, max: 0, hasData: false });
+        return EMPTY_TILE_RESPONSE();
+      }
+
+      const tile = await this.demCache.getTile(z, x, y, signal);
+      if (signal?.aborted) throw new DOMException('Tile request aborted', 'AbortError');
+
+      const centerLat = tileYToLat(y + 0.5, z);
+      const mpp = metersPerPixelAtLat(centerLat, z, tile.size);
+      const rgba = new Uint8ClampedArray(tileSize * tileSize * 4);
+      let minVal = Infinity;
+      let maxVal = -Infinity;
+      let hasData = false;
+
+      const step = tile.size / tileSize;
+      for (let py = 0; py < tileSize; py++) {
+        const lat = tileYToLat(y + (py + 0.5) / tileSize, z);
+        const sy = Math.min(tile.size - 1, Math.floor((py + 0.5) * step));
+        const outRow = py * tileSize;
+
+        for (let px = 0; px < tileSize; px++) {
+          const lng = west + ((px + 0.5) / tileSize) * (east - west);
+          const blended = blendRegionsAtPoint(matching, lng, lat, state.period);
+          if (!blended) continue;
+
+          const sx = Math.min(tile.size - 1, Math.floor((px + 0.5) * step));
+          const sample = computeSlopeAndAspect(tile.elevations, tile.size, tile.size, sx, sy, mpp);
+          const minDisplay = blended.dangerLevel >= 5 ? 22 : 26;
+          if (sample.slopeDeg < minDisplay) continue;
+
+          const aof = blended.aspectWeights[aspectDegToSector(sample.aspectDeg)];
+          const dceM = computeDce(
+            sample.elevation,
+            blended.criticalElevationM,
+            blended.elevationDirection
+          );
+          const slabs = computeSlabs1LR({
+            msa40Deg: sample.slopeDeg,
+            elevationM: sample.elevation,
+            dangerLevel: blended.dangerLevel,
+            dceM,
+            aof,
+          });
+
+          let maskFactor = 1;
+          if (state.snowlineMaskEnabled && state.snowGrid) {
+            const snowDepthCm = sampleSnowGridFallback(state.snowGrid, lng, lat);
+            maskFactor = computeSnowlineMask(snowDepthCm, sample.aspectDeg, true);
+          }
+
+          const [r, g, b, a] = slabsExposureToRgba(
+            slabs.exposureScore,
+            sample.slopeDeg,
+            blended.dangerLevel,
+            true,
+            maskFactor
+          );
+          if (a > 0) {
+            const p = (outRow + px) * 4;
+            rgba[p] = r;
+            rgba[p + 1] = g;
+            rgba[p + 2] = b;
+            rgba[p + 3] = a;
+            if (slabs.exposureScore < minVal) minVal = slabs.exposureScore;
+            if (slabs.exposureScore > maxVal) maxVal = slabs.exposureScore;
+            hasData = true;
+          }
+        }
+      }
+
+      this.putStats(statsKey, {
+        min: hasData ? minVal : 0,
+        max: hasData ? maxVal : 0,
+        hasData,
+      });
+
+      if (!hasData) return EMPTY_TILE_RESPONSE();
+      return rgbaToMapLibreTile(rgba, tileSize, tileSize);
+    }
+
+    // Slope main-thread fallback
+    const tile = await this.demCache.getTile(z, x, y, signal);
+    if (signal?.aborted) throw new DOMException('Tile request aborted', 'AbortError');
+
+    const centerLat = tileYToLat(y + 0.5, z);
+    const mpp = metersPerPixelAtLat(centerLat, z, tile.size);
+    const rgba = new Uint8ClampedArray(tileSize * tileSize * 4);
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    let hasVisible = false;
+
+    const step = tile.size / tileSize;
+    for (let py = 0; py < tileSize; py++) {
+      const sy = Math.min(tile.size - 1, Math.floor((py + 0.5) * step));
+      const outRow = py * tileSize;
+      for (let px = 0; px < tileSize; px++) {
+        const sx = Math.min(tile.size - 1, Math.floor((px + 0.5) * step));
+        const sample = computeSlopeAndAspect(tile.elevations, tile.size, tile.size, sx, sy, mpp);
+        if (sample.slopeDeg < minVal) minVal = sample.slopeDeg;
+        if (sample.slopeDeg > maxVal) maxVal = sample.slopeDeg;
+
+        const [r, g, b, a] = slopeAngleToRgba(sample.slopeDeg);
+        if (a > 0) {
+          const p = (outRow + px) * 4;
+          rgba[p] = r;
+          rgba[p + 1] = g;
+          rgba[p + 2] = b;
+          rgba[p + 3] = a;
+          hasVisible = true;
+        }
+      }
+    }
+
+    this.putStats(statsKey, {
+      min: Number.isFinite(minVal) ? minVal : 0,
+      max: Number.isFinite(maxVal) ? maxVal : 0,
+      hasData: Number.isFinite(minVal),
+    });
+
+    if (!hasVisible) return EMPTY_TILE_RESPONSE();
+    return rgbaToMapLibreTile(rgba, tileSize, tileSize);
+  }
+
   private requestTile(
     mode: 'slope' | 'slabs',
     z: number,
     x: number,
     y: number,
     signal?: AbortSignal
-  ): Promise<{ data: ArrayBuffer }> {
+  ): Promise<{ data: MapLibreTileData }> {
     if (signal?.aborted) {
       return Promise.reject(new DOMException('Tile request aborted', 'AbortError'));
     }
 
-    const worker = this.ensureWorker();
-    const id = this.nextRequestId++;
     const statsMode = mode === 'slope' ? 'slope' : 'avalanche-detail';
     const statsKey = `${statsMode}:${z}/${x}/${y}`;
+
+    const worker = this.ensureWorker();
+    if (!worker) {
+      return this.renderTileMainThread(mode, z, x, y, statsKey, signal);
+    }
+
+    const id = this.nextRequestId++;
 
     return new Promise((resolve, reject) => {
       let cleanupAbort: (() => void) | undefined;
@@ -135,7 +402,17 @@ export class TerrainProtocolManager {
         cleanupAbort = () => signal.removeEventListener('abort', onAbort);
       }
 
-      this.pending.set(id, { resolve, reject, statsKey, cleanupAbort });
+      this.pending.set(id, {
+        mode,
+        z,
+        x,
+        y,
+        signal,
+        resolve,
+        reject,
+        statsKey,
+        cleanupAbort,
+      });
 
       const msg: TerrainWorkerRequest = {
         type: 'renderTile',

@@ -1,5 +1,6 @@
 import { DEM_FALLBACK_TILES, DEM_PRIMARY_TILES } from '../config/alps';
 import type { DemSample, TourProfilePoint, TourWaypoint } from '../types';
+import { decodeBlobToImageSource } from '../utils/tile-image';
 
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
@@ -106,29 +107,38 @@ function fillTemplate(template: string, z: number, x: number, y: number): string
   return template.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
 }
 
-function decodeBitmapToElevations(bitmap: ImageBitmap): DemTileData {
-  const width = bitmap.width;
-  const height = bitmap.height;
-  let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+let sharedDemCanvas: HTMLCanvasElement | null = null;
+let sharedDemCtx: CanvasRenderingContext2D | null = null;
 
-  if (typeof OffscreenCanvas !== 'undefined') {
-    const canvas = new OffscreenCanvas(width, height);
-    ctx = canvas.getContext('2d', { willReadFrequently: true });
-  } else {
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    ctx = canvas.getContext('2d', { willReadFrequently: true });
+function isImageBitmapObj(src: ImageBitmap | HTMLImageElement): src is ImageBitmap {
+  return typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap;
+}
+
+function decodeBitmapToElevations(source: ImageBitmap | HTMLImageElement): DemTileData {
+  const width = isImageBitmapObj(source) ? source.width : source.naturalWidth || source.width;
+  const height = isImageBitmapObj(source) ? source.height : source.naturalHeight || source.height;
+
+  if (!sharedDemCanvas) {
+    sharedDemCanvas = document.createElement('canvas');
+  }
+  if (sharedDemCanvas.width !== width || sharedDemCanvas.height !== height) {
+    sharedDemCanvas.width = width;
+    sharedDemCanvas.height = height;
+    sharedDemCtx = sharedDemCanvas.getContext('2d', { willReadFrequently: true });
+  } else if (!sharedDemCtx) {
+    sharedDemCtx = sharedDemCanvas.getContext('2d', { willReadFrequently: true });
   }
 
+  const ctx = sharedDemCtx;
   if (!ctx) {
-    bitmap.close();
+    if (isImageBitmapObj(source)) source.close();
     throw new Error('Could not acquire 2D canvas context to decode DEM tile');
   }
 
-  ctx.drawImage(bitmap, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(source, 0, 0, width, height);
   const { data } = ctx.getImageData(0, 0, width, height);
-  bitmap.close();
+  if (isImageBitmapObj(source)) source.close();
 
   const elevations = new Float32Array(width * height);
   for (let idx = 0, p = 0; idx < elevations.length; idx++, p += 4) {
@@ -212,8 +222,8 @@ export class DemTileCache {
           throw new Error(`DEM HTTP ${res.status} for ${url}`);
         }
         const blob = await res.blob();
-        const bitmap = await createImageBitmap(blob);
-        const { size, elevations } = decodeBitmapToElevations(bitmap);
+        const imgSource = await decodeBlobToImageSource(blob);
+        const { size, elevations } = decodeBitmapToElevations(imgSource);
         return { z, x, y, size, elevations };
       } catch (err) {
         if (signal?.aborted) throw err;

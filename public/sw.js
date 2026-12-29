@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mt-offline-v1';
+const CACHE_NAME = 'mt-offline-v2';
 
 const CACHEABLE_HOSTS = [
   'a.tile.opentopomap.org',
@@ -77,14 +77,17 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       })
-      .catch(async () => {
+      .catch(async (err) => {
         const cached = await caches.match(request);
         if (cached) return cached;
-        return new Response('Offline and not cached', {
-          status: 503,
-          statusText: 'Service Unavailable',
-          headers: { 'Content-Type': 'text/plain' },
-        });
+        if (request.mode === 'navigate') {
+          return new Response('Offline and not cached', {
+            status: 503,
+            statusText: 'Service Unavailable',
+            headers: { 'Content-Type': 'text/plain' },
+          });
+        }
+        throw err;
       })
   );
 });

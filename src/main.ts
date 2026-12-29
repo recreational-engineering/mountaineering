@@ -31,6 +31,7 @@ import {
 } from './data/storage';
 import { TerrainProtocolManager } from './data/terrain-protocol';
 import { WeatherService } from './data/weather-grid';
+import { WeatherProtocolManager } from './data/weather-protocol';
 import { MapController } from './map/map-controller';
 import { filterToursByAttributes, rankToursByConditions } from './tour/ranking';
 import type {
@@ -152,7 +153,9 @@ function bootstrap(): void {
   const demCache = new DemTileCache(96);
   const weatherService = new WeatherService();
   const avalancheService = new AvalancheService();
-  const terrainProtocol = new TerrainProtocolManager();
+  const terrainProtocol = new TerrainProtocolManager(demCache);
+  const weatherProtocol = new WeatherProtocolManager();
+  let scheduleRefreshTimer: number | null = null;
 
   const getCurrentHourIdx = (): number => weatherService.findHourIndex(selectedDate, selectedHour);
   const getCurrentPeriod = (): 'am' | 'pm' => (selectedHour < 12 ? 'am' : 'pm');
@@ -231,18 +234,18 @@ function bootstrap(): void {
   };
 
   const renderWeatherLayers = () => {
-    const grid = weatherService.getActiveGrid();
-    if (!grid) return;
+    const baseGrid = weatherService.getBaseGrid();
+    const refinedGrid = weatherService.getRefinedGrid();
+    if (!baseGrid && !refinedGrid) return;
     const hourIdx = getCurrentHourIdx();
     const pinAlt = activePin ? activePin.elevationM : null;
 
-    for (const w of WEATHER_LAYERS) {
-      if (!layers[w].visible) continue;
-      const overlay = weatherService.renderLayer(w, hourIdx, pinAlt, grid);
-      if (overlay) {
-        mapController.setWeatherOverlay(w, overlay);
-      }
-    }
+    const version = weatherProtocol.updateState(baseGrid, refinedGrid, hourIdx, pinAlt);
+    const visibleWeather = WEATHER_LAYERS.filter((w) => layers[w].visible);
+    mapController.refreshWeatherSources(version, visibleWeather);
+    mapController.setWeatherVectors(
+      weatherService.getOverlayVectors(hourIdx, mapController.getViewportBbox())
+    );
     syncLegends();
   };
 
@@ -572,6 +575,7 @@ function bootstrap(): void {
   const mapController = new MapController(
     mapEl,
     terrainProtocol,
+    weatherProtocol,
     {
       lng: urlState.lng ?? DEFAULT_VIEW.lng,
       lat: urlState.lat ?? DEFAULT_VIEW.lat,
@@ -815,7 +819,11 @@ function bootstrap(): void {
     },
     onHourChange: (hour) => {
       selectedHour = hour;
-      handleScheduleChange();
+      if (scheduleRefreshTimer !== null) window.clearTimeout(scheduleRefreshTimer);
+      scheduleRefreshTimer = window.setTimeout(() => {
+        scheduleRefreshTimer = null;
+        handleScheduleChange();
+      }, 75);
     },
   });
 
