@@ -80,7 +80,9 @@ import { BottomBar, type LegendRanges } from './ui/bottom-bar';
 import { hoursNearestFirst } from './ui/hour-scrubber';
 import { InspectorCard } from './ui/inspector-card';
 import { LayerCard } from './ui/layer-card';
+import { ResultPacer } from './ui/result-pacer';
 import { SettingsPanel } from './ui/settings-panel';
+import { isSliderMoving, untilSlidersRest, whenSlidersRest } from './ui/slider-activity';
 import { TopBar } from './ui/top-bar';
 import { TourPanel } from './ui/tour-panel';
 import { VideoPanel } from './ui/video-panel';
@@ -206,9 +208,11 @@ function bootstrap(): void {
   const avalancheService = new AvalancheService();
   const terrainProtocol = new TerrainProtocolManager(demCache);
   const surfaceStore = new SurfaceWeatherStore();
-  const weatherProtocol = new WeatherProtocolManager(surfaceStore, demCache);
+  const weatherProtocol = new WeatherProtocolManager(surfaceStore, demCache, () =>
+    videoExporting ? Promise.resolve() : untilSlidersRest()
+  );
   const cloudStore = new CloudForecastStore();
-  let scheduleRefreshTimer: number | null = null;
+  let cancelScheduleRefresh: (() => void) | null = null;
   let persistUrlTimer: number | null = null;
 
   const getCurrentHourIdx = (): number => weatherService.findHourIndex(selectedDate, selectedHour);
@@ -342,7 +346,7 @@ function bootstrap(): void {
         // Showing the clouds again starts over with what is current then
         else preparedClouds.date = '';
       }),
-      () => videoExporting || mapController.map.isMoving()
+      () => videoExporting || mapController.map.isMoving() || isSliderMoving()
     );
   };
 
@@ -791,8 +795,8 @@ function bootstrap(): void {
   };
 
   const handleScheduleChange = () => {
-    if (scheduleRefreshTimer !== null) window.clearTimeout(scheduleRefreshTimer);
-    scheduleRefreshTimer = null;
+    cancelScheduleRefresh?.();
+    cancelScheduleRefresh = null;
     if (anyWeatherVisible()) {
       renderWeatherLayers();
     } else {
@@ -816,6 +820,12 @@ function bootstrap(): void {
       renderTourPanel();
     }
     persistUrl();
+  };
+
+  /** The date and time bar shows a change at once, the map follows when the slider rests. */
+  const refreshScheduleSoon = () => {
+    cancelScheduleRefresh?.();
+    cancelScheduleRefresh = whenSlidersRest(handleScheduleChange, 75);
   };
 
   // Initialize MapController
@@ -1001,6 +1011,13 @@ function bootstrap(): void {
 
   const syncScale = () => mapEl.parentElement!.classList.toggle('show-scale', settings.showScale);
   syncScale();
+  const changedOpacities = new Set<LayerId>();
+  const opacityPacer = new ResultPacer(() => {
+    for (const id of changedOpacities) mapController.setLayerOpacity(id, layers[id].opacity);
+    changedOpacities.clear();
+  });
+  const cloudPacer = new ResultPacer(renderClouds);
+
   const layerCard = new LayerCard(layerCardMount, settings.showScale, {
     onToggleScale: (visible) => {
       settings.showScale = visible;
@@ -1056,7 +1073,8 @@ function bootstrap(): void {
     },
     onChangeOpacity: (id, opacity) => {
       layers[id].opacity = opacity;
-      mapController.setLayerOpacity(id, opacity);
+      changedOpacities.add(id);
+      opacityPacer.request();
     },
     onToggleSnowlineMask: (enabled) => {
       settings.snowlineMask = enabled;
@@ -1071,19 +1089,16 @@ function bootstrap(): void {
   const bottomBar = new BottomBar(bottomMount, legendMount, {
     onDateChange: (dateStr) => {
       selectedDate = dateStr;
-      handleScheduleChange();
+      refreshScheduleSoon();
       if (season === 'winter') {
         void ensureAvalancheLoaded(true);
       }
     },
-    onHourChange: (hour, isDragging) => {
+    onHourChange: (hour) => {
       selectedHour = hour;
-      // While dragging, the rest of the map follows in a slower rhythm than the clouds
-      if (isDragging && scheduleRefreshTimer !== null) return;
-      if (scheduleRefreshTimer !== null) window.clearTimeout(scheduleRefreshTimer);
-      scheduleRefreshTimer = window.setTimeout(handleScheduleChange, isDragging ? 250 : 75);
+      refreshScheduleSoon();
     },
-    onPositionChange: () => renderClouds(),
+    onPositionChange: () => cloudPacer.request(),
   });
 
   const inspectorCard = new InspectorCard(sideDrawerMount, {
@@ -1515,7 +1530,7 @@ function bootstrap(): void {
 
       // Ends a slider movement that is still going on
       bottomBar.settle();
-      if (scheduleRefreshTimer !== null) handleScheduleChange();
+      if (cancelScheduleRefresh) handleScheduleChange();
       const before = { date: selectedDate, hour: selectedHour };
       videoExporting = true;
       videoStepTime = '';
