@@ -62,7 +62,7 @@ const isWater = ([r, , b]: number[]) => b > r + 25;
 
 test.beforeAll(async ({ browser, contextOptions, baseURL }, info) => {
   context = await browser.newContext({ ...contextOptions, ...info.project.use, baseURL });
-  internet = new FakeInternet(context, info.project.name === 'phone' ? 'files' : 'points');
+  internet = new FakeInternet(context, (process.env.FAKE_FROM as 'files' | 'points') || (info.project.name === 'phone' ? 'files' : 'points'));
   await internet.start();
 });
 
@@ -83,6 +83,7 @@ test('downloads the area, and shows how far it is', async () => {
 
   const status = page.locator('#settings-offline-status');
   await expect(status).toContainText('Saved', { timeout: 150_000 });
+  await page.waitForTimeout(Number(process.env.EXTRA_WAIT ?? 0));
   await expect(status).toBeInViewport();
   await expect(status).not.toContainText('Missing');
   await expect(status).not.toContainText('less detail');

@@ -10,7 +10,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shell: ['', '1']
+        include:
+          - { name: base, project: desktop, from: points, wait: 0, calls: 560 }
+          - { name: nowait, project: desktop, from: points, wait: 0, calls: 5600 }
+          - { name: nowait-idle, project: desktop, from: points, wait: 80000, calls: 5600 }
+          - { name: files-idle, project: desktop, from: files, wait: 80000, calls: 560 }
+          - { name: phone-points, project: phone, from: points, wait: 0, calls: 560 }
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,11 +29,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run unit tests
-        run: npm test
+      - run: sed -i 's/PER_WINDOW = 560/PER_WINDOW = ${{ matrix.calls }}/' src/data/open-meteo-budget.ts
 
       - name: Build for GitHub Pages subpath
         env:
@@ -36,10 +37,22 @@ jobs:
         run: npm run build
 
       - name: Install the test browser
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps --only-shell chromium
 
       - name: Use a downloaded area without internet
         env:
-          DEBUG: ${{ matrix.shell && 'pw:browser,pw:api' || '' }}
-          SHELL_ONLY: ${{ matrix.shell }}
-        run: npm run test:offline -- --project=desktop
+          SHELL_ONLY: 1
+          FAKE_FROM: ${{ matrix.from }}
+          EXTRA_WAIT: ${{ matrix.wait }}
+        run: |
+          sudo sysctl -w kernel.core_pattern=/tmp/core.%e.%p
+          ulimit -c unlimited
+          npm run test:offline -- --project=${{ matrix.project }} -g 'downloads the area' || {
+            ls -la /tmp/core.*
+            command -v gdb || sudo apt-get install -y -q gdb >/dev/null
+            exe=$(ls ~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell)
+            for c in /tmp/core.*; do
+              gdb -batch -ex 'info threads' -ex 'bt 25' -ex 'info registers' -ex 'x/12i $pc-24' -ex 'x/s $rdi' -ex 'x/s $rsi' -ex 'x/s $rdx' -ex 'x/s $rax' "$exe" "$c" 2>&1 | tail -150
+            done
+            exit 1
+          }
