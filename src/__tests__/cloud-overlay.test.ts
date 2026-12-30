@@ -14,9 +14,11 @@ import {
   buildCloudField,
   mercatorXfromLng,
   mercatorYfromLat,
+  OVERCAST_MIN_PCT,
   PUFF_INSTANCE_STRIDE_FLOATS,
   PUFF_TEMPLATE,
   PUFF_VERTEX_STRIDE_FLOATS,
+  SCATTERED_MAX_PCT,
   type CloudField,
 } from '../map/cloud-3d-geometry';
 import { makeGrid } from './cloud-fixtures';
@@ -106,6 +108,35 @@ describe('green ground overlay', () => {
       }).rgba[covered * 4 + 3];
     expect(alphaWithGround(tops[covered] - 20)).toBe(0);
     expect(alphaWithGround(tops[covered] + 20)).toBe(255);
+  });
+
+  it('closes the cloud layer where the forecast is overcast and opens it as cover drops', () => {
+    const greenShare = (cover: number, extra = {}) => {
+      const opts = { ...STRATUS, cloudTotal: cover, cloud850: cover, ...extra };
+      const f = buildCloudField(makeGrid('cover', ALPS_WEATHER_BBOX, opts), 0);
+      const valleyFloor = new Float32Array(256 * 256).fill(600);
+      const { rgba } = renderCloudTileRgba({
+        field: f,
+        ...tileAt(11.4, 47.27, 8),
+        tileSize: 256,
+        groundM: valleyFloor,
+      });
+      let green = 0;
+      for (let i = 3; i < rgba.length; i += 4) if (rgba[i] > 0) green++;
+      return green / (256 * 256);
+    };
+    const deep = { cloud750: 90, cloud700: 90 };
+    expect(greenShare(OVERCAST_MIN_PCT)).toBe(0);
+    expect(greenShare(100)).toBe(0);
+    expect(greenShare(90, { cloud750: 90 })).toBe(0);
+    expect(greenShare(90, deep)).toBe(0);
+
+    // Scattered clouds cover about as much ground as the forecast says
+    for (const cover of [15, 30, SCATTERED_MAX_PCT]) {
+      expect(Math.abs(1 - greenShare(cover) - cover / 100)).toBeLessThan(0.05);
+    }
+    expect(greenShare(65)).toBeLessThan(greenShare(SCATTERED_MAX_PCT));
+    expect(greenShare(75)).toBeLessThan(greenShare(65));
   });
 
   it('is red below high cloud, also between the 3D clouds', () => {

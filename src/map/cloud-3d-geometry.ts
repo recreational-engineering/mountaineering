@@ -13,6 +13,14 @@ import type { WeatherGrid } from '../types';
  */
 export const CLOUD_LATTICE_STEP_LNG = 0.1;
 export const CLOUD_LATTICE_STEP_LAT = 0.07;
+/** Up to this coverage a deck is drawn as separate clouds. */
+export const SCATTERED_MAX_PCT = 50;
+/** From this coverage on a deck is drawn without gaps (about 7 of 8 parts of the sky). */
+export const OVERCAST_MIN_PCT = 85;
+/** Cloud radius in cells at which the clouds would cover about as much ground as forecast. */
+const SCATTERED_RADIUS_CELLS = 0.55;
+/** Cloud radius in cells that closes every gap, whatever the shape and turn of the clouds. */
+const GAPLESS_RADIUS_CELLS = 1.35;
 /** Cells per draw block side: blocks outside the view are skipped when drawing. */
 const BLOCK_CELLS = 12;
 /** A forecast deck thinner than this coverage is not drawn as a 3D cloud. */
@@ -216,6 +224,15 @@ export interface CloudField {
   readonly hourIdx: number;
 }
 
+/**
+ * 0 for scattered clouds with open sky between them, 1 for overcast. From there on neighbouring
+ * clouds overlap completely, so that they form one unbroken layer along the whole valley.
+ */
+function overcastShare(coveragePct: number): number {
+  const t = Math.max(0, Math.min(1, (coveragePct - SCATTERED_MAX_PCT) / (OVERCAST_MIN_PCT - SCATTERED_MAX_PCT)));
+  return t * t * (3 - 2 * t);
+}
+
 function appendCloudCluster(
   out: number[],
   originX: number,
@@ -230,13 +247,15 @@ function appendCloudCluster(
   const thicknessM = topM - baseM;
   const density01 = Math.max(0.15, Math.min(1, deck.coveragePct / 100));
 
-  // Scale horizontal cloud footprint with coveragePct so sparse clouds leave open gaps
-  const coverScale = 0.42 + 0.56 * Math.sqrt(density01);
+  // The ground share below scattered clouds matches the forecast cover, the rest stays open
+  const scattered = SCATTERED_RADIUS_CELLS * Math.sqrt(density01);
+  const radiusCells =
+    scattered + (GAPLESS_RADIUS_CELLS - scattered) * overcastShare(deck.coveragePct);
   const centerX = mercatorXfromLng(lng) - originX;
   const centerY = mercatorYfromLat(lat) - originY;
-  const radiusX = (CLOUD_LATTICE_STEP_LNG * 0.52 * coverScale) / 360;
+  const radiusX = (CLOUD_LATTICE_STEP_LNG * radiusCells) / 360;
   const radiusY = Math.abs(
-    mercatorYfromLat(lat + CLOUD_LATTICE_STEP_LAT * 0.52 * coverScale) - mercatorYfromLat(lat)
+    mercatorYfromLat(lat + CLOUD_LATTICE_STEP_LAT * radiusCells) - mercatorYfromLat(lat)
   );
 
   for (const puff of getClusterArchetype(thicknessM, seed)) {

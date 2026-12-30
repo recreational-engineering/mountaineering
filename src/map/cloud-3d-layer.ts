@@ -60,14 +60,15 @@ void main() {
   float density01 = clamp(v_meta.y, 0.0, 1.0);
 
   // Soft sunlit Alpine cloud grey: cooler grey underside, brighter sunlit dome top
-  vec3 baseCol = vec3(0.46, 0.50, 0.55); // #75808d
-  vec3 topCol = vec3(0.85, 0.87, 0.90);  // #d8dee6
+  vec3 baseCol = vec3(0.56, 0.60, 0.65); // #8f99a6
+  vec3 topCol = vec3(0.93, 0.95, 0.97);  // #edf2f7
   float shade = clamp(0.32 + 0.36 * hemi + 0.24 * ndl + 0.16 * height01, 0.0, 1.0);
   vec3 col = mix(baseCol, topCol, shade);
 
-  // Translucent so map details and mountain silhouettes remain visible through cloud banks
+  // Dense enough that a closed layer reads as cloud, not as bare ground without an overlay,
+  // while mountain silhouettes still show through
   float rimSoftness = mix(0.82, 1.0, abs(n.z));
-  float alpha = clamp((0.34 + 0.30 * density01) * rimSoftness * u_opacity, 0.0, 0.74);
+  float alpha = clamp((0.74 + 0.30 * density01) * rimSoftness * u_opacity, 0.0, 0.88);
 
   // MapLibre custom layers use premultiplied alpha blending (ONE, ONE_MINUS_SRC_ALPHA)
   gl_FragColor = vec4(col * alpha, alpha);
