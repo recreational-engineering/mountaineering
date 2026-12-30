@@ -166,6 +166,35 @@ export function sampleSliceBicubic(
   return raw < lo ? lo : raw > hi ? hi : raw;
 }
 
+interface GridSlice {
+  grid: WeatherGrid;
+  values: Float32Array;
+}
+
+/** Value drawn at a place: the refined grid, fading into the base grid at its edges. NaN outside both. */
+function blendGrids(base: GridSlice | null, refined: GridSlice | null, lng: number, lat: number): number {
+  const sample = ({ grid, values }: GridSlice) =>
+    sampleSliceBicubic(values, grid.cols, grid.rows, grid.bbox, lng, lat);
+  const inBase = base !== null && bboxContains(base.grid.bbox, lng, lat);
+  if (refined === null || !bboxContains(refined.grid.bbox, lng, lat)) return inBase ? sample(base) : NaN;
+  const w = inBase ? refinedBlendWeight(refined.grid.bbox, lng, lat) : 1;
+  return w >= 0.999 ? sample(refined) : sample(refined) * w + sample(base!) * (1 - w);
+}
+
+/** The value behind the color that `renderWeatherTileRgba` draws at a place. NaN without a forecast. */
+export function gridValueAt(
+  layer: GridTileLayerId,
+  baseGrid: WeatherGrid | null,
+  refinedGrid: WeatherGrid | null,
+  hourIdx: number,
+  lng: number,
+  lat: number
+): number {
+  const slice = (grid: WeatherGrid | null) =>
+    grid && { grid, values: extractScalarSlice(grid, layerAccessor(layer), hourIdx) };
+  return blendGrids(slice(baseGrid), slice(refinedGrid), lng, lat);
+}
+
 export interface RenderWeatherTileParams {
   layer: GridTileLayerId;
   z: number;
@@ -220,12 +249,15 @@ export function renderWeatherTileRgba(params: RenderWeatherTileParams): {
     lngs[px] = west + ((px + 0.5) / tileSize) * (east - west);
   }
 
-  const accessor = layerAccessor(layer);
   const colorFn = layerColorFn(layer);
 
   // Pre-extract flat Float32Array slices once per tile (avoids per-pixel allocations)
-  const baseScalar = useBase && baseGrid ? extractScalarSlice(baseGrid, accessor, hourIdx) : null;
-  const refinedScalar = useRefined && refinedGrid ? extractScalarSlice(refinedGrid, accessor, hourIdx) : null;
+  const slice = (grid: WeatherGrid) => ({
+    grid,
+    values: extractScalarSlice(grid, layerAccessor(layer), hourIdx),
+  });
+  const base = useBase ? slice(baseGrid) : null;
+  const refined = useRefined ? slice(refinedGrid) : null;
 
   let hasVisible = false;
 
@@ -235,31 +267,14 @@ export function renderWeatherTileRgba(params: RenderWeatherTileParams): {
 
     for (let px = 0; px < tileSize; px++) {
       const lng = lngs[px];
-      const inRefined = useRefined && refinedGrid !== null && bboxContains(refinedGrid.bbox, lng, lat);
-      const inBase = useBase && baseGrid !== null && bboxContains(baseGrid.bbox, lng, lat);
-      if (!inRefined && !inBase) continue;
-
-      let val = 0;
-      if (inRefined && inBase && refinedGrid && baseGrid && refinedScalar && baseScalar) {
-        const w = refinedBlendWeight(refinedGrid.bbox, lng, lat);
-        if (w >= 0.999) {
-          val = sampleSliceBicubic(refinedScalar, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-        } else {
-          const vr = sampleSliceBicubic(refinedScalar, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-          const vb = sampleSliceBicubic(baseScalar, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-          val = vr * w + vb * (1 - w);
-        }
-      } else if (inRefined && refinedGrid && refinedScalar) {
-        val = sampleSliceBicubic(refinedScalar, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-      } else if (baseGrid && baseScalar) {
-        val = sampleSliceBicubic(baseScalar, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-      }
+      const val = blendGrids(base, refined, lng, lat);
+      if (Number.isNaN(val)) continue;
       const color: Rgba = colorFn(val);
 
       if (color[3] > 0) {
         let alpha = color[3];
-        if (!inRefined && inBase && baseGrid) {
-          const edgeFactor = outerEdgeAlphaFactor(baseGrid.bbox, lng, lat);
+        if (base && !(refined && bboxContains(refined.grid.bbox, lng, lat))) {
+          const edgeFactor = outerEdgeAlphaFactor(base.grid.bbox, lng, lat);
           if (edgeFactor < 1) {
             alpha = Math.round(alpha * edgeFactor);
           }

@@ -11,7 +11,7 @@ import {
 } from './config/alps';
 import { setContourOnlineStatus } from './data/contour-protocol';
 import { AvalancheService } from './data/avalanche';
-import { mixCloudFields } from './data/cloud-field';
+import { mixCloudFields, type CloudField } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
@@ -24,6 +24,16 @@ import {
   listOfflinePacks,
   registerOfflineSw,
 } from './data/offline-cache';
+import {
+  bulletinPinValue,
+  cloudPinValue,
+  missingPinValue,
+  slabsPinValue,
+  slopePinValue,
+  snowPinValue,
+  SurfacePoint,
+  type PinValue,
+} from './data/pin-values';
 import { evaluateSlabsPoint } from './data/slabs';
 import {
   addFavorite,
@@ -46,7 +56,7 @@ import {
 import { hourOfDay } from './data/surface-tile';
 import { TerrainProtocolManager } from './data/terrain-protocol';
 import { WeatherService } from './data/weather-grid';
-import { WeatherProtocolManager } from './data/weather-protocol';
+import { gridValueAt, WeatherProtocolManager } from './data/weather-protocol';
 import { MapController } from './map/map-controller';
 import {
   exportGpxFile,
@@ -174,6 +184,8 @@ function bootstrap(): void {
   let favorites: FavoriteLocation[] = loadFavorites();
   let savedTours: SavedTour[] = loadSavedTours();
   let lastInspection: PointInspection | null = null;
+  let surfacePoint: SurfacePoint | null = null;
+  let shownClouds: CloudField | null = null;
   let tourFilters: TourAttribute[] = [];
   let selectedTourId: string | null = null;
   let selectedTourProfile: TourProfilePoint[] = [];
@@ -245,6 +257,56 @@ function bootstrap(): void {
     }, 350);
   };
 
+  /** What an active overlay shows at the pin right now. */
+  const pinValueOf = (id: LayerId, { dem, avalanche, slabs }: PointInspection): PinValue => {
+    const { status } = layers[id];
+    let isLoading = status === 'idle' || status === 'loading';
+    let value: PinValue | null = null;
+    switch (id) {
+      case 'temp':
+      case 'wind':
+      case 'precip':
+        value = surfacePoint?.read(id, selectedDate, bottomBar.getPosition()) ?? null;
+        isLoading ||=
+          surfaceInFlight.size > 0 || surfaceRetryTimer !== null || (surfacePoint?.isLoading(id) ?? false);
+        break;
+      case 'cloud':
+        value = shownClouds && cloudPinValue(shownClouds, dem.lng, dem.lat, dem.elevation);
+        break;
+      case 'snow-height':
+      case 'snow-quality':
+        value = snowPinValue(
+          id,
+          gridValueAt(
+            id,
+            weatherService.getBaseGrid(),
+            weatherService.getRefinedGrid(),
+            getCurrentHourIdx(),
+            dem.lng,
+            dem.lat
+          )
+        );
+        break;
+      case 'slope':
+        value = slopePinValue(dem.slopeDeg);
+        break;
+      case 'avalanche-detail':
+        value = slabs && !isLoading ? slabsPinValue(slabs) : null;
+        isLoading ||= !slabs;
+        break;
+      case 'avalanche-official':
+        value = avalanche && !isLoading ? bulletinPinValue(avalanche) : null;
+        break;
+    }
+    return value ?? missingPinValue(id, isLoading);
+  };
+
+  const syncPinValues = () => {
+    const inspection = lastInspection;
+    if (!inspection || videoExporting) return;
+    inspectorCard.setValues(getActiveLayerIds().map((id) => pinValueOf(id, inspection)));
+  };
+
   const syncLegends = () => {
     const ranges: LegendRanges = {};
     for (const id of visibleSurfaceLayers()) {
@@ -252,6 +314,7 @@ function bootstrap(): void {
       if (range) ranges[id] = range;
     }
     bottomBar.renderLegends(getActiveLayerIds(), ranges);
+    syncPinValues();
   };
 
   const pushSlabsWorkerState = () => {
@@ -300,6 +363,7 @@ function bootstrap(): void {
         layers[id].detail = detail;
       }
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncPinValues();
     };
     if (surfaceStore.size === 0) setStatus('loading');
 
@@ -361,9 +425,10 @@ function bootstrap(): void {
     const position = bottomBar.getPosition();
     const from = Math.floor(position);
     const clouds = cloudsAtHour(base, from);
-    mapController.setCloudField(
-      position === from ? clouds : mixCloudFields(clouds, cloudsAtHour(base, from + 1), position - from)
-    );
+    shownClouds =
+      position === from ? clouds : mixCloudFields(clouds, cloudsAtHour(base, from + 1), position - from);
+    mapController.setCloudField(shownClouds);
+    syncPinValues();
     prepareCloudDay(base);
   };
 
@@ -380,6 +445,7 @@ function bootstrap(): void {
         arrowHour = hour;
         syncWindArrows(`${selectedDate}T${String(hour).padStart(2, '0')}:00`);
       }
+      syncPinValues();
     }
     renderClouds();
   };
@@ -500,6 +566,7 @@ function bootstrap(): void {
         }
       }
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncPinValues();
     }
   };
 
@@ -549,6 +616,7 @@ function bootstrap(): void {
       layers['avalanche-detail'].status = 'error';
       layers['avalanche-detail'].detail = 'Error';
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncPinValues();
     }
   };
 
@@ -575,6 +643,7 @@ function bootstrap(): void {
       inspection.slabs = null;
     }
 
+    if (lastInspection === inspection) syncPinValues();
     if (lastInspection === inspection && mode === 'location' && !settingsOpen) {
       inspectorCard.render(inspection, season);
     }
@@ -638,6 +707,14 @@ function bootstrap(): void {
       category,
     };
     lastInspection = inspection;
+    surfacePoint = new SurfacePoint(
+      lng,
+      lat,
+      surfaceStore,
+      (z, x, y) => demCache.getTile(z, x, y),
+      syncPinValues
+    );
+    syncPinValues();
     inspectorCard.setExpanded(false);
     inspectorCard.render(inspection, season);
 
@@ -663,6 +740,7 @@ function bootstrap(): void {
   const clearPin = () => {
     inspectSeq++;
     lastInspection = null;
+    surfacePoint = null;
     mapController.setPin(null, null);
     inspectorCard.reset();
   };

@@ -1,6 +1,7 @@
-import { EAWS_DANGER_SCALE, slopeAngleToHex, slopeSteepnessLabel } from '../config/scales';
+import { EAWS_DANGER_SCALE, LAYER_LEGENDS, slopeAngleToHex, slopeSteepnessLabel } from '../config/scales';
 import { aspectDegToCardinal } from '../data/dem';
-import type { AvalancheRegionData, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
+import type { PinValue } from '../data/pin-values';
+import type { AvalancheRegionData, LayerId, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
 import { escapeHtml, sanitizeHttpUrl } from '../utils/html';
 
 export interface InspectorCallbacks {
@@ -181,10 +182,31 @@ function favButton(saved: boolean): string {
   return `<button type="button" class="icon-btn inspector-fav-icon${saved ? ' saved' : ''}" id="inspector-fav-btn" title="${label}" aria-label="${label}" ${saved ? 'disabled' : ''}><svg width="16" height="16" viewBox="0 0 24 24" fill="${saved ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z"/></svg></button>`;
 }
 
+/** The active overlays at the pin, each with the color that the map shows there. */
+export function buildPinValuesHtml(values: PinValue[]): string {
+  return values
+    .map(
+      ({ id, text, color }) => `
+        <span class="pin-value" id="pin-value-${id}">
+          <span class="pin-value-swatch" style="background:${color ?? 'transparent'}"></span>
+          <span>${escapeHtml(LAYER_LEGENDS[id].title)}</span>
+          <strong class="mono">${escapeHtml(text)}</strong>
+        </span>`
+    )
+    .join('');
+}
+
+const pinValuesMount = (values: PinValue[]) =>
+  `<div class="pin-values" id="pin-values">${buildPinValuesHtml(values)}</div>`;
+
+/** Layers whose value at the pin is known. The point forecast does not repeat them. */
+const knownIds = (values: PinValue[]) => values.filter((v) => v.isKnown).map((v) => v.id);
+
 export function buildCompactInspectorHtml(
   data: PointInspection,
   season: SeasonMode,
-  alreadyFav: boolean
+  alreadyFav: boolean,
+  values: PinValue[] = []
 ): string {
   const { dem, weather, avalanche, weatherLoading, placeName } = data;
   const title = placeName ?? 'Pinned location';
@@ -198,7 +220,9 @@ export function buildCompactInspectorHtml(
         })()
       : '';
 
-  const tempPart = weather
+  const tempPart = knownIds(values).includes('temp')
+    ? ''
+    : weather
     ? ` · ${weather.temperatureC.toFixed(0)}°C`
     : weatherLoading
       ? ' · …'
@@ -212,6 +236,7 @@ export function buildCompactInspectorHtml(
             ${avyBadgeHtml}
             <span class="inspector-compact-hint">${CHEVRON_DOWN_SVG}</span>
           </div>
+          ${pinValuesMount(values)}
           <div class="inspector-compact-meta mono">
             ${Math.round(dem.elevation)} m · <span style="color:${slopeColor}">${dem.slopeDeg.toFixed(0)}°</span> ${escapeHtml(dem.aspectCardinal)}${tempPart}
           </div>
@@ -227,11 +252,16 @@ export function buildCompactInspectorHtml(
 export function buildExpandedInspectorHtml(
   data: PointInspection,
   season: SeasonMode,
-  alreadyFav: boolean
+  alreadyFav: boolean,
+  values: PinValue[] = []
 ): string {
   const { dem, weather, avalanche, slabs, weatherLoading, placeName } = data;
   const slopeColor = slopeAngleToHex(dem.slopeDeg);
   const windCard = weather ? aspectDegToCardinal(weather.windDirectionDeg) : '—';
+
+  const known = new Set<LayerId>(knownIds(values));
+  const forecastRow = (id: LayerId, label: string, value: string) =>
+    known.has(id) ? '' : `<div class="kv-row"><span>${label}</span><span>${value}</span></div>`;
 
   const cloudOffsetHtml =
     weather && weather.cloudAltitudeM !== null
@@ -253,6 +283,7 @@ export function buildExpandedInspectorHtml(
         </div>
 
         <div class="panel-scroll">
+          ${pinValuesMount(values)}
           <div class="panel-section metrics-grid">
             <div class="metric-box">
               <div class="metric-label">Elevation</div>
@@ -276,17 +307,17 @@ export function buildExpandedInspectorHtml(
               weather
                 ? `
               <div class="kv-grid">
-                <div class="kv-row"><span>Ground temp</span><span>${weather.temperatureC.toFixed(1)} °C</span></div>
-                <div class="kv-row"><span>Precipitation</span><span>${weather.precipMm.toFixed(1)} mm/h</span></div>
-                <div class="kv-row"><span>Wind</span><span>${Math.round(weather.windSpeedKmh)} km/h ${escapeHtml(windCard)}</span></div>
+                ${forecastRow('temp', 'Ground temp', `${weather.temperatureC.toFixed(1)} °C`)}
+                ${forecastRow('precip', 'Precipitation', `${weather.precipMm.toFixed(1)} mm/h`)}
+                ${forecastRow('wind', 'Wind', `${Math.round(weather.windSpeedKmh)} km/h ${escapeHtml(windCard)}`)}
                 <div class="kv-row"><span>Gusts</span><span>${Math.round(weather.windGustsKmh)} km/h</span></div>
                 <div class="kv-row"><span>Cloud cover</span><span>${Math.round(weather.cloudTotal)}%</span></div>
                 ${cloudOffsetHtml || `<div class="kv-row"><span>0°C level</span><span>${Math.round(weather.freezingLevelM)} m</span></div>`}
                 ${
                   season === 'winter'
                     ? `
-                  <div class="kv-row"><span>Snow height</span><span>${Math.round(weather.snowDepthCm)} cm</span></div>
-                  <div class="kv-row"><span>Snow quality</span><span>${Math.round(weather.snowQuality)}/100 ${escapeHtml(weather.snowQualityLabel)}</span></div>
+                  ${forecastRow('snow-height', 'Snow height', `${Math.round(weather.snowDepthCm)} cm`)}
+                  ${forecastRow('snow-quality', 'Snow quality', `${Math.round(weather.snowQuality)}/100 ${escapeHtml(weather.snowQualityLabel)}`)}
                   <div class="kv-row"><span>Fresh snow 24 h</span><span>${weather.freshSnow24hCm.toFixed(0)} cm</span></div>
                   <div class="kv-row"><span>Snow age</span><span>${Math.round(weather.snowAgeHours)} h</span></div>
                 `
@@ -309,11 +340,12 @@ export function buildInspectorMarkup(
   data: PointInspection,
   season: SeasonMode,
   expanded: boolean,
-  alreadyFav: boolean
+  alreadyFav: boolean,
+  values: PinValue[] = []
 ): string {
   return expanded
-    ? buildExpandedInspectorHtml(data, season, alreadyFav)
-    : buildCompactInspectorHtml(data, season, alreadyFav);
+    ? buildExpandedInspectorHtml(data, season, alreadyFav, values)
+    : buildCompactInspectorHtml(data, season, alreadyFav, values);
 }
 
 export class InspectorCard {
@@ -322,6 +354,7 @@ export class InspectorCard {
   private expanded = false;
   private lastData: PointInspection | null = null;
   private lastSeason: SeasonMode = 'winter';
+  private values: PinValue[] = [];
 
   constructor(container: HTMLElement, callbacks: InspectorCallbacks) {
     this.container = container;
@@ -337,6 +370,20 @@ export class InspectorCard {
     if (this.lastData && this.container.querySelector('#point-inspector')) {
       this.render(this.lastData, this.lastSeason);
     }
+  }
+
+  /** Follows the map and the time slider, so it replaces only the values unless the card's rows change. */
+  setValues(values: PinValue[]): void {
+    const before = this.values;
+    this.values = values;
+    const mount = this.container.querySelector<HTMLElement>('#pin-values');
+    if (!mount || !this.lastData) return;
+    if (knownIds(before).join() !== knownIds(values).join()) {
+      this.render(this.lastData, this.lastSeason);
+      return;
+    }
+    const html = buildPinValuesHtml(values);
+    if (html !== buildPinValuesHtml(before)) mount.innerHTML = html;
   }
 
   hide(): void {
@@ -355,7 +402,13 @@ export class InspectorCard {
     this.lastSeason = season;
     const alreadyFav = this.callbacks.isFavorited(data.dem.lng, data.dem.lat);
 
-    this.container.innerHTML = buildInspectorMarkup(data, season, this.expanded, alreadyFav);
+    this.container.innerHTML = buildInspectorMarkup(
+      data,
+      season,
+      this.expanded,
+      alreadyFav,
+      this.values
+    );
 
     if (this.expanded) {
       this.container
