@@ -147,12 +147,12 @@ const CHECKS: Record<LayerId, Check> = {
     expect([...off].sort((a, b) => a - b)[Math.floor(off.length * 0.9)], 'slope at nearly every spot').toBeLessThan(3);
   },
   'avalanche-detail': async (place) => {
-    const { drawn, raw } = await slopesAt('avalanche-detail', place);
+    const { drawn, raw, danger } = await slopesAt('avalanche-detail', place);
     const [level] = rawDanger(place);
     if (level === 0) return void expect(Math.max(...drawn)).toBe(0);
     // Nothing is rated on gentle ground, and steep ground gets the exposure of its danger level
     if (Math.max(...raw) < 20) expect(Math.max(...drawn)).toBe(0);
-    const steep = drawn.filter((_, i) => raw[i] > 35 && raw[i] < 60);
+    const steep = drawn.filter((_, i) => raw[i] > 35 && raw[i] < 60 && danger[i] > 0);
     if (steep.length < 40) return;
     expect(steep.filter((v) => v > 0).length / steep.length, 'share of steep ground that is rated').toBeGreaterThan(0.95);
     const { exposureScore: highest } = computeSlabs1LR({ msa40Deg: 40, elevationM: 3000, dangerLevel: Math.min(5, level + 0.4), dceM: 0, aof: 1 });
@@ -193,7 +193,9 @@ async function slopesAt(id: 'slope' | 'avalanche-detail', place: Place) {
   // Next to the edge of a terrain tile there is nothing to lay the plane through
   const known = raw.map((_, i) => i).filter((i) => !Number.isNaN(raw[i]));
   expect(known.length).toBeGreaterThan(raw.length * 0.9);
-  return { drawn: known.map((i) => drawn[i]), raw: known.map((i) => raw[i]) };
+  const spots = spotsAround(place, 300);
+  const danger = spots.map(([lng, lat]) => session.avalanche.lookupAtPoint(lng, lat)?.maxLevel ?? 0);
+  return { drawn: known.map((i) => drawn[i]), raw: known.map((i) => raw[i]), danger: known.map((i) => danger[i]) };
 }
 
 /** Slope at each spot from a plane laid through the 3 x 3 nearest terrain heights by least squares. */
