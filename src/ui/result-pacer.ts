@@ -22,6 +22,11 @@ export class ResultPacer {
   /** `show` draws the current state. */
   constructor(private readonly show: () => void) {}
 
+  /** Results are fast enough to follow every movement, so there is time for more. */
+  get isSmooth(): boolean {
+    return this.costMs <= SMOOTH_MS;
+  }
+
   request(): void {
     this.pending = true;
     if (this.timer === null) this.attempt();
@@ -54,7 +59,7 @@ export class ResultPacer {
   }
 
   private waitMs(): number {
-    if (this.costMs <= SMOOTH_MS) return 0;
+    if (this.isSmooth) return 0;
     if (this.costMs > SLOW_MS && isSliderMoving()) return SLIDER_REST_MS / 2;
     if (!isSliderMoving()) return 0;
     return this.lastEndMs + this.costMs * PAUSE_FACTOR - performance.now();

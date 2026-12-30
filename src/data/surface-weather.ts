@@ -194,6 +194,25 @@ export interface SurfaceSample {
   level: number;
 }
 
+/** Every full hour of a day and the first one of the next, so that all of the day lies between two. */
+export const DAY_STEPS = 25;
+
+export interface DaySampler {
+  /** `sample` for each step of the day. NaN where there is no forecast. */
+  values(lng: number, lat: number): Float32Array;
+  /**
+   * The wind for each step as east and north parts of where it blows from, two numbers per step. Its
+   * angle is that of `sampleWindFromDeg`, also between two steps. The length means nothing.
+   */
+  windFrom(lng: number, lat: number): Float32Array;
+}
+
+interface NodeDay {
+  values: Float32Array;
+  east: Float32Array;
+  north: Float32Array;
+}
+
 export class SurfaceWeatherStore {
   private nodes = new Map<number, SurfaceNode>();
   private inflight = new Set<number>();
@@ -332,6 +351,100 @@ export class SurfaceWeatherStore {
       }
     }
     return Number.isNaN(value) ? null : { value, level };
+  }
+
+  /** Reads a whole day at once, much faster than `sample` hour by hour. For one use, not to be kept. */
+  daySampler(layer: SurfaceLayerId, date: string): DaySampler {
+    const start = Date.parse(`${date}T00:00Z`);
+    const hours = Array.from({ length: DAY_STEPS }, (_, h) =>
+      new Date(start + h * 3_600_000).toISOString().slice(0, 13)
+    );
+    const days = new Map<number, NodeDay | null>();
+    const dayOf = (x: number, y: number): NodeDay | null => {
+      const key = nodeKey(x, y);
+      let day = days.get(key);
+      if (day !== undefined) return day;
+      const node = this.nodes.get(key);
+      day = null;
+      if (this.usable(node)) {
+        const make = () => new Float32Array(DAY_STEPS).fill(NaN);
+        day = { values: make(), east: make(), north: make() };
+        const series =
+          layer === 'temp' ? node.groundTempC : layer === 'wind' ? node.windKmh : node.precipMm;
+        const offset = layer === 'temp' ? LAPSE_C_PER_M * node.elevation : 0;
+        for (let h = 0; h < DAY_STEPS; h++) {
+          const i = this.indexOfHour(node.times, hours[h]);
+          if (i < 0) continue;
+          day.values[h] = series[i] + offset;
+          const rad = (node.windFromDeg[i] * Math.PI) / 180;
+          const strength = node.windKmh[i] < 0.1 ? 0.1 : node.windKmh[i];
+          day.east[h] = strength * Math.sin(rad);
+          day.north[h] = strength * Math.cos(rad);
+        }
+      }
+      days.set(key, day);
+      return day;
+    };
+
+    /** The four points around a position at a level with their weights, or null where one is missing. */
+    const cellAt = (x: number, y: number, level: number) => {
+      const step = 1 << (FINEST_LEVEL - level);
+      const x0 = Math.min(LATTICE_COLS - step, Math.floor(x / step) * step);
+      const y0 = Math.min(LATTICE_ROWS - step, Math.floor(y / step) * step);
+      const fx = (x - x0) / step;
+      const fy = (y - y0) / step;
+      const w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
+      const corners: NodeDay[] = [];
+      let interior = 0;
+      for (let c = 0; c < 4; c++) {
+        const nx = x0 + (c & 1) * step;
+        const ny = y0 + (c >> 1) * step;
+        const day = dayOf(nx, ny);
+        if (!day) return null;
+        corners.push(day);
+        if (this.isInterior(nx, ny, step)) interior += w[c];
+      }
+      return { corners, w, interior };
+    };
+    const mixAt = (corners: Float32Array[], w: number[], h: number) =>
+      corners[0][h] * w[0] + corners[1][h] * w[1] + corners[2][h] * w[2] + corners[3][h] * w[3];
+
+    return {
+      values: (lng, lat) => {
+        const out = new Float32Array(DAY_STEPS).fill(NaN);
+        const { x, y } = lngLatToLattice(lng, lat);
+        if (x < 0 || y < 0 || x > LATTICE_COLS || y > LATTICE_ROWS) return out;
+        for (let l = OVERVIEW_LEVEL; l <= FINEST_LEVEL; l++) {
+          const cell = cellAt(x, y, l);
+          if (!cell) continue;
+          const corners = cell.corners.map((d) => d.values);
+          const share = smoothstep(Math.min(1, cell.interior));
+          for (let h = 0; h < DAY_STEPS; h++) {
+            const v = mixAt(corners, cell.w, h);
+            if (Number.isNaN(v)) continue;
+            out[h] = Number.isNaN(out[h]) ? v : out[h] + (v - out[h]) * share;
+          }
+        }
+        return out;
+      },
+      windFrom: (lng, lat) => {
+        const out = new Float32Array(DAY_STEPS * 2).fill(NaN);
+        const { x, y } = lngLatToLattice(lng, lat);
+        if (x < 0 || y < 0 || x > LATTICE_COLS || y > LATTICE_ROWS) return out;
+        for (let l = FINEST_LEVEL; l >= OVERVIEW_LEVEL; l--) {
+          const cell = cellAt(x, y, l);
+          if (!cell) continue;
+          const east = cell.corners.map((d) => d.east);
+          const north = cell.corners.map((d) => d.north);
+          for (let h = 0; h < DAY_STEPS; h++) {
+            if (!Number.isNaN(out[h * 2])) continue;
+            out[h * 2] = mixAt(east, cell.w, h);
+            out[h * 2 + 1] = mixAt(north, cell.w, h);
+          }
+        }
+        return out;
+      },
+    };
   }
 
   /** Direction the wind blows from, averaged as a vector over the finest loaded cell. */

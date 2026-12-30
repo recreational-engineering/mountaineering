@@ -43,6 +43,7 @@ import {
   SURFACE_LAYERS,
   SurfaceWeatherStore,
 } from './data/surface-weather';
+import { hourOfDay } from './data/surface-tile';
 import { TerrainProtocolManager } from './data/terrain-protocol';
 import { WeatherService } from './data/weather-grid';
 import { WeatherProtocolManager } from './data/weather-protocol';
@@ -208,9 +209,9 @@ function bootstrap(): void {
   const avalancheService = new AvalancheService();
   const terrainProtocol = new TerrainProtocolManager(demCache);
   const surfaceStore = new SurfaceWeatherStore();
-  const weatherProtocol = new WeatherProtocolManager(surfaceStore, demCache, () =>
-    videoExporting ? Promise.resolve() : untilSlidersRest()
-  );
+  /** Overlay tiles are prepared on the page's own thread, one by one between the user's actions. */
+  const whenPageIsFree = () => (videoExporting ? Promise.resolve() : untilSlidersRest());
+  const weatherProtocol = new WeatherProtocolManager(() => whenPageIsFree());
   const cloudStore = new CloudForecastStore();
   let cancelScheduleRefresh: (() => void) | null = null;
   let persistUrlTimer: number | null = null;
@@ -246,9 +247,8 @@ function bootstrap(): void {
 
   const syncLegends = () => {
     const ranges: LegendRanges = {};
-    const bbox = mapController.getViewportBbox();
     for (const id of visibleSurfaceLayers()) {
-      const range = weatherProtocol.getSurfaceRange(id, bbox, mapController.map.getZoom());
+      const range = mapController.getSurfaceRange(id);
       if (range) ranges[id] = range;
     }
     bottomBar.renderLegends(getActiveLayerIds(), ranges);
@@ -266,14 +266,18 @@ function bootstrap(): void {
     mapController.refreshSlabsSource(version, layers['avalanche-detail'].visible);
   };
 
-  const renderSurfaceLayers = (time = getSurfaceTime()) => {
-    const visible = visibleSurfaceLayers();
-    if (visible.length === 0 || surfaceStore.size === 0) return;
-    const version = weatherProtocol.updateSurfaceState(time);
-    mapController.refreshWeatherSources(version, visible);
-    mapController.setWindArrows(
-      surfaceStore.windArrows(mapController.getViewportBbox(), time)
-    );
+  /** The hour of the wind arrows while the slider moves, or -1. */
+  let arrowHour = -1;
+  const syncWindArrows = (time: string) => {
+    if (!layers.wind.visible) return;
+    mapController.setWindArrows(surfaceStore.windArrows(mapController.getViewportBbox(), time));
+  };
+
+  const renderSurfaceLayers = () => {
+    if (visibleSurfaceLayers().length === 0 || surfaceStore.size === 0) return;
+    mapController.setSurfaceTime(selectedDate, bottomBar.getPosition());
+    syncWindArrows(getSurfaceTime());
+    arrowHour = -1;
     syncLegends();
   };
 
@@ -357,11 +361,27 @@ function bootstrap(): void {
     const position = bottomBar.getPosition();
     const from = Math.floor(position);
     const clouds = cloudsAtHour(base, from);
-    mapController.setCloudsMoving(position !== from);
     mapController.setCloudField(
       position === from ? clouds : mixCloudFields(clouds, cloudsAtHour(base, from + 1), position - from)
     );
     prepareCloudDay(base);
+  };
+
+  /** Shows the overlays that follow the time slider between the full hours. */
+  const renderMovingLayers = () => {
+    if (videoExporting) return;
+    const position = bottomBar.getPosition();
+    mapController.setOverlaysMoving(!Number.isInteger(position));
+    if (visibleSurfaceLayers().length > 0) {
+      mapController.setSurfaceTime(selectedDate, position);
+      const hour = Math.round(position);
+      // Placing the arrows again takes several pictures, so slow devices do it when the slider rests
+      if (hour !== arrowHour && timePacer.isSmooth) {
+        arrowHour = hour;
+        syncWindArrows(`${selectedDate}T${String(hour).padStart(2, '0')}:00`);
+      }
+    }
+    renderClouds();
   };
 
   /** Loads finer cloud forecast points around the map centre and redraws only if some arrived. */
@@ -833,7 +853,11 @@ function bootstrap(): void {
     mapEl,
     terrainProtocol,
     weatherProtocol,
-    (z, x, y) => demCache.getTile(z, x, y),
+    {
+      store: surfaceStore,
+      loadDem: (z, x, y) => demCache.getTile(z, x, y),
+      turn: whenPageIsFree,
+    },
     {
       lng: urlState.lng ?? DEFAULT_VIEW.lng,
       lat: urlState.lat ?? DEFAULT_VIEW.lat,
@@ -1016,7 +1040,9 @@ function bootstrap(): void {
     for (const id of changedOpacities) mapController.setLayerOpacity(id, layers[id].opacity);
     changedOpacities.clear();
   });
-  const cloudPacer = new ResultPacer(renderClouds);
+  const timePacer = new ResultPacer(renderMovingLayers);
+  const syncContinuous = () =>
+    bottomBar.setContinuous(layers.cloud.visible || visibleSurfaceLayers().length > 0);
 
   const layerCard = new LayerCard(layerCardMount, settings.showScale, {
     onToggleScale: (visible) => {
@@ -1033,7 +1059,7 @@ function bootstrap(): void {
     onToggleLayer: (id, visible) => {
       layers[id].visible = visible;
       mapController.setLayerVisibility(id, visible, settings.windArrows);
-      bottomBar.setContinuous(layers.cloud.visible);
+      syncContinuous();
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
       if (visible && isSurfaceLayer(id)) {
@@ -1098,7 +1124,7 @@ function bootstrap(): void {
       selectedHour = hour;
       refreshScheduleSoon();
     },
-    onPositionChange: () => cloudPacer.request(),
+    onPositionChange: () => timePacer.request(),
   });
 
   const inspectorCard = new InspectorCard(sideDrawerMount, {
@@ -1418,6 +1444,7 @@ function bootstrap(): void {
       throw new Error('The forecast was updated while recording. Please export again.');
     }
     const isFirst = videoStepTime === '';
+    const isNewDay = visibleSurfaceLayers().length > 0 && videoStepTime.slice(0, 10) !== step.date;
     selectedDate = step.date;
     selectedHour = step.hour;
     const needsBulletin = layers['avalanche-detail'].visible || layers['avalanche-official'].visible;
@@ -1440,7 +1467,8 @@ function bootstrap(): void {
         throw new Error('The forecast does not cover every hour of this video. Reload the app while online.');
       }
     }
-    renderSurfaceLayers(surfaceTime);
+    mapController.setSurfaceTime(surfaceTime.slice(0, 10), hourOfDay(surfaceTime));
+    syncWindArrows(surfaceTime);
 
     // Avalanche danger is never interpolated: it changes when the bulletin does
     const isNewHour = videoStepTime !== step.time;
@@ -1473,16 +1501,18 @@ function bootstrap(): void {
       }
     }
 
-    // Clouds change on the graphics chip. The other forecast layers are tiles that load for each frame.
+    // Snow layers are tiles that load for each frame. The other forecast layers change on the graphics
+    // chip, but temperature, wind and precipitation prepare each day ahead.
+    // Wind arrows are placed by the map itself, which also takes a moment.
     const hasTiles =
-      visibleSurfaceLayers().length > 0 ||
+      (layers.wind.visible && settings.windArrows) ||
       GRID_LAYERS.some((w) => w !== 'cloud' && layers[w].visible);
     return {
       warning:
         needsBulletin && layers['avalanche-official'].status === 'cached'
           ? 'Saved avalanche bulletin, may be out of date'
           : '',
-      settle: isFirst || hasTiles || (needsBulletin && isNewHour),
+      settle: isFirst || isNewDay || hasTiles || (needsBulletin && isNewHour),
     };
   };
 
@@ -1534,8 +1564,7 @@ function bootstrap(): void {
       const before = { date: selectedDate, hour: selectedHour };
       videoExporting = true;
       videoStepTime = '';
-      mapController.setCloudsMoving(layers.cloud.visible);
-      weatherProtocol.setKeepTerrain(true);
+      mapController.setOverlaysMoving(layers.cloud.visible || visibleSurfaceLayers().length > 0);
       try {
         return await renderVideo({
           map: mapController,
@@ -1549,10 +1578,9 @@ function bootstrap(): void {
         });
       } finally {
         videoExporting = false;
-        mapController.setCloudsMoving(false);
+        mapController.setOverlaysMoving(false);
         // A long video pushes the prepared hours of the selected day out of memory
         preparedClouds.date = '';
-        weatherProtocol.setKeepTerrain(false);
         void ensureSurfaceLoaded();
         void ensureCloudsLoaded();
         selectedDate = before.date;
@@ -1576,7 +1604,7 @@ function bootstrap(): void {
   terrainProtocol.setOnlineStatus(isDeviceOnline());
   setContourOnlineStatus(isDeviceOnline());
   bottomBar.setSchedule([selectedDate], selectedDate, selectedHour);
-  bottomBar.setContinuous(layers.cloud.visible);
+  syncContinuous();
   layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
   for (const id of Object.keys(layers) as LayerId[]) {

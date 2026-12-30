@@ -31,7 +31,7 @@ import {
   BUNDLED_MIN_ZOOM,
   registerBundledTileProtocol,
 } from '../data/bundled-tiles';
-import { SURFACE_MAX_ZOOM, SURFACE_TILE_SIZE } from '../data/surface-tile';
+import { isSurfaceLayer, SURFACE_LAYERS, type SurfaceLayerId } from '../data/surface-weather';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { WeatherProtocolManager } from '../data/weather-protocol';
 import { isDeviceOnline } from '../platform/ios';
@@ -47,10 +47,11 @@ import type {
 } from '../types';
 import type { SquareCrop } from '../video/composer';
 import { Cloud3DLayer } from './cloud-3d-layer';
-import { CloudGroundLayer, type LoadDem } from './cloud-ground-layer';
+import { CloudGroundLayer } from './cloud-ground-layer';
 import { HIKING_LABEL_LAYERS, HIKING_LAYER_IDS, HIKING_LINE_LAYERS } from './hiking-layers';
 import { PEAK_LABEL_LAYER, TOWN_LABEL_LAYER } from './place-labels';
 import { SKI_LABEL_LAYERS, SKI_LAYER_IDS, SKI_LINE_LAYERS } from './ski-layers';
+import { SurfaceGroundLayer, type SurfaceSources } from './surface-ground-layer';
 import {
   TOPO_GROUND_LAYERS,
   TOPO_LABEL_LAYERS,
@@ -60,10 +61,10 @@ import {
 
 /**
  * Draws nothing. MapLibre drapes each run of flat layers over the terrain as one image, and a layer
- * like this ends the run. Moving clouds then leave the finished image of the base map untouched.
+ * like this ends the run. Moving overlays then leave the finished image of the base map untouched.
  */
-const CLOUD_DRAPE_SPLIT: CustomLayerInterface = {
-  id: 'cloud-drape-split',
+const DRAPE_SPLIT: CustomLayerInterface = {
+  id: 'overlay-drape-split',
   type: 'custom',
   render: () => {},
 };
@@ -181,8 +182,10 @@ export class MapController {
   private readyQueue: Array<() => void> = [];
   private readonly cloud3DLayer = new Cloud3DLayer();
   private isDrapeSplit = false;
-  private cloudsStopTimer: number | null = null;
+  private overlaysStopTimer: number | null = null;
   private readonly cloudGroundLayer: CloudGroundLayer;
+  private readonly surfaceLayers: Record<SurfaceLayerId, SurfaceGroundLayer>;
+  private readonly surfaceVisible = new Set<SurfaceLayerId>();
   private cloudField: CloudField | null = null;
   private cloudVisible = false;
   private desiredWeatherVersion = 1;
@@ -194,7 +197,7 @@ export class MapController {
     container: HTMLElement,
     terrainProtocol: TerrainProtocolManager,
     weatherProtocol: WeatherProtocolManager,
-    loadDem: LoadDem,
+    surface: SurfaceSources,
     initial: {
       lng: number;
       lat: number;
@@ -217,15 +220,17 @@ export class MapController {
     this.is3D = initial.is3D;
     this.season = initial.season;
     this.desiredWeatherVersion = weatherProtocol.getVersion();
-    this.cloudGroundLayer = new CloudGroundLayer(loadDem);
+    this.cloudGroundLayer = new CloudGroundLayer(surface.loadDem);
+    this.surfaceLayers = {
+      temp: new SurfaceGroundLayer('temp', surface),
+      precip: new SurfaceGroundLayer('precip', surface),
+      wind: new SurfaceGroundLayer('wind', surface),
+    };
     this.slabsVersion = terrainProtocol.getSlabsVersion();
     this.appliedSlabsVersion = this.slabsVersion;
 
     const weatherV = this.desiredWeatherVersion;
     this.appliedWeatherVersions = {
-      wind: weatherV,
-      temp: weatherV,
-      precip: weatherV,
       'snow-height': weatherV,
       'snow-quality': weatherV,
     };
@@ -318,27 +323,6 @@ export class MapController {
           attribution:
             '© <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / Euregio</a> · <a href="https://www.slf.ch/" target="_blank" rel="noopener">SLF</a>',
         },
-        'weather-wind': {
-          type: 'raster',
-          tiles: [`weather://v${weatherV}/wind/{z}/{x}/{y}`],
-          tileSize: SURFACE_TILE_SIZE,
-          maxzoom: SURFACE_MAX_ZOOM,
-          bounds: ALPS_WEATHER_BBOX,
-        },
-        'weather-temp': {
-          type: 'raster',
-          tiles: [`weather://v${weatherV}/temp/{z}/{x}/{y}`],
-          tileSize: SURFACE_TILE_SIZE,
-          maxzoom: SURFACE_MAX_ZOOM,
-          bounds: ALPS_WEATHER_BBOX,
-        },
-        'weather-precip': {
-          type: 'raster',
-          tiles: [`weather://v${weatherV}/precip/{z}/{x}/{y}`],
-          tileSize: SURFACE_TILE_SIZE,
-          maxzoom: SURFACE_MAX_ZOOM,
-          bounds: ALPS_WEATHER_BBOX,
-        },
         'weather-snow-height': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/snow-height/{z}/{x}/{y}`],
@@ -425,28 +409,7 @@ export class MapController {
           layout: { visibility: 'none' },
           paint: { 'raster-opacity': 0.62, 'raster-fade-duration': 0 },
         },
-        {
-          id: 'layer-temp',
-          type: 'raster',
-          source: 'weather-temp',
-          layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
-        },
-        {
-          id: 'layer-precip',
-          type: 'raster',
-          source: 'weather-precip',
-          layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
-        },
-        {
-          id: 'layer-wind',
-          type: 'raster',
-          source: 'weather-wind',
-          layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
-        },
-        // The ground below the clouds goes here, see `addCloudLayers`
+        // Precipitation, temperature, wind and the ground below the clouds go here, see `addDrawnLayers`
         {
           id: 'layer-slope',
           type: 'raster',
@@ -572,9 +535,6 @@ export class MapController {
       this.appliedSlabsVersion = 0;
       if (this.ready) {
         const weatherLayers: WeatherLayerId[] = [
-          'wind',
-          'temp',
-          'precip',
           'snow-height',
           'snow-quality',
         ];
@@ -594,7 +554,7 @@ export class MapController {
     this.map.on('webglcontextrestored', () => {
       if (!this.ready) return;
       this.map.once('style.load', () => {
-        this.addCloudLayers();
+        this.addDrawnLayers();
         const terrain = this.map.getTerrain();
         this.map.setTerrain(null);
         this.map.setTerrain(terrain);
@@ -614,7 +574,7 @@ export class MapController {
     });
 
     this.map.on('load', () => {
-      this.addCloudLayers();
+      this.addDrawnLayers();
 
       if (this.is3D) {
         this.map.setTerrain({ source: 'dem', exaggeration: 1.15 });
@@ -653,16 +613,26 @@ export class MapController {
     });
   }
 
-  private addCloudLayers(): void {
+  private addDrawnLayers(): void {
     for (const [layer, before] of [
-      [CLOUD_DRAPE_SPLIT, 'layer-slope'],
+      [DRAPE_SPLIT, 'layer-slope'],
+      [this.surfaceLayers.temp, 'layer-slope'],
+      [this.surfaceLayers.precip, 'layer-slope'],
+      [this.surfaceLayers.wind, 'layer-slope'],
       [this.cloudGroundLayer, 'layer-slope'],
       [this.cloud3DLayer, 'alps-peak-labels'],
     ] as const) {
       if (!this.map.getLayer(layer.id)) this.map.addLayer(layer, before);
     }
-    this.map.setLayoutProperty(CLOUD_DRAPE_SPLIT.id, 'visibility', this.isDrapeSplit ? 'visible' : 'none');
+    this.map.setLayoutProperty(DRAPE_SPLIT.id, 'visibility', this.isDrapeSplit ? 'visible' : 'none');
+    for (const id of SURFACE_LAYERS) this.syncSurface(id);
     this.syncCloudGround();
+  }
+
+  private syncSurface(id: SurfaceLayerId): void {
+    const visible = this.surfaceVisible.has(id);
+    this.surfaceLayers[id].setVisible(visible);
+    this.map.setLayoutProperty(this.surfaceLayers[id].id, 'visibility', visible ? 'visible' : 'none');
   }
 
   /** A hidden ground overlay holds no terrain and draws nothing. */
@@ -763,7 +733,7 @@ export class MapController {
   }
 
   private syncWeatherSourceVersion(layer: WeatherLayerId): void {
-    if (layer === 'cloud') return; // Drawn from its field, without tiles
+    if (layer === 'cloud' || isSurfaceLayer(layer)) return; // Drawn on the GPU, without tiles
     const targetVersion = this.desiredWeatherVersion;
     if (this.appliedWeatherVersions[layer] === targetVersion) return;
     if (
@@ -786,6 +756,9 @@ export class MapController {
     if (id === 'cloud') {
       this.cloudVisible = visible;
       this.cloud3DLayer.setVisible(visible);
+    } else if (isSurfaceLayer(id)) {
+      if (visible) this.surfaceVisible.add(id);
+      else this.surfaceVisible.delete(id);
     }
     this.whenReady(() => {
       const vis = visible ? 'visible' : 'none';
@@ -811,16 +784,14 @@ export class MapController {
           this.map.setLayoutProperty('layer-snow-quality', 'visibility', vis);
           break;
         case 'temp':
-          this.map.setLayoutProperty('layer-temp', 'visibility', vis);
-          break;
         case 'precip':
-          this.map.setLayoutProperty('layer-precip', 'visibility', vis);
+          this.syncSurface(id);
           break;
         case 'cloud':
           this.syncCloudGround();
           break;
         case 'wind':
-          this.map.setLayoutProperty('layer-wind', 'visibility', vis);
+          this.syncSurface(id);
           this.map.setLayoutProperty(
             'layer-wind-arrows',
             'visibility',
@@ -846,6 +817,10 @@ export class MapController {
     if (id === 'cloud') {
       this.cloud3DLayer.setOpacity(clamped);
       this.cloudGroundLayer.setOpacity(clamped);
+      return;
+    }
+    if (isSurfaceLayer(id)) {
+      this.surfaceLayers[id].setOpacity(clamped);
       return;
     }
     this.whenReady(() => {
@@ -887,6 +862,24 @@ export class MapController {
     });
   }
 
+  /** Shows temperature, wind and precipitation at a moment of a day, also between full hours. */
+  setSurfaceTime(date: string, hour: number): void {
+    for (const id of SURFACE_LAYERS) this.surfaceLayers[id].setTime(date, hour);
+  }
+
+  /** Lowest and highest value of an overlay inside the view. */
+  getSurfaceRange(id: SurfaceLayerId): { min: number; max: number } | null {
+    return this.surfaceLayers[id].getRange(this.getViewportBbox());
+  }
+
+  /** Null when the overlays that are drawn on the GPU have all they need for this view. */
+  private whenOverlaysLoaded(): Promise<void> | null {
+    const loading = [this.cloudGroundLayer, ...SURFACE_LAYERS.map((id) => this.surfaceLayers[id])].flatMap(
+      (layer) => layer.whenLoaded() ?? []
+    );
+    return loading.length > 0 ? Promise.all(loading).then(() => undefined) : null;
+  }
+
   /** Shows the clouds and the ground below them. Repeating a field is a no-op. */
   setCloudField(field: CloudField): void {
     this.cloudField = field;
@@ -895,15 +888,15 @@ export class MapController {
   }
 
   /**
-   * While the clouds move, the base map is kept as its own image. That takes graphics memory, so it
+   * While overlays move through time, the base map is kept as its own image. That takes graphics memory, so it
    * ends a moment after they stop.
    */
-  setCloudsMoving(moving: boolean): void {
-    if (this.cloudsStopTimer !== null) window.clearTimeout(this.cloudsStopTimer);
-    this.cloudsStopTimer = null;
+  setOverlaysMoving(moving: boolean): void {
+    if (this.overlaysStopTimer !== null) window.clearTimeout(this.overlaysStopTimer);
+    this.overlaysStopTimer = null;
     if (moving) this.setDrapeSplit(true);
     else if (this.isDrapeSplit) {
-      this.cloudsStopTimer = window.setTimeout(() => this.setDrapeSplit(false), 1000);
+      this.overlaysStopTimer = window.setTimeout(() => this.setDrapeSplit(false), 1000);
     }
   }
 
@@ -911,7 +904,7 @@ export class MapController {
     if (this.isDrapeSplit === on) return;
     this.isDrapeSplit = on;
     this.whenReady(() => {
-      this.map.setLayoutProperty(CLOUD_DRAPE_SPLIT.id, 'visibility', on ? 'visible' : 'none');
+      this.map.setLayoutProperty(DRAPE_SPLIT.id, 'visibility', on ? 'visible' : 'none');
     });
   }
 
@@ -1196,9 +1189,9 @@ export class MapController {
     draw: (canvas: HTMLCanvasElement, crop: SquareCrop) => void
   ): Promise<void> {
     const { map } = this;
-    // Clouds are not loaded as tiles
+    // Clouds, temperature, wind and precipitation are not loaded as tiles
     const sources = layers
-      .filter((id) => id !== 'cloud')
+      .filter((id) => id !== 'cloud' && !isSurfaceLayer(id))
       .map((id) =>
         id === 'avalanche-detail' ? 'slabs' : WEATHER_LAYER_SET.has(id) ? `weather-${id}` : id
       );
@@ -1214,8 +1207,8 @@ export class MapController {
         else reject(err);
       };
       const capture = () => {
-        // The map does not know of the terrain that the cloud layer loads, and `idle` comes again after it
-        const loading = lateFrame ? null : this.cloudGroundLayer.whenGroundLoaded();
+        // The map does not know of what these overlays load, and `idle` comes again after it
+        const loading = lateFrame ? null : this.whenOverlaysLoaded();
         if (loading) {
           void loading.then(() => map.triggerRepaint());
           return;
@@ -1238,7 +1231,7 @@ export class MapController {
           timer = window.setTimeout(onTimeout, 20_000);
         } else if (
           sources.every((id) => map.isSourceLoaded(id)) &&
-          !this.cloudGroundLayer.whenGroundLoaded()
+          !this.whenOverlaysLoaded()
         ) {
           // Only the base map is slow: record rather than wait forever
           lateFrame = true;

@@ -1,30 +1,10 @@
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import { describe, expect, it, vi } from 'vitest';
 import type { DemTile } from '../data/dem';
-import {
-  CloudGroundLayer,
-  findStandIns,
-  groundTileOf,
-  hasForecast,
-  partOfTile,
-  rectInTile,
-} from '../map/cloud-ground-layer';
+import { CloudGroundLayer, groundTileOf } from '../map/cloud-ground-layer';
+import { findStandIns, hasForecast, partOfTile, rectInTile } from '../map/gpu-tile-layer';
 import { cloudsOf, tileAt } from './cloud-fixtures';
-
-/** A WebGL context that accepts every call and counts them by name. */
-function fakeGl() {
-  const calls: Record<string, number> = {};
-  const gl = new Proxy({} as Record<string, unknown>, {
-    get: (_, name: string) => {
-      if (/^[A-Z0-9_]+$/.test(name)) return name.length;
-      return () => {
-        calls[name] = (calls[name] ?? 0) + 1;
-        return /^(create|get)/.test(name) ? {} : undefined;
-      };
-    },
-  });
-  return { gl: gl as unknown as WebGL2RenderingContext, calls };
-}
+import { fakeGl } from './fake-gl';
 
 function setup(getDem: (z: number, x: number, y: number) => Promise<DemTile>) {
   const { gl, calls } = fakeGl();
@@ -104,12 +84,12 @@ describe('cloud ground on the GPU', () => {
     // The zoom 15 tile and its parent share one DEM tile
     expect(getDem).toHaveBeenCalledTimes(1);
 
-    const loading = layer.whenGroundLoaded();
+    const loading = layer.whenLoaded();
     expect(loading).not.toBeNull();
     await loading;
     expect(layer.terrainTileRevision).toBeGreaterThan(before);
     layer.prerender(gl);
-    expect(layer.whenGroundLoaded()).toBeNull();
+    expect(layer.whenLoaded()).toBeNull();
     expect(calls.drawArrays).toBe(2);
 
     const uploads = calls.texImage2D;
@@ -132,9 +112,9 @@ describe('cloud ground on the GPU', () => {
     const { layer, gl, calls } = setup(getDem);
     layer.setField(cloudsOf({ cloudLow: 50 }));
     layer.prerender(gl);
-    await layer.whenGroundLoaded();
+    await layer.whenLoaded();
     layer.prerender(gl);
-    expect(layer.whenGroundLoaded()).toBeNull();
+    expect(layer.whenLoaded()).toBeNull();
     expect(calls.drawArrays).toBe(2);
     expect(getDem).toHaveBeenCalledTimes(1);
 
@@ -142,7 +122,7 @@ describe('cloud ground on the GPU', () => {
     getDem.mockImplementation(() => flatDem(14, 0, 0));
     layer.prerender(gl);
     expect(calls.drawArrays).toBe(2);
-    await layer.whenGroundLoaded();
+    await layer.whenLoaded();
     layer.prerender(gl);
     expect(getDem).toHaveBeenCalledTimes(2);
     expect(calls.drawArrays).toBe(4);
@@ -153,7 +133,7 @@ describe('cloud ground on the GPU', () => {
     const { layer, map, gl, calls } = setup(flatDem);
     layer.setField(cloudsOf({ cloudLow: 50 }));
     layer.prerender(gl);
-    await layer.whenGroundLoaded();
+    await layer.whenLoaded();
     layer.prerender(gl);
     layer.onRemove(map, gl);
     expect(calls.deleteTexture).toBe(calls.createTexture);
