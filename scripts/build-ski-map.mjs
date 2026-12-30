@@ -10,20 +10,12 @@
  * Usage: node scripts/build-ski-map.mjs <folder>
  */
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
-import { GeoJSONVT } from '@maplibre/geojson-vt';
-import { fromGeojsonVt } from '@maplibre/vt-pbf';
 import { PNG } from 'pngjs';
+import { inAlps, mercX, mercY, oplTags, writeTiles } from './vector-tiles.mjs';
 
-const OUT = resolve(dirname(fileURLToPath(import.meta.url)), '../public/ski');
-const BBOX = [4.5, 43.5, 17.5, 48.5];
-const MIN_ZOOM = 8;
-const MAX_ZOOM = 11;
-const EXTENT = 8192;
 const DEM_ZOOM = 11;
 const DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 /**
@@ -63,30 +55,15 @@ function firstPoint(coords) {
   return c;
 }
 
-const inAlps = ([lng, lat]) => lng >= BBOX[0] && lng <= BBOX[2] && lat >= BBOX[1] && lat <= BBOX[3];
-
-const mercX = (lng, z) => ((lng + 180) / 360) * 2 ** z;
-const mercY = (lat, z) => {
-  const r = (lat * Math.PI) / 180;
-  return ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * 2 ** z;
-};
-
 /** Names and numbers that mappers put on the route relation instead of on its ways. */
 async function readRouteTags(path) {
   const byWay = new Map();
-  const unescape = (s) => s.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
   for (const line of (await readFile(path, 'utf8')).split('\n')) {
     if (!line.startsWith('r')) continue;
     const fields = line.split(' ');
-    const tagField = fields.find((f) => f.startsWith('T'));
     const members = fields.find((f) => f.startsWith('M'));
-    if (!tagField || !members) continue;
-    const tags = Object.fromEntries(
-      tagField
-        .slice(1)
-        .split(',')
-        .map((kv) => kv.split('=').map(unescape))
-    );
+    if (!members) continue;
+    const tags = oplTags(line);
     for (const m of members.slice(1).split(',')) {
       if (m.startsWith('w') && !byWay.has(m.split('@')[0])) byWay.set(m.split('@')[0], tags);
     }
@@ -255,50 +232,19 @@ async function main() {
   );
   layers.peak.sort((a, b) => b.properties.rise - a.properties.rise || a.properties.name.localeCompare(b.properties.name));
 
-  const indexes = Object.fromEntries(
-    Object.entries(layers).map(([name, features]) => [
-      name,
-      new GeoJSONVT(
-        { type: 'FeatureCollection', features },
-        { maxZoom: MAX_ZOOM, indexMaxZoom: 6, extent: EXTENT, buffer: 128, tolerance: 6 }
-      ),
-    ])
-  );
-
-  await rm(OUT, { recursive: true, force: true });
-  const available = {};
-  let count = 0;
-  let bytes = 0;
-  for (let z = MIN_ZOOM; z <= MAX_ZOOM; z++) {
-    available[z] = [];
-    for (let x = Math.floor(mercX(BBOX[0], z)); x <= Math.floor(mercX(BBOX[2], z)); x++) {
-      const column = [];
-      for (let y = Math.floor(mercY(BBOX[3], z)); y <= Math.floor(mercY(BBOX[1], z)); y++) {
-        const tile = {};
-        for (const [name, index] of Object.entries(indexes)) {
-          if (name === 'station' && z < 11) continue;
-          if (name === 'peak' && z < 10) continue;
-          const t = index.getTile(z, x, y);
-          if (!t?.features.length) continue;
-          tile[name] = t;
-        }
-        if (Object.keys(tile).length === 0) continue;
-        const data = gzipSync(fromGeojsonVt(tile, { version: 2, extent: EXTENT }), { level: 9 });
-        await mkdir(join(OUT, `${z}/${x}`), { recursive: true });
-        await writeFile(join(OUT, `${z}/${x}/${y}.bin`), data);
-        column.push(y);
-        count++;
-        bytes += data.length;
-      }
-      if (column.length) available[z].push([x, column]);
-    }
-  }
-  await writeFile(
-    resolve(OUT, '../../src/data/ski-tiles-index.json'),
-    `${JSON.stringify(Object.fromEntries(Object.entries(available).map(([z, cols]) => [z, Object.fromEntries(cols)])))}\n`
+  const written = await writeTiles(
+    'ski',
+    {
+      piste_area: { features: layers.piste_area },
+      piste: { features: layers.piste },
+      lift: { features: layers.lift },
+      station: { features: layers.station, minZoom: 11 },
+      peak: { features: layers.peak, minZoom: 10 },
+    },
+    8192
   );
   const n = Object.fromEntries(Object.entries(layers).map(([k, v]) => [k, v.length]));
-  console.log({ ...n, valleyPeaksLeftOut: valley, tiles: count, megabytes: +(bytes / 1e6).toFixed(1) });
+  console.log({ ...n, valleyPeaksLeftOut: valley, ...written });
 }
 
 await main();

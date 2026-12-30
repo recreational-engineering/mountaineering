@@ -19,7 +19,6 @@ export const ALLOWED_TILE_HOSTS = new Set([
   'wmts.geo.admin.ch',
   'tiles.mapterhorn.com',
   's3.amazonaws.com',
-  'tile.waymarkedtrails.org',
   'tiles.openfreemap.org',
 ]);
 

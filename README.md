@@ -16,7 +16,7 @@ This repository uses a strict separation between human requirements and agent im
 ## Features
 
 - **High-Res 2D/3D Alps Map**: a dark topo map drawn from OpenFreeMap vector tiles with contour lines from the terrain data, or Esri World Imagery + Swisstopo SWISSIMAGE aerial tiles, over high-resolution Mapterhorn Terrarium 3D terrain. Names are never part of an image, so they turn and tilt with the map.
-- **Pistes, Lifts & Peaks**: all downhill, cross-country and ski-touring routes and all passenger lifts of the Alps from OpenStreetMap, bundled as vector tiles in `public/ski/`. Knolls in the valley (less than 300 m above the lowest ground within 2.5 km, or barely above their surroundings) are left out, so valleys show town names only.
+- **Pistes, Lifts & Peaks**: all downhill, cross-country and ski-touring routes and all passenger lifts of the Alps from OpenStreetMap, bundled as vector tiles in `public/ski/`. Marked hiking routes are in `public/hiking/`. Knolls in the valley (less than 300 m above the lowest ground within 2.5 km, or barely above their surroundings) are left out, so valleys show town names only.
 - **Slope Angle Layer**: Real-time client-side Horn 3×3 gradient calculation rendered via custom `slope://` MapLibre protocol (`30–35°`, `35–40°`, `40–45°`, `≥45°`).
 - **Snow Height Layer**: Live & 48h forecasted snow depth (`cm`) interpolated from Open-Meteo with numeric callouts.
 - **Avalanche Risk Layer**: Live CAAMLv6 bulletins across the Alps mapped onto official `CC0-1.0` EAWS micro-region polygons with elevation bands, avalanche problems, and aspect rose.
@@ -43,12 +43,13 @@ npm run build
 VITE_BASE_PATH=/mountaineering/ npm run build
 ```
 
-### Refreshing Bundled Pistes, Lifts and Peaks
+### Refreshing Bundled Pistes, Lifts, Peaks and Hiking Routes
 
-Needs [osmium-tool](https://osmcode.org/osmium-tool/) and an OpenStreetMap extract that covers the Alps. The commands that prepare the input are at the top of the script.
+Needs [osmium-tool](https://osmcode.org/osmium-tool/) and an OpenStreetMap extract that covers the Alps. The commands that prepare the input are at the top of each script.
 
 ```bash
 npm run data:ski -- <folder>
+npm run data:hiking -- <hiking.opl>
 ```
 
 ### Refreshing Bundled EAWS Micro-Region Polygons
@@ -63,7 +64,7 @@ The repository includes a native **Capacitor 8 + Swift Package Manager** Xcode p
 
 - **100% On-Device Computation**: Terrain slope angle (Horn 3×3), SLABS-1LR dry-slab exposure (Web Worker with DEM tile halo), snow quality, point elevation/aspect inspection, GPX route profiles, tour ranking, and local Alpine POI search all execute directly on the iPhone.
 - **Strict Network-First → Cache Fallback**: When online, tiles (`mtcache://`), Open-Meteo forecasts, and EAWS avalanche bulletins are always fetched live from the network first and copied into on-device **IndexedDB** (`mt-offline-db`) as a passive fallback. Only when offline (or if a live request fails/times out) does the app read from downloaded packs or fallback cache. When connectivity returns, live weather and avalanche bulletins refresh automatically.
-- **Explicit Offline Downloads**: In **Tour Mode**, tap **Download Offline Map** on a selected tour to pin its basemap (plus Swisstopo aerial images for Satellite in Switzerland), hiking trails in summer, Terrarium DEM tiles with a `+1` cardinal halo, high-resolution weather forecast, and winter avalanche bulletins. In **Settings → iOS & Offline Maps (On-Device)**, you can also download the current map area (optionally including both Topo & Satellite), inspect/update/delete packs, or clear only the passive fallback cache.
+- **Explicit Offline Downloads**: In **Tour Mode**, tap **Download Offline Map** on a selected tour to pin its basemap (plus Swisstopo aerial images for Satellite in Switzerland), Terrarium DEM tiles with a `+1` cardinal halo, high-resolution weather forecast, and winter avalanche bulletins. In **Settings → iOS & Offline Maps (On-Device)**, you can also download the current map area (optionally including both Topo & Satellite), inspect/update/delete packs, or clear only the passive fallback cache.
 - **On-Device GPS & GPX Share**: Uses native CoreLocation (`@capacitor/geolocation`) to display your live position offline and the iOS Share Sheet (`@capacitor/filesystem` + `@capacitor/share`) for exporting `.gpx` tracks.
 
 ### Build & Run on iPhone / Simulator (macOS + Xcode)

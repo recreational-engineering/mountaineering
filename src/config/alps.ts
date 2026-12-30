@@ -120,12 +120,6 @@ export const OPENFREEMAP_TILES = 'https://tiles.openfreemap.org/planet/latest/{z
 /** Bundled, so names also show offline and a slow font server never holds up the map. */
 export const GLYPHS_PATH = 'fonts/{fontstack}/{range}.pbf';
 
-export const WAYMARKED_HIKING_TILES = [
-  'https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png',
-];
-export const WAYMARKED_SLOPES_TILES = [
-  'https://tile.waymarkedtrails.org/slopes/{z}/{x}/{y}.png',
-];
 
 export const BASEMAP_SOURCES = {
   esriSatellite: [
