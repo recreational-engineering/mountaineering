@@ -1,3 +1,4 @@
+import { LOGO_PATHS } from '../config/brand';
 import { searchUnified } from '../data/geocoder';
 import type { AppMode, FavoriteLocation, SavedTour, SearchSuggestion } from '../types';
 import { escapeHtml } from '../utils/html';
@@ -31,11 +32,7 @@ export class TopBar {
     container.innerHTML = `
       <div class="top-brand">
         <svg class="top-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M13 7 9 3 5 7l4 4"/>
-          <path d="m17 11 4 4-4 4-4-4"/>
-          <path d="m8 12 4 4 6-6-4-4Z"/>
-          <path d="m16 8 3-3"/>
-          <path d="M9 21a6 6 0 0 0-6-6"/>
+          ${LOGO_PATHS.map((d) => `<path d="${d}"/>`).join('')}
         </svg>
         <h1 class="top-brand-title">MOUNTAINEERING</h1>
       </div>

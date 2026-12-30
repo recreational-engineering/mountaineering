@@ -200,6 +200,7 @@ export class SurfaceWeatherStore {
   private interior = new Map<number, boolean>();
   private hourIndex = new WeakMap<string[], Map<string, number>>();
   private version = 1;
+  private parsed = { time: '', hour: '', nextHour: '', t: 0 };
   private restored: Promise<void> | null = null;
   /** Older forecasts are better than none once a refresh has failed. */
   private allowExpired = false;
@@ -231,6 +232,23 @@ export class SurfaceWeatherStore {
     return this.isServingExpired() || Date.now() - node.fetchedAt < EXPIRE_AFTER_MS;
   }
 
+  /** Splits a time into its forecast hour and the share of the way to the next one. */
+  private locate(times: string[], time: string): { i: number; next: number; t: number } | null {
+    if (this.parsed.time !== time) {
+      const minutes = Number(time.slice(14, 16)) + (Number(time.slice(17, 19)) || 0) / 60;
+      const hour = time.slice(0, 13);
+      // Read as UTC only to add an hour; these are local forecast times
+      const nextHour = new Date(Date.parse(`${hour}:00Z`) + 3_600_000).toISOString().slice(0, 13);
+      this.parsed = { time, hour, nextHour, t: minutes / 60 };
+    }
+    const { hour, nextHour, t } = this.parsed;
+    const i = this.indexOfHour(times, hour);
+    if (i < 0) return null;
+    if (t === 0) return { i, next: i, t };
+    // Only two neighbouring hours can be blended; across a gap there is no value
+    return times[i + 1]?.startsWith(nextHour) ? { i, next: i + 1, t } : null;
+  }
+
   private indexOfHour(times: string[], time: string): number {
     let map = this.hourIndex.get(times);
     if (!map) {
@@ -243,10 +261,13 @@ export class SurfaceWeatherStore {
   private nodeValue(layer: SurfaceLayerId, x: number, y: number, time: string): number {
     const node = this.nodes.get(nodeKey(x, y));
     if (!this.usable(node)) return NaN;
-    const i = this.indexOfHour(node.times, time);
-    if (i < 0) return NaN;
-    if (layer === 'temp') return node.groundTempC[i] + LAPSE_C_PER_M * node.elevation;
-    return layer === 'wind' ? node.windKmh[i] : node.precipMm[i];
+    const at = this.locate(node.times, time);
+    if (!at) return NaN;
+    const series =
+      layer === 'temp' ? node.groundTempC : layer === 'wind' ? node.windKmh : node.precipMm;
+    const value =
+      at.t === 0 ? series[at.i] : series[at.i] + (series[at.next] - series[at.i]) * at.t;
+    return layer === 'temp' ? value + LAPSE_C_PER_M * node.elevation : value;
   }
 
   /** True when all neighbours at this level exist, so the finer data may fully apply. */
@@ -328,16 +349,23 @@ export class SurfaceWeatherStore {
       let ok = true;
       for (let c = 0; c < 4 && ok; c++) {
         const node = this.nodes.get(nodeKey(x0 + (c & 1) * step, y0 + (c >> 1) * step));
-        const i = this.usable(node) ? this.indexOfHour(node.times, time) : -1;
-        const deg = i < 0 ? NaN : node!.windFromDeg[i];
-        const kmh = i < 0 ? NaN : node!.windKmh[i];
-        if (Number.isNaN(deg) || Number.isNaN(kmh)) {
+        const at = this.usable(node) ? this.locate(node.times, time) : null;
+        if (!at) {
           ok = false;
           break;
         }
-        const w = (c & 1 ? fx : 1 - fx) * (c >> 1 ? fy : 1 - fy) * Math.max(0.1, kmh);
-        u += w * Math.sin((deg * Math.PI) / 180);
-        v += w * Math.cos((deg * Math.PI) / 180);
+        for (const [i, share] of at.t === 0 ? [[at.i, 1]] : [[at.i, 1 - at.t], [at.next, at.t]]) {
+          const deg = node!.windFromDeg[i];
+          const kmh = node!.windKmh[i];
+          if (Number.isNaN(deg) || Number.isNaN(kmh)) {
+            ok = false;
+            break;
+          }
+          const w =
+            (c & 1 ? fx : 1 - fx) * (c >> 1 ? fy : 1 - fy) * share * Math.max(0.1, kmh);
+          u += w * Math.sin((deg * Math.PI) / 180);
+          v += w * Math.cos((deg * Math.PI) / 180);
+        }
       }
       if (ok) return ((Math.atan2(u, v) * 180) / Math.PI + 360) % 360;
     }

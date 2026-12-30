@@ -1,5 +1,6 @@
 import { ALPS_WEATHER_BBOX } from '../config/alps';
 import {
+  analyzePointCloudProfile,
   bboxContains,
   CLOUD_3D_MAX_ALT_M,
   sampleCloudProfileAt,
@@ -212,6 +213,17 @@ export interface CloudBlock {
   maxZ: number;
 }
 
+/** The puffs of one cloud, i.e. of one deck above one lattice cell. */
+export interface CloudCluster {
+  /** Position in the build order, the same for every hour. */
+  cell: number;
+  /** Draw block that the cell belongs to. */
+  block: number;
+  /** First puff and puff count inside `instances`. */
+  start: number;
+  count: number;
+}
+
 /** All 3D clouds of one forecast hour. Shared by the 3D layer and the green ground overlay. */
 export interface CloudField {
   readonly originX: number;
@@ -220,6 +232,9 @@ export interface CloudField {
   readonly puffCount: number;
   readonly cloudCount: number;
   readonly blocks: readonly CloudBlock[];
+  readonly clusters: readonly CloudCluster[];
+  /** Cloud cover above 4000 m (%) per grid point. */
+  readonly highCloudPct: Float32Array;
   readonly grid: WeatherGrid;
   readonly hourIdx: number;
 }
@@ -276,7 +291,7 @@ function appendCloudCluster(
   }
 }
 
-function measureBlock(instances: readonly number[], start: number, count: number): CloudBlock {
+export function measureBlock(instances: readonly number[], start: number, count: number): CloudBlock {
   const block: CloudBlock = {
     start,
     count,
@@ -313,9 +328,12 @@ export function buildCloudField(grid: WeatherGrid, hourIdx: number): CloudField 
 
   const instances: number[] = [];
   const blocks: CloudBlock[] = [];
-  let cloudCount = 0;
+  const clusters: CloudCluster[] = [];
+  let cell = -1;
+  let block = -1;
 
   const appendCell = (c: number, r: number) => {
+    cell += 1;
     const lng = west + (c + 0.5 + (hash2d(c, r, 1) - 0.5) * 0.48) * CLOUD_LATTICE_STEP_LNG;
     const lat = south + (r + 0.5 + (hash2d(c, r, 2) - 0.5) * 0.48) * CLOUD_LATTICE_STEP_LAT;
     if (!bboxContains(grid.bbox, lng, lat)) return;
@@ -323,13 +341,16 @@ export function buildCloudField(grid: WeatherGrid, hourIdx: number): CloudField 
     const decks = sampleCloudProfileAt(grid, hourIdx, lng, lat).decksBelow4000;
     for (let d = 0; d < decks.length; d++) {
       if (decks[d].coveragePct < CLOUD_MIN_COVERAGE_PCT) continue;
+      const start = instances.length / PUFF_INSTANCE_STRIDE_FLOATS;
       appendCloudCluster(instances, originX, originY, lng, lat, decks[d], hash2d(c, r, 10 + d * 3));
-      cloudCount += 1;
+      const count = instances.length / PUFF_INSTANCE_STRIDE_FLOATS - start;
+      clusters.push({ cell, block, start, count });
     }
   };
 
   for (let blockRow = 0; blockRow < rows; blockRow += BLOCK_CELLS) {
     for (let blockCol = 0; blockCol < cols; blockCol += BLOCK_CELLS) {
+      block += 1;
       const start = instances.length / PUFF_INSTANCE_STRIDE_FLOATS;
       for (let r = blockRow; r < Math.min(rows, blockRow + BLOCK_CELLS); r++) {
         for (let c = blockCol; c < Math.min(cols, blockCol + BLOCK_CELLS); c++) {
@@ -346,8 +367,13 @@ export function buildCloudField(grid: WeatherGrid, hourIdx: number): CloudField 
     originY,
     instances: new Float32Array(instances),
     puffCount: instances.length / PUFF_INSTANCE_STRIDE_FLOATS,
-    cloudCount,
+    cloudCount: clusters.length,
     blocks,
+    clusters,
+    highCloudPct: Float32Array.from(
+      grid.points,
+      (pt) => analyzePointCloudProfile(pt, hourIdx).highCloudAbove4000Pct
+    ),
     grid,
     hourIdx,
   };

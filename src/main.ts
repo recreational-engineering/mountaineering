@@ -7,7 +7,6 @@ import {
   DEFAULT_VIEW,
   getDefaultSeason,
   getDefaultTomorrowNoon,
-  SWISS_BOUNDS,
   WINTER_ONLY_LAYERS,
 } from './config/alps';
 import { AvalancheService } from './data/avalanche';
@@ -72,6 +71,7 @@ import type {
   TourAttribute,
   TourProfilePoint,
   TourWaypoint,
+  WeatherGrid,
   WeatherLayerId,
 } from './types';
 import { BottomBar, type LegendRanges } from './ui/bottom-bar';
@@ -82,9 +82,12 @@ import { TopBar } from './ui/top-bar';
 import { TourPanel } from './ui/tour-panel';
 import { VideoPanel } from './ui/video-panel';
 import { readUrlState, writeUrlState } from './ui/url-state';
-import { buildVideoCredits } from './video/composer';
+import { buildCloudField, type CloudField } from './map/cloud-3d-geometry';
+import { createCloudMorph } from './map/cloud-morph';
+import { buildVideoNotes } from './video/composer';
+import { interpolateGrid } from './video/interpolate';
 import { renderVideo } from './video/render-video';
-import { toStepTime, type VideoStep } from './video/timeline';
+import { exactTime, toStepTime, type VideoMoment } from './video/timeline';
 
 const WEATHER_LAYERS: WeatherLayerId[] = [
   'cloud',
@@ -257,13 +260,13 @@ function bootstrap(): void {
     mapController.refreshSlabsSource(version, layers['avalanche-detail'].visible);
   };
 
-  const renderSurfaceLayers = () => {
+  const renderSurfaceLayers = (time = getSurfaceTime()) => {
     const visible = visibleSurfaceLayers();
     if (visible.length === 0 || surfaceStore.size === 0) return;
-    const version = weatherProtocol.updateSurfaceState(getSurfaceTime());
+    const version = weatherProtocol.updateSurfaceState(time);
     mapController.refreshWeatherSources(version, visible);
     mapController.setWindArrows(
-      surfaceStore.windArrows(mapController.getViewportBbox(), getSurfaceTime())
+      surfaceStore.windArrows(mapController.getViewportBbox(), time)
     );
     syncLegends();
   };
@@ -1329,7 +1332,33 @@ function bootstrap(): void {
     surface: surfaceStore.getVersion(),
   });
   let videoGrids = currentGrids();
-  const showVideoStep = async (step: VideoStep): Promise<string> => {
+  let videoStepTime = '';
+  let videoClouds: { key: string; to: CloudField; at: (t: number) => CloudField } | null = null;
+
+  /** The clouds between two forecast hours, prepared once per hour. */
+  const getVideoClouds = (base: WeatherGrid, fromIdx: number, toIdx: number, t: number): CloudField => {
+    const key = `${fromIdx}-${toIdx}`;
+    if (videoClouds?.key !== key) {
+      const a = cloudGrid.resolve(base, fromIdx);
+      const b = cloudGrid.resolve(base, toIdx);
+      const kept = videoClouds?.to;
+      const from =
+        kept?.grid === a.grid && kept.hourIdx === a.hourIdx
+          ? kept
+          : buildCloudField(a.grid, a.hourIdx);
+      const to = buildCloudField(b.grid, b.hourIdx);
+      videoClouds = {
+        key,
+        to,
+        // Hours from different grids have no common points to interpolate between
+        at: a.grid === b.grid ? createCloudMorph(from, to) : (k) => (k < 0.5 ? from : to),
+      };
+    }
+    return videoClouds.at(t);
+  };
+
+  const showVideoMoment = async (moment: VideoMoment): Promise<string> => {
+    const { from: step, to, t } = moment;
     const { base, refined, surface } = currentGrids();
     if (
       base !== videoGrids.base ||
@@ -1353,14 +1382,40 @@ function bootstrap(): void {
     if (needsBulletin && layers['avalanche-official'].status === 'unavailable') {
       throw new Error(`No avalanche bulletin is available for ${step.date}. Turn that layer off or pick other times.`);
     }
+    const surfaceTime = exactTime(moment);
     const { lng, lat } = mapController.map.getCenter();
     for (const id of visibleSurfaceLayers()) {
-      if (!surfaceStore.sample(id, lng, lat, getSurfaceTime())) {
+      if (!surfaceStore.sample(id, lng, lat, surfaceTime)) {
         throw new Error('The forecast does not cover every hour of this video. Reload the app while online.');
       }
     }
-    renderWeatherLayers();
-    if (layers['avalanche-detail'].visible) pushSlabsWorkerState();
+    renderSurfaceLayers(surfaceTime);
+
+    // Avalanche danger is never interpolated: it changes when the bulletin does
+    if (layers['avalanche-detail'].visible && videoStepTime !== step.time) pushSlabsWorkerState();
+    videoStepTime = step.time;
+
+    if (base || refined) {
+      const fromIdx = weatherService.findHourIndex(step.date, step.hour);
+      const toIdx = weatherService.findHourIndex(to.date, to.hour);
+      const between = (grid: WeatherGrid) => interpolateGrid(grid, fromIdx, toIdx, t);
+      const visible = GRID_LAYERS.filter((w) => w !== 'cloud' && layers[w].visible);
+      if (visible.length > 0) {
+        const version = weatherProtocol.updateState(
+          base && between(base),
+          refined && between(refined),
+          0
+        );
+        mapController.refreshWeatherSources(version, visible);
+        mapController.setSnowLabels(
+          weatherService.getOverlayVectors(0, mapController.getViewportBbox(), between).snowLabels
+        );
+      }
+      if (base && layers.cloud.visible) {
+        const { field, version } = cloudOverlay.show(getVideoClouds(base, fromIdx, toIdx, t));
+        mapController.setCloudField(field, version);
+      }
+    }
 
     const cached: string[] = [];
     if (
@@ -1405,7 +1460,8 @@ function bootstrap(): void {
         await Promise.allSettled([...refinedInFlight, ...surfaceInFlight]);
       }
       const cloudBase = weatherService.getBaseGrid();
-      if (layers.cloud.visible && cloudBase) {
+      if (layers.cloud.visible) {
+        if (!cloudBase) throw new Error('The cloud forecast could not be loaded. Please try again while online.');
         // Otherwise the first frames could be recorded before any cloud is shown
         await cloudGrid.ensure(cloudBase);
         renderClouds();
@@ -1419,30 +1475,27 @@ function bootstrap(): void {
       }
 
       const before = { date: selectedDate, hour: selectedHour };
-      const [west, south, east, north] = mapController.getViewportBbox();
       videoExporting = true;
+      videoStepTime = '';
+      videoClouds = null;
+      cloudOverlay.keepGround(true);
+      weatherProtocol.setKeepTerrain(true);
       try {
         return await renderVideo({
           map: mapController,
           square,
           steps,
           layers: active,
-          credits: buildVideoCredits({
-            basemap,
-            season,
-            layers: active,
-            inSwitzerland:
-              west < SWISS_BOUNDS[2] &&
-              east > SWISS_BOUNDS[0] &&
-              south < SWISS_BOUNDS[3] &&
-              north > SWISS_BOUNDS[1],
-          }),
-          showStep: showVideoStep,
+          notes: buildVideoNotes(active),
+          showMoment: showVideoMoment,
           onProgress,
           signal,
         });
       } finally {
         videoExporting = false;
+        videoClouds = null;
+        cloudOverlay.keepGround(false);
+        weatherProtocol.setKeepTerrain(false);
         void ensureSurfaceLoaded();
         selectedDate = before.date;
         selectedHour = before.hour;

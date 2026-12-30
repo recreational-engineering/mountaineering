@@ -13,6 +13,7 @@ import {
   STATS_BLOCKS,
   SURFACE_TILE_SIZE,
   type SurfaceTile,
+  type TerrainWindow,
 } from './surface-tile';
 import { isSurfaceLayer, type SurfaceLayerId, type SurfaceWeatherStore } from './surface-weather';
 import { bboxContains } from './weather-grid';
@@ -20,6 +21,8 @@ import { bboxContains } from './weather-grid';
 const DEFAULT_WEATHER_TILE_SIZE = 256;
 const OUTER_EDGE_FEATHER_DEG = 0.12;
 const MAX_STATS_TILES = 600;
+/** Terrain kept for redrawing the same view at another time, about 0.3 MB per tile. */
+const MAX_TERRAIN_WINDOWS = 80;
 
 /** Layers drawn from the base and refined grids. Clouds have their own tiles, see `cloud-overlay.ts`. */
 export type GridTileLayerId = Exclude<WeatherLayerId, SurfaceLayerId | 'cloud'>;
@@ -305,6 +308,8 @@ export class WeatherProtocolManager {
   /** Counts changes of the surface forecast or hour; tile stats of older states are ignored. */
   private surfaceStamp = 0;
   private stats = new Map<string, SurfaceTileStats>();
+  private terrain = new Map<string, TerrainWindow>();
+  private keepTerrain = false;
 
   constructor(
     private readonly surface: SurfaceWeatherStore,
@@ -371,9 +376,16 @@ export class WeatherProtocolManager {
     signal: AbortSignal
   ): Promise<{ data: MapLibreTileData }> {
     if (!this.surfaceTime || this.surface.size === 0) return EMPTY_TILE_RESPONSE();
-    const terrain = await loadTerrainWindow(layer, z, x, y, (dz, dx, dy) =>
-      this.demCache.getTile(dz, dx, dy, signal)
-    );
+    const key = `${layer}/${z}/${x}/${y}`;
+    let terrain = this.terrain.get(key) ?? null;
+    if (!terrain) {
+      terrain = await loadTerrainWindow(layer, z, x, y, (dz, dx, dy) =>
+        this.demCache.getTile(dz, dx, dy, signal)
+      );
+      if (terrain && this.keepTerrain && this.terrain.size < MAX_TERRAIN_WINDOWS) {
+        this.terrain.set(key, terrain);
+      }
+    }
     if (signal.aborted) throw new DOMException('Tile request aborted', 'AbortError');
 
     const stamp = this.surfaceStamp;
@@ -386,7 +398,6 @@ export class WeatherProtocolManager {
       store: this.surface,
       terrain,
     });
-    const key = `${layer}/${z}/${x}/${y}`;
     this.stats.delete(key);
     this.stats.set(key, { stamp, z, x, y, blockMin: tile.blockMin, blockMax: tile.blockMax });
     if (this.stats.size > MAX_STATS_TILES) {
@@ -394,6 +405,12 @@ export class WeatherProtocolManager {
     }
     if (!tile.hasVisible) return EMPTY_TILE_RESPONSE();
     return rgbaToMapLibreTile(tile.rgba, SURFACE_TILE_SIZE, SURFACE_TILE_SIZE, signal);
+  }
+
+  /** While on, prepared terrain is reused, so a fixed view redraws faster at another time. */
+  setKeepTerrain(on: boolean): void {
+    this.keepTerrain = on;
+    if (!on) this.terrain.clear();
   }
 
   /** Lowest and highest value drawn inside the view, from the tiles on screen. */
@@ -424,7 +441,7 @@ export class WeatherProtocolManager {
     return Number.isFinite(min) ? { min, max } : null;
   }
 
-  /** Points the surface layers at a forecast hour ("YYYY-MM-DDTHH:00"). */
+  /** Points the surface layers at a time ("YYYY-MM-DDTHH:MM"), on or between forecast hours. */
   updateSurfaceState(time: string): number {
     const surfaceVersion = this.surface.getVersion();
     if (this.surfaceTime !== time || this.surfaceVersion !== surfaceVersion) {

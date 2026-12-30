@@ -16,7 +16,6 @@ import {
   type MapLibreTileData,
 } from '../utils/tile-image';
 import { metersPerPixelAtLat, tileYToLat, type DemTile, type DemTileCache } from './dem';
-import { analyzePointCloudProfile } from './weather-grid';
 import { sampleSliceBicubic } from './weather-protocol';
 
 export const CLOUD_TILE_SIZE = 512;
@@ -155,11 +154,7 @@ function sampleHighCloud(
   y: number,
   size: number
 ): Float32Array | null {
-  const { grid, hourIdx } = field;
-  const slice = Float32Array.from(
-    grid.points,
-    (pt) => analyzePointCloudProfile(pt, hourIdx).highCloudAbove4000Pct
-  );
+  const { grid, highCloudPct: slice } = field;
   if (slice.every((v) => v <= 0)) return null;
 
   const nodes = Math.ceil(size / HIGH_CLOUD_STEP_PX) + 1;
@@ -285,10 +280,20 @@ export function resampleDem(
   return out;
 }
 
+interface TileGround {
+  groundM: Float32Array;
+  light: Float32Array;
+}
+
+/** Two megabytes each. */
+const MAX_KEPT_GROUND_TILES = 32;
+
 /** Serves the ground overlay as clouds:// tiles and owns the cloud field of the current hour. */
 export class CloudOverlayManager {
   private field: CloudField | null = null;
   private version = 0;
+  /** Ground altitude and light per tile, kept only while a video redraws the same view. */
+  private ground: Map<string, Promise<TileGround>> | null = null;
 
   constructor(private readonly demCache: DemTileCache) {}
 
@@ -303,6 +308,44 @@ export class CloudOverlayManager {
       this.version += 1;
     }
     return { field: this.field, version: this.version };
+  }
+
+  /** Turn on while the view stands still and only the clouds change, to skip repeated work. */
+  keepGround(on: boolean): void {
+    this.ground = on ? new Map() : null;
+  }
+
+  private async loadGround(z: number, x: number, y: number, signal?: AbortSignal): Promise<TileGround> {
+    const up = Math.max(0, z - DEM_MAX_ZOOM);
+    const dem = await this.demCache.getTile(z - up, x >> up, y >> up, signal);
+    return {
+      groundM: resampleDem(dem, dem.elevations, z, x, y, CLOUD_TILE_SIZE),
+      light: resampleDem(dem, reliefLight(dem), z, x, y, CLOUD_TILE_SIZE),
+    };
+  }
+
+  private getGround(z: number, x: number, y: number, signal: AbortSignal): Promise<TileGround> {
+    const store = this.ground;
+    if (!store) return this.loadGround(z, x, y, signal);
+    const key = `${z}/${x}/${y}`;
+    const kept = store.get(key);
+    if (kept) return kept;
+    // Shared by later frames, so one frame's abort signal must not end it
+    const load = this.loadGround(z, x, y);
+    if (store.size < MAX_KEPT_GROUND_TILES) {
+      store.set(key, load);
+      load.catch(() => store.delete(key));
+    }
+    return load;
+  }
+
+  /** Shows a given field, such as one between two forecast hours. */
+  show(field: CloudField): { field: CloudField; version: number } {
+    if (this.field !== field) {
+      this.field = field;
+      this.version += 1;
+    }
+    return { field, version: this.version };
   }
 
   register(): void {
@@ -330,11 +373,8 @@ export class CloudOverlayManager {
 
     let groundM: Float32Array | null = null;
     let light: Float32Array | null = null;
-    const up = Math.max(0, z - DEM_MAX_ZOOM);
     try {
-      const dem = await this.demCache.getTile(z - up, x >> up, y >> up, signal);
-      groundM = resampleDem(dem, dem.elevations, z, x, y, CLOUD_TILE_SIZE);
-      light = resampleDem(dem, reliefLight(dem), z, x, y, CLOUD_TILE_SIZE);
+      ({ groundM, light } = await this.getGround(z, x, y, signal));
     } catch (err) {
       if (signal.aborted) throw err;
       // No ground data: the overlay stays usable and treats every cloud as above the ground

@@ -2,7 +2,14 @@ import type { MapController } from '../map/map-controller';
 import type { LayerId } from '../types';
 import { VIDEO_WIDTH, VideoComposer } from './composer';
 import { startVideoEncoder, type EncodedVideo } from './encoder';
-import { framesPerStep, type VideoStep } from './timeline';
+import {
+  clockAt,
+  HOLD_FRAMES,
+  lastFrame,
+  momentAtFrame,
+  type VideoMoment,
+  type VideoStep,
+} from './timeline';
 
 export interface RenderVideoOptions {
   map: MapController;
@@ -10,9 +17,9 @@ export interface RenderVideoOptions {
   square: { x: number; y: number; size: number };
   steps: VideoStep[];
   layers: LayerId[];
-  credits: string[];
-  /** Puts the overlays on the given forecast step. Returns a warning to show with it, or ''. */
-  showStep: (step: VideoStep) => Promise<string>;
+  notes: string[];
+  /** Puts the overlays on the given moment. Returns a warning to show with it, or ''. */
+  showMoment: (moment: VideoMoment) => Promise<string>;
   onProgress: (done: number, total: number) => void;
   signal: AbortSignal;
 }
@@ -23,25 +30,28 @@ export async function renderVideo(opts: RenderVideoOptions): Promise<EncodedVide
     ['500 17px Inter', '600 25px Inter', '700 56px Inter'].map((f) => document.fonts.load(f))
   ).catch(() => undefined);
 
-  const composer = new VideoComposer(opts.layers, opts.credits);
+  const composer = new VideoComposer(opts.layers, opts.notes);
   const encoder = await startVideoEncoder(composer.canvas);
-  const hold = framesPerStep(steps.length);
+  const last = lastFrame(steps.length);
   const endCapture = map.beginCapture(VIDEO_WIDTH / square.size);
   try {
-    for (let i = 0; i < steps.length; i++) {
+    // Every frame is drawn from its own forecast state. Blending two drawn frames would be faster,
+    // but leaves a double edge around moving clouds.
+    for (let frame = 0; frame <= last; frame++) {
       signal.throwIfAborted();
-      const warning = await opts.showStep(steps[i]);
+      const moment = momentAtFrame(steps, frame);
+      const warning = await opts.showMoment(moment);
       await map.captureWhenSettled(opts.layers, signal, (canvas, scale) => {
         composer.draw(
           canvas,
           { x: square.x * scale, y: square.y * scale, size: square.size * scale },
-          steps[i],
-          steps.length > 1 ? i / (steps.length - 1) : 1,
+          clockAt(moment),
+          last > 0 ? frame / last : 1,
           warning
         );
       });
-      await encoder.hold(hold);
-      opts.onProgress(i + 1, steps.length);
+      await encoder.hold(frame === 0 || frame === last ? 1 + HOLD_FRAMES : 1);
+      opts.onProgress(frame, last);
     }
     signal.throwIfAborted();
     return await encoder.finish();

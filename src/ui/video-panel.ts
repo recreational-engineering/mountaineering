@@ -32,6 +32,10 @@ function errorText(err: unknown): string {
   return err instanceof Error && err.message ? err.message : 'Something went wrong. Please try again.';
 }
 
+function formatLeft(seconds: number): string {
+  return seconds < 55 ? `${Math.max(5, Math.ceil(seconds / 5) * 5)} s` : `${Math.ceil(seconds / 60)} min`;
+}
+
 /** Frame, lock, pick the time range, export, then download or share. */
 export class VideoPanel {
   private phase: VideoPhase = 'off';
@@ -174,7 +178,7 @@ export class VideoPanel {
     const steps = this.getSteps();
     const valid = steps.length >= 2;
     const summary = valid
-      ? `${steps.length} hourly steps, ${Math.round(videoDurationS(steps.length))} s video`
+      ? `${steps.length - 1} h of forecast, ${Math.round(videoDurationS(steps.length))} s video`
       : 'The end must be after the start.';
     this.bar.innerHTML = `
       <div class="video-fields">${field('start', 'Start')}${field('end', 'End')}</div>
@@ -217,13 +221,14 @@ export class VideoPanel {
     const mapRect = this.mapEl.getBoundingClientRect();
     const square = { x: frame.left - mapRect.left, y: frame.top - mapRect.top, size: frame.width };
 
+    let startedAt = 0;
     const abort = new AbortController();
     this.abort = abort;
     this.setPhase('exporting');
     this.modal.innerHTML = `
       <div class="video-dialog" role="dialog" aria-modal="true" aria-label="Creating video">
         <h2 class="panel-title">Creating video</h2>
-        <progress id="video-progress" max="${steps.length}" value="0"></progress>
+        <progress id="video-progress" max="1" value="0"></progress>
         <span class="video-hint" id="video-progress-text">Preparing…</span>
         <span class="video-hint">Keep this page open until it is done.</span>
         <div class="video-actions"><button type="button" class="btn" id="video-abort-btn">Cancel</button></div>
@@ -246,8 +251,15 @@ export class VideoPanel {
           if (this.abort !== abort) return;
           const bar = this.modal.querySelector<HTMLProgressElement>('#video-progress');
           const text = this.modal.querySelector<HTMLElement>('#video-progress-text');
-          if (bar) bar.value = done;
-          if (text) text.textContent = `${done} of ${total} time steps`;
+          if (bar) bar.value = done / total;
+          startedAt ||= performance.now();
+          const leftS = ((performance.now() - startedAt) / 1000 / done) * (total - done);
+          if (text) {
+            text.textContent =
+              `${Math.round((done / total) * 100)} %` +
+              // The first few frames say little about the pace
+              (done / total > 0.04 ? `, about ${formatLeft(leftS)} left` : '');
+          }
         },
         abort.signal
       );

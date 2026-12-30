@@ -1060,7 +1060,11 @@ export class MapController {
       height: `${height}px`,
     });
     this.map.setPixelRatio(pixelRatio);
+    // Fading labels would hold back every frame by the length of the fade
+    const previousFade = this.map._fadeDuration;
+    this.map._fadeDuration = 0;
     return () => {
+      this.map._fadeDuration = previousFade;
       if (previousStyle === null) el.removeAttribute('style');
       else el.setAttribute('style', previousStyle);
       this.map.setPixelRatio(previousRatio);

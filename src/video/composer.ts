@@ -1,11 +1,13 @@
+import { APP_ADDRESS, LOGO_PATHS } from '../config/brand';
 import { LAYER_LEGENDS, type LayerLegendSpec } from '../config/scales';
-import type { BasemapId, LayerId, SeasonMode } from '../types';
+import type { LayerId } from '../types';
 import type { VideoStep } from './timeline';
 
 export const VIDEO_WIDTH = 1080;
 const PAD = 36;
 const CLOCK_H = 104;
 const LEGEND_H = 78;
+const BRAND_H = 92;
 const FOOT_LINE_H = 24;
 const FONT = "Inter, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
@@ -24,30 +26,13 @@ export function parseLegendGradient(css: string): GradientStop[] {
   return stops;
 }
 
-export function buildVideoCredits(opts: {
-  basemap: BasemapId;
-  season: SeasonMode;
-  layers: LayerId[];
-  inSwitzerland: boolean;
-}): string[] {
-  const { basemap, season, layers, inSwitzerland } = opts;
-  const avalanche = layers.some((id) => id === 'avalanche-detail' || id === 'avalanche-official');
-  const credits = [
-    basemap === 'topo' ? '© OpenTopoMap (CC-BY-SA)' : '© Esri World Imagery',
-    '© OpenStreetMap contributors',
-    ...(inSwitzerland ? ['© swisstopo'] : []),
-    '© Mapterhorn',
-    '© OpenFreeMap / OpenMapTiles',
-    season === 'summer' ? '© Waymarked Trails' : '© OpenSnowMap',
-    'Weather: Open-Meteo.com (CC BY 4.0)',
-    ...(avalanche ? ['Avalanche: EAWS / Euregio (CC BY 4.0), SLF'] : []),
-  ];
-  const lines = [credits.join(' · ').replaceAll('© ', '©\u00a0')];
-  if (avalanche) {
-    lines.push('Avalanche danger is the latest bulletin available for each day. Green ≠ safe.');
+/** Safety and accuracy notes below the legend. Data credits are left out on request of the owner. */
+export function buildVideoNotes(layers: LayerId[]): string[] {
+  const notes = ['Interpolated between hourly forecasts. Planning aid only.'];
+  if (layers.some((id) => id === 'avalanche-detail' || id === 'avalanche-official')) {
+    notes.push('Latest avalanche bulletin available for each day. Green ≠ safe.');
   }
-  lines.push('Planning aid only. Check official bulletins and conditions on site.');
-  return lines;
+  return notes;
 }
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
@@ -85,22 +70,22 @@ export interface SquareCrop {
   size: number;
 }
 
-/** Draws the square map view with the date, time and legends attached below it. */
+/** Draws the square map view with the date, time, legends and app name attached below it. */
 export class VideoComposer {
   readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly legends: LayerLegendSpec[];
   private readonly footLines: string[];
 
-  constructor(layers: LayerId[], credits: string[]) {
+  constructor(layers: LayerId[], notes: string[]) {
     this.canvas = document.createElement('canvas');
     this.canvas.width = VIDEO_WIDTH;
     this.ctx = this.canvas.getContext('2d', { alpha: false })!;
     this.legends = layers.map((id) => LAYER_LEGENDS[id]);
     this.ctx.font = `500 17px ${FONT}`;
-    this.footLines = credits.flatMap((c) => wrap(this.ctx, c, VIDEO_WIDTH - 2 * PAD));
+    this.footLines = notes.flatMap((c) => wrap(this.ctx, c, VIDEO_WIDTH - 2 * PAD));
     const panelH =
-      CLOCK_H + this.legends.length * LEGEND_H + this.footLines.length * FOOT_LINE_H + 24;
+      CLOCK_H + this.legends.length * LEGEND_H + BRAND_H + this.footLines.length * FOOT_LINE_H + 24;
     // Video encoders need even dimensions
     this.canvas.height = VIDEO_WIDTH + panelH + (panelH % 2);
   }
@@ -145,6 +130,8 @@ export class VideoComposer {
       this.drawLegend(spec, y);
       y += LEGEND_H;
     }
+    this.drawBrand(y);
+    y += BRAND_H;
 
     ctx.textAlign = 'left';
     ctx.font = `500 17px ${FONT}`;
@@ -154,6 +141,29 @@ export class VideoComposer {
       ctx.fillText(line, PAD, y, W - 2 * PAD);
       y += FOOT_LINE_H;
     }
+  }
+
+  private drawBrand(y: number): void {
+    const { ctx } = this;
+    const logo = 56;
+    ctx.save();
+    ctx.translate(PAD, y + 14);
+    ctx.scale(logo / 24, logo / 24);
+    ctx.strokeStyle = '#f4f5f7';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const d of LOGO_PATHS) ctx.stroke(new Path2D(d));
+    ctx.restore();
+
+    const x = PAD + logo + 20;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#f4f5f7';
+    ctx.font = `600 25px ${FONT}`;
+    ctx.fillText('MOUNTAINEERING WEB APP', x, y + 28);
+    ctx.fillStyle = '#c3c8cf';
+    ctx.font = `500 21px ${FONT}`;
+    ctx.fillText(APP_ADDRESS, x, y + 60, VIDEO_WIDTH - PAD - x);
   }
 
   private drawLegend(spec: LayerLegendSpec, y: number): void {
