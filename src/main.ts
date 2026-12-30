@@ -12,7 +12,7 @@ import {
 } from './config/alps';
 import { setContourOnlineStatus } from './data/contour-protocol';
 import { AvalancheService } from './data/avalanche';
-import { mixCloudFields } from './data/cloud-field';
+import { mixCloudFields, type CloudField } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
@@ -25,7 +25,17 @@ import {
   listOfflinePacks,
   registerOfflineSw,
 } from './data/offline-cache';
+import {
+  bulletinPinValue,
+  cloudPinValue,
+  missingPinValue,
+  slabsPinValue,
+  slopePinValue,
+  SurfacePoint,
+  type PinValue,
+} from './data/pin-values';
 import { evaluateSlabsPoint } from './data/slabs';
+import { SLOPE_MAX_ZOOM } from './data/slope-field';
 import {
   addFavorite,
   deleteTour,
@@ -169,6 +179,8 @@ function bootstrap(): void {
   let favorites: FavoriteLocation[] = loadFavorites();
   let savedTours: SavedTour[] = loadSavedTours();
   let lastInspection: PointInspection | null = null;
+  let surfacePoint: SurfacePoint | null = null;
+  let shownClouds: CloudField | null = null;
   let tourFilters: TourAttribute[] = [];
   let selectedTourId: string | null = null;
   let selectedTourProfile: TourProfilePoint[] = [];
@@ -239,6 +251,44 @@ function bootstrap(): void {
     }, 350);
   };
 
+  /** What an active overlay shows at the pin right now. */
+  const pinValueOf = (id: LayerId, { dem, avalanche, slabs }: PointInspection): PinValue => {
+    const { status } = layers[id];
+    let isLoading = status === 'idle' || status === 'loading';
+    let value: PinValue | null = null;
+    switch (id) {
+      case 'temp':
+      case 'wind':
+      case 'precip':
+      case 'snow-height':
+      case 'snow-quality':
+        value = surfacePoint?.read(id, selectedDate, bottomBar.getPosition()) ?? null;
+        isLoading ||=
+          surfaceInFlight.size > 0 || surfaceRetryTimer !== null || (surfacePoint?.isLoading(id) ?? false);
+        break;
+      case 'cloud':
+        value = shownClouds && cloudPinValue(shownClouds, dem.lng, dem.lat, dem.elevation);
+        break;
+      case 'slope':
+        value = slopePinValue(dem.slopeDeg);
+        break;
+      case 'avalanche-detail':
+        value = slabs && !isLoading ? slabsPinValue(slabs) : null;
+        isLoading ||= !slabs;
+        break;
+      case 'avalanche-official':
+        value = avalanche && !isLoading ? bulletinPinValue(avalanche) : null;
+        break;
+    }
+    return value ?? missingPinValue(id, isLoading);
+  };
+
+  const syncPinValues = () => {
+    const inspection = lastInspection;
+    if (!inspection || videoExporting) return;
+    inspectorCard.setValues(getActiveLayerIds().map((id) => pinValueOf(id, inspection)));
+  };
+
   const syncLegends = () => {
     const ranges: LegendRanges = {};
     for (const id of visibleSurfaceLayers()) {
@@ -246,6 +296,7 @@ function bootstrap(): void {
       if (range) ranges[id] = range;
     }
     bottomBar.renderLegends(getActiveLayerIds(), ranges);
+    syncPinValues();
   };
 
   let slabsSnow: { time: string; grid: WorkerSnowGrid | null } = { time: '', grid: null };
@@ -326,6 +377,7 @@ function bootstrap(): void {
         layers[id].detail = detail;
       }
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncPinValues();
     };
     if (surfaceStore.size === 0) setStatus('loading');
 
@@ -388,9 +440,10 @@ function bootstrap(): void {
     const position = bottomBar.getPosition();
     const from = Math.floor(position);
     const clouds = cloudsAtHour(base, from);
-    mapController.setCloudField(
-      position === from ? clouds : mixCloudFields(clouds, cloudsAtHour(base, from + 1), position - from)
-    );
+    shownClouds =
+      position === from ? clouds : mixCloudFields(clouds, cloudsAtHour(base, from + 1), position - from);
+    mapController.setCloudField(shownClouds);
+    syncPinValues();
     prepareCloudDay(base);
   };
 
@@ -407,6 +460,7 @@ function bootstrap(): void {
         arrowHour = hour;
         syncWindArrows(`${selectedDate}T${String(hour).padStart(2, '0')}:00`);
       }
+      syncPinValues();
     }
     renderClouds();
   };
@@ -468,6 +522,7 @@ function bootstrap(): void {
         layers.cloud.detail = hasFiles ? 'Live' : 'Offline';
       }
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncPinValues();
     }
   };
 
@@ -517,6 +572,7 @@ function bootstrap(): void {
       layers['avalanche-detail'].status = 'error';
       layers['avalanche-detail'].detail = 'Error';
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncPinValues();
     }
   };
 
@@ -527,14 +583,18 @@ function bootstrap(): void {
 
     if (season === 'winter') {
       const regions = avalancheService.getSlabsRegionSummaries();
-      const z = Math.min(14, Math.max(12, Math.round(mapController.map.getZoom())));
+      const z = SLOPE_MAX_ZOOM;
       const { x, y } = lngLatToTilePixel(dem.lng, dem.lat, z, 512);
       const demTile = await demCache.getTile(z, x, y).catch(() => null);
       inspection.slabs = evaluateSlabsPoint({
         dem,
         bulletin: avy,
         regions,
-        weather,
+        weather: weather && {
+          ...weather,
+          snowDepthCm:
+            surfaceStore.sample('snow-height', dem.lng, dem.lat, slabsSnow.time)?.value ?? weather.snowDepthCm,
+        },
         period: getCurrentPeriod(),
         snowlineMaskEnabled: settings.snowlineMask,
         demTile,
@@ -543,6 +603,7 @@ function bootstrap(): void {
       inspection.slabs = null;
     }
 
+    if (lastInspection === inspection) syncPinValues();
     if (lastInspection === inspection && mode === 'location' && !settingsOpen) {
       inspectorCard.render(inspection, season);
     }
@@ -580,7 +641,7 @@ function bootstrap(): void {
     }
 
     const dem = await demCache
-      .samplePoint(lng, lat, Math.max(12, mapController.map.getZoom()))
+      .samplePoint(lng, lat, SLOPE_MAX_ZOOM)
       .catch(() => ({
         lng,
         lat,
@@ -606,6 +667,14 @@ function bootstrap(): void {
       category,
     };
     lastInspection = inspection;
+    surfacePoint = new SurfacePoint(
+      lng,
+      lat,
+      surfaceStore,
+      (z, x, y) => demCache.getTile(z, x, y),
+      syncPinValues
+    );
+    syncPinValues();
     inspectorCard.setExpanded(false);
     inspectorCard.render(inspection, season);
 
@@ -631,6 +700,7 @@ function bootstrap(): void {
   const clearPin = () => {
     inspectSeq++;
     lastInspection = null;
+    surfacePoint = null;
     mapController.setPin(null, null);
     inspectorCard.reset();
   };
@@ -1014,6 +1084,7 @@ function bootstrap(): void {
     bottomBar.setContinuous(layers.cloud.visible || visibleSurfaceLayers().length > 0);
 
   const layerCard = new LayerCard(layerCardMount, settings.showScale, {
+    onResetNorth: () => mapController.map.easeTo({ bearing: 0 }),
     onToggleScale: (visible) => {
       settings.showScale = visible;
       saveSettings(settings);
@@ -1337,28 +1408,15 @@ function bootstrap(): void {
   });
 
   // Map controls
-  const map3dBtn = document.getElementById('map-3d-btn')!;
-  const compassSvg = document.querySelector<SVGElement>('#map-compass-btn svg')!;
   const set3D = (enabled: boolean) => {
     settings.is3D = enabled;
     saveSettings(settings);
     mapController.set3D(enabled);
-    map3dBtn.setAttribute('aria-pressed', String(enabled));
     persistUrl();
   };
-  const syncCompass = () => {
-    compassSvg.style.transform = `rotate(${-mapController.map.getBearing()}deg)`;
-  };
-  map3dBtn.setAttribute('aria-pressed', String(settings.is3D));
-  map3dBtn.addEventListener('click', () => {
-    set3D(!settings.is3D);
-    if (settingsOpen) void renderSettingsPanel();
-  });
+  const syncCompass = () => layerCard.setBearing(mapController.map.getBearing());
   mapController.map.on('rotate', syncCompass);
   syncCompass();
-  document
-    .getElementById('map-compass-btn')!
-    .addEventListener('click', () => mapController.map.easeTo({ bearing: 0 }));
   document
     .getElementById('map-zoom-in-btn')!
     .addEventListener('click', () => mapController.map.zoomIn());

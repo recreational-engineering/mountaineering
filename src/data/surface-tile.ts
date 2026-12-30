@@ -10,6 +10,7 @@ import {
   stopsToRgba,
   TEMP_STOPS,
   windSpeedToRgba,
+  type PrecipSky,
   type Rgba,
 } from '../config/scales';
 import { metersPerPixelAtLat, tileYToLat, type DemTile } from './dem';
@@ -32,6 +33,8 @@ export const WIND_TERRAIN_SCALE_M = 150;
 const STATS_STEP = 4;
 /** Blocks per tile edge for the min/max shown in the legend. */
 export const STATS_BLOCKS = 8;
+
+export const needsTerrain = (layer: SurfaceLayerId): boolean => layer === 'temp' || layer === 'wind';
 
 export type DemLoader = (z: number, x: number, y: number) => Promise<DemTile>;
 
@@ -60,7 +63,7 @@ export async function loadTerrainWindow(
   loadDem: DemLoader,
   size = SURFACE_TILE_SIZE
 ): Promise<TerrainWindow | null> {
-  if (layer !== 'temp' && layer !== 'wind') return null;
+  if (!needsTerrain(layer)) return null;
 
   const metersPerPixel = metersPerPixelAtLat(tileYToLat(y + 0.5, z), z, size);
   const halo = layer === 'wind' ? windHaloPixels(metersPerPixel) : 0;
@@ -304,15 +307,26 @@ function blendDay(day: SurfaceDay, data: Float32Array, parts: number, part: numb
   return t === 0 ? read(h0) : read(h0) * (1 - t) + read(h0 + 1) * t;
 }
 
-/** Color of a precipitation pixel. The shader in `surface-ground-layer.ts` does the same. */
-export function precipColorAt(day: SurfaceDay, hour: number, px: number, py: number): Rgba {
+export function precipSkyAt(day: SurfaceDay, hour: number, px: number, py: number): PrecipSky {
   const sky = (part: number) => blendDay(day, day.sky!, SKY_FIELDS.length, part, hour, px, py);
-  return precipSkyToRgba({
+  return {
     mmh: blendDay(day, day.values, 1, 0, hour, px, py),
     cloudPct: sky(0),
     snowMmh: sky(1),
     lightning: sky(2),
-  });
+  };
+}
+
+/** Color of a precipitation pixel. The shader in `surface-ground-layer.ts` does the same. */
+export function precipColorAt(day: SurfaceDay, hour: number, px: number, py: number): Rgba {
+  return precipSkyToRgba(precipSkyAt(day, hour, px, py));
+}
+
+/** Direction the wind comes from at a pixel, before the terrain; NaN where there is no forecast. */
+export function windFromDegAt(day: SurfaceDay, hour: number, px: number, py: number): number {
+  if (!day.windFrom) return NaN;
+  const part = (k: number) => blendDay(day, day.windFrom!, 2, k, hour, px, py);
+  return (Math.atan2(part(0), part(1)) * 180) / Math.PI;
 }
 
 /**
@@ -327,15 +341,13 @@ export function surfaceValueAt(
   py: number
 ): number {
   const { layer, values, windFrom } = day;
-  const blend = (data: Float32Array, parts = 1, part = 0) => blendDay(day, data, parts, part, hour, px, py);
-
-  const v = blend(values);
+  const v = blendDay(day, values, 1, 0, hour, px, py);
   if (layer === 'temp') {
     if (!terrain) return NaN;
     return v - LAPSE_C_PER_M * terrain.elevations[(py + terrain.halo) * (terrain.size + 2 * terrain.halo) + px + terrain.halo];
   }
   if (!windFrom || !terrain) return v;
-  const deg = (Math.atan2(blend(windFrom, 2, 0), blend(windFrom, 2, 1)) * 180) / Math.PI;
+  const deg = windFromDegAt(day, hour, px, py);
   return Number.isNaN(deg) ? v : v * windTerrainFactor(terrain, px, py, deg);
 }
 

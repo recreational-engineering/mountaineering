@@ -11,13 +11,13 @@ const OUT_SIZE = 256;
 /**
  * Coarse terrain is smoother, so it shows gentler slopes than the same mountain has in detail.
  * These factors for the tangent of the slope make up for it. They were measured on terrain tiles at
- * Zugspitze, Innsbruck, Kitzsteinhorn, Matterhorn and in the Dolomites, where they differ by at
- * most 0.02 for the slope and 0.04 for the avalanche layer. Each entry doubles the pixel size.
+ * Zugspitze, Innsbruck, Kitzsteinhorn, Matterhorn and in the Dolomites. Between these places they
+ * differ by about 0.03 up to 50 m per pixel and by up to 0.1 above. Each entry doubles the pixel size.
  */
 const FINEST_M = 6.7;
-const SLOPE_GAIN = [1, 1.025, 1.06, 1.11, 1.17, 1.24];
+const SLOPE_GAIN = [1, 1.025, 1.06, 1.14, 1.25, 1.43];
 /** For the steepest part within 40 m, compared with pixels of 13 m. */
-const STEEPEST_GAIN = [1, 1, 1.05, 1.21, 1.28, 1.36];
+const STEEPEST_GAIN = [1, 1, 1.05, 1.21, 1.28, 1.4, 1.65];
 
 function gainAt(table: number[], metersPerPixel: number): number {
   const at = Math.max(0, Math.min(table.length - 1, Math.log2(metersPerPixel / FINEST_M)));

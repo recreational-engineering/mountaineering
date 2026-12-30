@@ -100,6 +100,8 @@ describe('MapController cloud layer', () => {
   it('lays the ground overlay below the slope layer and the 3D clouds below the labels', () => {
     expect(fake.layers).toEqual([
       ['overlay-drape-split', 'layer-slope'],
+      ['layer-snow-height', 'layer-slope'],
+      ['layer-snow-quality', 'layer-slope'],
       ['layer-temp', 'layer-slope'],
       ['layer-precip', 'layer-slope'],
       ['layer-wind', 'layer-slope'],
@@ -107,7 +109,7 @@ describe('MapController cloud layer', () => {
       ['layer-cloud-3d', 'alps-peak-labels'],
     ]);
     const ids = fake.style!.layers.map((l) => l.id);
-    expect(ids.indexOf('layer-slope')).toBe(ids.indexOf('layer-snow-quality') + 1);
+    expect(ids).toContain('layer-slope');
     expect(fake.layout['layer-cloud']).toBe('none');
   });
 

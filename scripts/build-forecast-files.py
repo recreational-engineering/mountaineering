@@ -84,8 +84,10 @@ PLACES = (
     ('Innsbruck', 47.2692, 11.4041),
     ('Aachensee', 47.4567, 11.7072),
     ('Kitzsteinhorn', 47.1881, 12.6875),
-    ('Matterhorn', 45.9763, 7.6586),
+    ('Matterhorn', 45.9766, 7.6585),
 )
+# Warning regions of these places and the files that hold their bulletins
+REGIONS = {'DE-BY-30': 'DE-BY', 'AT-07-14-04': 'AT-07', 'AT-07-04-02': 'AT-07', 'AT-05-10': 'AT-05', 'CH-4222': 'CH'}
 CHECK_HOURS = (6, 12, 18)
 # Forecast points kept on each side of a place, on every level
 CHECK_POINTS = 7
@@ -274,6 +276,13 @@ def coarser(fine):
             weight += known * (wj * wi)
     out = total / np.maximum(weight, 1)
     return np.where(np.isnan(fine[..., ::2, ::2]), np.nan, out).astype(np.float32)
+
+
+def coarser_quality(fine):
+    """A score of 0 means that there is no snow. It must not lower the score of the snow next to it."""
+    share = coarser(np.where(np.isnan(fine), np.nan, fine > 0))
+    score = coarser(fine) / np.maximum(share, 0.01)
+    return np.where(share >= 0.5, score, np.where(np.isnan(share), np.nan, 0)).astype(np.float32)
 
 
 def codes_of(values):
@@ -524,7 +533,7 @@ class Forecast:
             finest = FINEST if has_fine else FINEST - 1
             for level in reversed(LEVELS):
                 if level < FINEST:
-                    day = {k: coarser(v) for k, v in day.items()}
+                    day = {k: coarser_quality(v) if k == 'quality' else coarser(v) for k, v in day.items()}
                 if level <= finest:
                     write_level(f'{out_dir}/{date}', level, day)
                 if level == CLOUD_LEVEL:
@@ -552,11 +561,11 @@ class Forecast:
             ground = coarser(ground)
         save(path, cloud_bytes(ground, covers, np.stack([s for s, _ in steps], axis=1)))
 
-    def write_check(self, out_dir, path):
+    def write_check(self, out_dir, path, day_index=1):
         """Raw values around some places, and the files with which the app draws these places."""
         with open(f'{out_dir}/index.json') as f:
             index = json.load(f)
-        day = index['days'][1]
+        day = index['days'][day_index]
         date = datetime.fromisoformat(day['date']).date()
         hours = local_hours(date)
         start = local_hours(datetime.fromisoformat(index['days'][0]['date']).date())[0]
@@ -573,10 +582,14 @@ class Forecast:
                             files[key] = tile_near_places(f'{out_dir}/{key}', level, tx, ty)
             checks = []
             for h in CHECK_HOURS:
-                cells = []
+                cells, around = [], []
                 for model, _, run in self.sources(hours[h]):
                     cells += raw_cells(model, run, hours[h], lat, lng, 9)
-                checks.append({'hour': h, 'cells': cells})
+                    # The cloud raster averages over about 7 km. Every model gets the same number of cells.
+                    each = 1 if model is self.wide else 4
+                    wide = raw_cells(model, run, hours[h], lat, lng, 36 * each)[::each]
+                    around += [[c['low'], c['mid'], c['high']] for c in wide]
+                checks.append({'hour': h, 'cells': cells, 'cloudsAround': around})
             history = []
             moment = start - timedelta(hours=HISTORY_H)
             while moment <= hours[12]:
@@ -589,8 +602,30 @@ class Forecast:
                 moment += timedelta(hours=1)
             places.append({'name': name, 'lat': lat, 'lng': lng, 'checks': checks, 'history': history})
         with open(path, 'w') as f:
-            json.dump({'index': index, 'date': str(date), 'places': places, 'files': files}, f)
+            json.dump({
+                'index': index, 'date': str(date), 'places': places, 'bulletins': fetch_bulletins(), 'files': files,
+            }, f)
             f.write('\n')
+
+
+def fetch_bulletins():
+    """Untouched avalanche bulletins of the regions around the places, by region group."""
+    today = datetime.now(UTC).date()
+    out = {}
+    for region, group in REGIONS.items():
+        for date in (today, today - timedelta(days=1)):
+            url = f'https://static.avalanche.report/eaws_bulletins/{date}/{date}-{group}.json'
+            try:
+                with urlopen(url, timeout=30) as res:
+                    bulletins = json.load(res)['bulletins']
+            except (OSError, ValueError, KeyError) as err:
+                print(f'::warning::No avalanche bulletin of {group} for {date}: {err}', flush=True)
+                continue
+            found = [b for b in bulletins if region in [r.get('regionID') for r in b.get('regions', [])]]
+            if found:
+                out.setdefault(group, []).extend(b for b in found if b not in out.get(group, []))
+                break
+    return out
 
 
 def near_places(level, first_col, first_row, cols, rows):
@@ -617,7 +652,8 @@ def unpacked(path):
 def tile_near_places(path, level, x, y):
     """A tile with "no value" far from the places, which keeps the check small."""
     data = unpacked(path)
-    keep = near_places(level, x * TILE, y * TILE, TILE, TILE)
+    # The coarsest level is the overview that the app always holds in full
+    keep = near_places(level, x * TILE, y * TILE, TILE, TILE) | (level == LEVELS[0])
     data[2:].reshape(-1, TILE, TILE)[:, ~keep] = 0
     return trimmed(data)
 

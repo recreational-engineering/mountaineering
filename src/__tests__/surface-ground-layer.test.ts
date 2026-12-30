@@ -12,6 +12,7 @@ import {
   SurfaceWeatherStore,
 } from '../data/surface-weather';
 import { dayTexels, SurfaceGroundLayer } from '../map/surface-ground-layer';
+import type { WeatherGrid, WeatherGridPoint } from '../types';
 import { tileAt } from './cloud-fixtures';
 import { fakeGl } from './fake-gl';
 
@@ -59,6 +60,9 @@ beforeEach(() => {
   store = new SurfaceWeatherStore();
   addPoints(store, ALPS_WEATHER_BBOX, OVERVIEW_LEVEL);
   addPoints(store, around(0.2), 5);
+  const snow = (base: number) => Float32Array.from(TIMES, (_, h) => base + 25 * Math.sin(h * 0.7));
+  const point = { snowDepthCm: snow(120), snowQuality: snow(50) } as WeatherGridPoint;
+  store.setGrid({ bbox: ALPS_WEATHER_BBOX, cols: 2, rows: 2, times: TIMES, points: [point, point, point, point] } as WeatherGrid);
 });
 
 describe('a day of forecast', () => {

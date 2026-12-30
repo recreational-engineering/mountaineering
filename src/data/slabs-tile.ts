@@ -17,8 +17,6 @@ export const SLABS_HALO = 10;
 const TILE_SIZE = SLABS_TILE_SIZE;
 const HALO = SLABS_HALO;
 const PADDED_SIZE = TILE_SIZE + HALO * 2;
-const COARSE_STEP = 16;
-const COARSE_GRID = TILE_SIZE / COARSE_STEP + 1; // 17x17
 const BORDER_MARGIN_DEG = 0.03;
 
 export interface SlabsTile {
@@ -28,10 +26,24 @@ export interface SlabsTile {
   minVal: number;
   maxVal: number;
   hasData: boolean;
+  /** Drawn exposure score per pixel, 0 where nothing is drawn. */
+  scores: Float32Array;
 }
 
 /** Bulletin values on a coarse mesh over the tile. */
-export type SlabsMesh = Array<BlendedSlabsInputs | null>;
+export interface SlabsMesh {
+  /** Pixels between two mesh points. */
+  step: number;
+  /** Mesh points per edge. */
+  pts: number;
+  points: Array<BlendedSlabsInputs | null>;
+}
+
+/**
+ * Two regions blend over about 3 km at their border. Mesh points at most about 1 km apart follow
+ * that at every zoom, so the border does not get wider when the map zooms out.
+ */
+const meshStep = (z: number) => Math.max(2, Math.min(16, 2 ** (z - 7)));
 
 function tileXToLng(x: number, z: number): number {
   return (x / Math.pow(2, z)) * 360 - 180;
@@ -103,15 +115,16 @@ export function slabsMeshForTile(
     return null;
   }
 
-  // Evaluate blended bulletin inputs on a 17x17 coarse grid covering the tile
-  const coarse: Array<BlendedSlabsInputs | null> = new Array(COARSE_GRID * COARSE_GRID);
+  const step = meshStep(z);
+  const pts = TILE_SIZE / step + 1;
+  const points: SlabsMesh['points'] = new Array(pts * pts);
   let anyCoarseHit = false;
-  for (let cy = 0; cy < COARSE_GRID; cy++) {
-    const lat = tileYToLat(y + (cy * COARSE_STEP) / TILE_SIZE, z);
-    for (let cx = 0; cx < COARSE_GRID; cx++) {
-      const lng = tileXToLng(x + (cx * COARSE_STEP) / TILE_SIZE, z);
+  for (let cy = 0; cy < pts; cy++) {
+    const lat = tileYToLat(y + (cy * step) / TILE_SIZE, z);
+    for (let cx = 0; cx < pts; cx++) {
+      const lng = tileXToLng(x + (cx * step) / TILE_SIZE, z);
       const b = blendRegionsAtPoint(matchingRegions, lng, lat, period);
-      coarse[cy * COARSE_GRID + cx] = b;
+      points[cy * pts + cx] = b;
       if (b) anyCoarseHit = true;
     }
   }
@@ -119,18 +132,19 @@ export function slabsMeshForTile(
   if (!anyCoarseHit) {
     return null;
   }
-  return coarse;
+  return { step, pts, points };
 }
 
 /** Draws a tile from the bulletin and its terrain, which reaches SLABS_HALO pixels beyond the tile. */
 export function drawSlabsTile(
-  coarse: SlabsMesh,
+  mesh: SlabsMesh,
   padded: Float32Array,
   z: number,
   x: number,
   y: number,
   snowGrid: WorkerSnowGrid | null
 ): SlabsTile {
+  const { step, pts, points: coarse } = mesh;
   const west = tileXToLng(x, z);
   const east = tileXToLng(x + 1, z);
   const north = tileYToLat(y, z);
@@ -197,6 +211,7 @@ export function drawSlabsTile(
 
   const outSize = TILE_SIZE;
   const rgba = new Uint8ClampedArray(outSize * outSize * 4);
+  const scores = new Float32Array(outSize * outSize);
   let minVal = Infinity;
   let maxVal = -Infinity;
   let hasData = false;
@@ -204,21 +219,21 @@ export function drawSlabsTile(
   for (let oy = 0; oy < outSize; oy++) {
     const py = oy;
     const gy = py + HALO;
-    const cy0 = py >> 4; // Math.floor(py / 16)
-    const ty = (py & 15) / COARSE_STEP;
+    const cy0 = Math.floor(py / step);
+    const ty = (py % step) / step;
     const lat = south + (north - south) * (1 - (py + 0.5) / TILE_SIZE);
     const outRow = oy * outSize;
     const gyRow = gy * PADDED_SIZE;
 
     for (let ox = 0; ox < outSize; ox++) {
       const px = ox;
-      const cx0 = px >> 4;
-      const tx = (px & 15) / COARSE_STEP;
+      const cx0 = Math.floor(px / step);
+      const tx = (px % step) / step;
 
-      const c00 = coarse[cy0 * COARSE_GRID + cx0];
-      const c10 = coarse[cy0 * COARSE_GRID + cx0 + 1];
-      const c01 = coarse[(cy0 + 1) * COARSE_GRID + cx0];
-      const c11 = coarse[(cy0 + 1) * COARSE_GRID + cx0 + 1];
+      const c00 = coarse[cy0 * pts + cx0];
+      const c10 = coarse[cy0 * pts + cx0 + 1];
+      const c01 = coarse[(cy0 + 1) * pts + cx0];
+      const c11 = coarse[(cy0 + 1) * pts + cx0 + 1];
 
       if (!c00 && !c10 && !c01 && !c11) continue;
 
@@ -345,6 +360,7 @@ export function drawSlabsTile(
         rgba[p + 1] = g;
         rgba[p + 2] = b;
         rgba[p + 3] = a;
+        scores[outRow + ox] = slabs.exposureScore;
 
         if (slabs.exposureScore < minVal) minVal = slabs.exposureScore;
         if (slabs.exposureScore > maxVal) maxVal = slabs.exposureScore;
@@ -360,5 +376,6 @@ export function drawSlabsTile(
     minVal: hasData ? minVal : 0,
     maxVal: hasData ? maxVal : 0,
     hasData,
+    scores,
   };
 }

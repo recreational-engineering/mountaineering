@@ -533,6 +533,14 @@ export class SurfaceWeatherStore {
     };
     const mixAt = (corners: Float32Array[], w: number[], h: number) =>
       corners[0][h] * w[0] + corners[1][h] * w[1] + corners[2][h] * w[2] + corners[3][h] * w[3];
+    /** A score of 0 means no snow. It ends the snow there, but does not lower the score next to it. */
+    const mixQuality = (corners: Float32Array[], w: number[], h: number) => {
+      const sum = mixAt(corners, w, h);
+      if (!(sum > 0)) return sum;
+      const share = w.reduce((a, wc, c) => a + (corners[c][h] > 0 ? wc : 0), 0);
+      return share >= 0.5 ? sum / share : 0;
+    };
+    const mixValue = layer === 'snow-quality' ? mixQuality : mixAt;
     const inside = (x: number, y: number) => x >= 0 && y >= 0 && x <= LATTICE_COLS && y <= LATTICE_ROWS;
 
     return {
@@ -551,7 +559,7 @@ export class SurfaceWeatherStore {
             if (!cell) continue;
             const corners = cell.corners.map((d) => d.values);
             for (let h = 0; h < DAY_STEPS; h++) {
-              const v = mixAt(corners, cell.w, h);
+              const v = mixValue(corners, cell.w, h);
               if (Number.isNaN(v)) continue;
               out[h] = Number.isNaN(out[h]) ? v : out[h] + (v - out[h]) * cell.share;
             }
@@ -794,7 +802,7 @@ export class SurfaceWeatherStore {
     if (todo.length > 0 && !failed) {
       void putKvRecord(KV_PASSIVE_KEY, this.serialize());
     }
-    if (failed && this.nodes.size === 0 && retryInMs === null) {
+    if (failed && this.nodes.size === 0 && this.files.size === 0 && retryInMs === null) {
       throw new Error('Forecast unavailable');
     }
     return { complete: !failed && retryInMs === null, retryInMs };

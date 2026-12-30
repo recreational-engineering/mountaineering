@@ -19,8 +19,9 @@ afterEach(() => {
 });
 
 /** A slider 214 px wide with a 14 px handle, so the handle travels 200 px from x = 107. */
-function setup(options: { scrolls?: boolean; step?: string } = {}) {
-  vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '14px' }));
+function setup(options: { scrolls?: boolean; step?: string; thumb?: number } = {}) {
+  const thumb = options.thumb ?? 14;
+  vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => `${thumb}px` }));
   const input = Object.assign(new EventTarget(), {
     value: '50',
     min: '0',
@@ -65,6 +66,18 @@ describe('dragging a slider with a finger', () => {
     send('pointermove', 265);
     send('pointerup', 265);
     expect(log).toEqual(['input 60', 'input 70', 'change 70']);
+  });
+
+  it('gives a thin handle the same room for the finger', () => {
+    const { log, send } = setup({ thumb: 4 });
+    send('pointerdown', 227); // 20 px beside the handle at 207
+    send('pointermove', 248);
+    send('pointerup', 248);
+    expect(log).toEqual(['input 60', 'change 60']);
+    log.length = 0;
+    send('pointerdown', 238); // 10 px beside it: a tap there changes nothing
+    send('pointerup', 238);
+    expect(log).toEqual([]);
   });
 
   it('goes to the finger at once far from the handle', () => {
@@ -187,6 +200,7 @@ describe('layer card', () => {
               textContent: '',
               checked: false,
               classes,
+              style: {},
               classList: {
                 toggle: (name: string, on: boolean) => (on ? classes.add(name) : classes.delete(name)),
               },
@@ -207,6 +221,7 @@ describe('layer card', () => {
       onChangeOpacity: vi.fn(),
       onToggleSnowlineMask: vi.fn(),
       onToggleScale: vi.fn(),
+      onResetNorth: vi.fn(),
     });
     card.sync('winter', 'topo', layers, true);
     container.querySelector('#layer-card-toggle').dispatchEvent(new Event('click'));

@@ -119,9 +119,12 @@ function undoDifferences(bytes: Uint8Array, offset: number, planes: number, poin
   }
 }
 
-/** Finest level a zoom needs so that two points are at most about 8 pixels apart. */
+/**
+ * Finest level a zoom needs so that two points are at most about 4 pixels apart. From zoom 8 on it
+ * is always the finest one, so zooming changes nothing at all there.
+ */
 export function fileLevelForZoom(zoom: number): number {
-  return Math.max(COARSEST_FILE_LEVEL, Math.min(FINEST_LEVEL, Math.floor(zoom) - 2));
+  return Math.max(COARSEST_FILE_LEVEL, Math.min(FINEST_LEVEL, Math.floor(zoom) - 1));
 }
 
 function tilesIn(bbox: Bbox, date: string, level: number): FileTileId[] {
@@ -143,23 +146,28 @@ function tilesIn(bbox: Bbox, date: string, level: number): FileTileId[] {
   return out;
 }
 
+/** Pixels to load around the centre: wider than the screen, so that a small pan shows nothing new. */
+function reachPx(): number {
+  const { innerWidth = 1600, innerHeight = 900 } = globalThis as { innerWidth?: number; innerHeight?: number };
+  return Math.min(800, Math.max(innerWidth, innerHeight) * 0.75);
+}
+
 /**
  * Tiles for a camera position, coarse ones first. They depend on the map centre and the zoom step
  * alone, so tilting or turning the map loads nothing.
  */
 export function fileTilesForView(center: [number, number], zoom: number, date: string, finest: number): FileTileId[][] {
   const around = (z: number, level: number) => {
-    // Wider than most screens, so that a small pan shows nothing new
-    const halfLng = (360 / (512 * 2 ** z)) * 800;
+    const halfLng = (360 / (512 * 2 ** z)) * reachPx();
     const halfLat = halfLng * 0.5;
     return tilesIn([center[0] - halfLng, center[1] - halfLat, center[0] + halfLng, center[1] + halfLat], date, level);
   };
   const wanted = fileLevelForZoom(zoom);
   const level = Math.min(finest, wanted);
-  const step = Math.max(wanted + 2, Math.floor(zoom));
+  const step = Math.max(wanted + 1, Math.floor(zoom));
   const sets = [tilesIn(ALPS_WEATHER_BBOX, date, COARSEST_FILE_LEVEL)];
   // Towards the horizon of a tilted view the points may be further apart
-  if (level - 2 > COARSEST_FILE_LEVEL) sets.push(around(wanted, level - 2));
+  if (level - 2 > COARSEST_FILE_LEVEL) sets.push(around(step - 2, level - 2));
   if (level > COARSEST_FILE_LEVEL) sets.push(around(step, level));
   return sets;
 }

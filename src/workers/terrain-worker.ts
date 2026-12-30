@@ -450,8 +450,10 @@ async function renderSlabs(z: number, x: number, y: number, reqId: number): Prom
   if (!mesh) return emptyRawTile();
   const padded = await buildPaddedElevationGrid(z, x, y, reqId);
   if (cancelledIds.has(reqId)) throw new Error('Aborted');
-  const tile = drawSlabsTile(mesh, padded, z, x, y, snowlineMaskEnabled ? snowGrid : null);
-  return { ...tile, rgba: tile.rgba?.buffer ?? null };
+  const { rgba, width, height, minVal, maxVal, hasData } = drawSlabsTile(
+    mesh, padded, z, x, y, snowlineMaskEnabled ? snowGrid : null
+  );
+  return { rgba: rgba?.buffer ?? null, width, height, minVal, maxVal, hasData };
 }
 
 interface RenderJob {
