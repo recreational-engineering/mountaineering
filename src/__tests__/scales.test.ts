@@ -5,7 +5,9 @@ import {
   cloudTotalToRgba,
   dangerStringToLevel,
   groundTempToRgba,
-  precipitationToRgba,
+  LAYER_LEGENDS,
+  LIGHTNING_RGBA,
+  precipSkyToRgba,
   slabsExposureToRgba,
   slopeAngleToRgba,
   snowHeightToRgba,
@@ -43,16 +45,74 @@ describe('Spec color scales & thresholds', () => {
     expect(hot[0]).toBeGreaterThan(hot[2]);
   });
 
-  it('wind and precipitation map weak/none=green to strong=red', () => {
+  it('wind maps weak=green to strong=red', () => {
     const calm = windSpeedToRgba(2);
     const storm = windSpeedToRgba(85);
     expect(calm[1]).toBeGreaterThan(calm[0]);
     expect(storm[0]).toBeGreaterThan(storm[1]);
+  });
 
-    const dry = precipitationToRgba(0);
-    const heavy = precipitationToRgba(12);
-    expect(dry[1]).toBeGreaterThan(dry[0]);
-    expect(heavy[0]).toBeGreaterThan(heavy[1]);
+  describe('precipitation shows the sky, rain, snow and lightning', () => {
+    const dry = { mmh: 0, cloudPct: 0, snowMmh: 0, lightning: 0 };
+    const at = (v: Partial<typeof dry>) => precipSkyToRgba({ ...dry, ...v });
+    const purple = ([r, g, b]: number[]) => r > g + 60 && b > g + 60;
+    const hex = (c: number[]) => `#${c.slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+
+    it('is green under sun and orange under cloud', () => {
+      const [r, g, b] = at({ cloudPct: 10 });
+      expect(g).toBeGreaterThan(Math.max(r, b) + 60);
+      const [cr, cg, cb] = at({ cloudPct: 95 });
+      expect(cr).toBeGreaterThan(cg + 60);
+      expect(cg).toBeGreaterThan(cb + 60);
+      expect(at({ cloudPct: 95, lightning: 1 })).toEqual(at({ cloudPct: 95 }));
+    });
+
+    it('is red in rain and blue in snow, darker with every step of water per hour', () => {
+      for (const snowing of [false, true]) {
+        const steps = [0.1, 1, 2.5, 5, 10, 20].map((mmh) =>
+          at({ mmh, snowMmh: snowing ? mmh : 0, cloudPct: 100 })
+        );
+        steps.forEach((c, i) => {
+          const [main, other] = snowing ? [c[2], c[0]] : [c[0], c[2]];
+          expect(main).toBeGreaterThan(other + 50);
+          if (i > 0) expect(c[0] + c[1] + c[2]).toBeLessThan(steps[i - 1][0] + steps[i - 1][1] + steps[i - 1][2]);
+        });
+      }
+    });
+
+    it('is purple only where lightning can occur together with rain or snow', () => {
+      expect(at({ mmh: 3, cloudPct: 90, lightning: 1 })).toEqual(LIGHTNING_RGBA);
+      expect(at({ mmh: 3, snowMmh: 3, cloudPct: 90, lightning: 1 })).toEqual(LIGHTNING_RGBA);
+      for (const mmh of [0, 0.02, 0.05, 0.08, 0.1, 0.5, 2, 6, 25]) {
+        for (let share = 0; share <= 1; share += 0.05) {
+          for (const cloudPct of [0, 50, 100]) {
+            const c = at({ mmh, snowMmh: mmh * share, cloudPct, lightning: 0.4 });
+            expect(purple(c), `${mmh} mm/h, snow ${share}, cloud ${cloudPct}: ${c}`).toBe(false);
+          }
+        }
+      }
+    });
+
+    it('draws nothing without a value, never a clear sky', () => {
+      expect(at({ mmh: NaN })[3]).toBe(0);
+      expect(at({ cloudPct: NaN })[3]).toBe(0);
+      expect(at({ mmh: 2, cloudPct: NaN, snowMmh: NaN, lightning: NaN })[3]).toBeGreaterThan(200);
+    });
+
+    it('has a legend made of the colors on the map', () => {
+      const css = LAYER_LEGENDS.precip.gradientCss;
+      const drawn = [
+        at({}),
+        at({ cloudPct: 100 }),
+        at({ mmh: 0.1 }),
+        at({ mmh: 20 }),
+        at({ mmh: 0.1, snowMmh: 0.1 }),
+        at({ mmh: 20, snowMmh: 20 }),
+        at({ mmh: 1, lightning: 1 }),
+      ];
+      for (const c of drawn) expect(css).toContain(hex(c));
+      expect(LAYER_LEGENDS.precip.segments!.map((s) => s.label)).toEqual(['Sun', 'Cloud', 'Rain', 'Snow', 'Lightning']);
+    });
   });
 
   it('cloud ground colors are equally strong and easy to tell apart', () => {

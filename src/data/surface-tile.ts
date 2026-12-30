@@ -1,6 +1,10 @@
 import {
   groundTempToRgba,
-  precipitationToRgba,
+  precipSkyToRgba,
+  RAIN_STOPS,
+  SKY_STOPS,
+  SNOW_STOPS,
+  stopsToRgba,
   windSpeedToRgba,
   type Rgba,
 } from '../config/scales';
@@ -194,10 +198,14 @@ function buildTable(min: number, max: number, colorFn: (v: number) => Rgba): Col
   return { min, scale: (COLOR_TABLE_SIZE - 1) / (max - min), rgba };
 }
 
+/** Tables only the precipitation layer needs besides its rain colors. Same order as in the shader. */
+export const SNOW_TABLE = buildTable(0, 20, (v) => stopsToRgba(v, SNOW_STOPS));
+export const SKY_TABLE = buildTable(0, 100, (v) => stopsToRgba(v, SKY_STOPS));
+
 export const COLOR_TABLES: Record<SurfaceLayerId, ColorTable> = {
   temp: buildTable(-20, 30, groundTempToRgba),
   wind: buildTable(0, 100, windSpeedToRgba),
-  precip: buildTable(0, 20, precipitationToRgba),
+  precip: buildTable(0, 20, (v) => stopsToRgba(v, RAIN_STOPS)),
 };
 
 /**
@@ -215,7 +223,11 @@ export interface SurfaceDay {
   values: Float32Array;
   /** East and north part of where the wind comes from, in the same order. Only for wind. */
   windFrom: Float32Array | null;
+  /** Cloud cover (%), snow (mm of water per hour) and lightning (0 to 1). Only for precipitation. */
+  sky: Float32Array | null;
 }
+
+const SKY_FIELDS = ['cloud', 'snow', 'lightning'] as const;
 
 export function buildSurfaceDay(params: {
   layer: SurfaceLayerId;
@@ -236,6 +248,8 @@ export function buildSurfaceDay(params: {
   const values = new Float32Array(pts * pts * DAY_STEPS);
   const windFrom = layer === 'wind' ? new Float32Array(pts * pts * DAY_STEPS * 2) : null;
   const sampler = store.daySampler(layer, date);
+  const sky = layer === 'precip' ? new Float32Array(pts * pts * DAY_STEPS * SKY_FIELDS.length) : null;
+  const skySamplers = sky && SKY_FIELDS.map((field) => store.daySampler(field, date));
   const n = 2 ** z;
   for (let j = 0; j < pts; j++) {
     const lat = tileYToLat(y + (j * fieldStep) / size, z);
@@ -243,6 +257,7 @@ export function buildSurfaceDay(params: {
       const lng = ((x + (i * fieldStep) / size) / n) * 360 - 180;
       const day = sampler.values(lng, lat);
       const wind = windFrom && sampler.windFrom(lng, lat);
+      const skyDays = skySamplers?.map((s) => s.values(lng, lat));
       for (let h = 0; h < DAY_STEPS; h++) {
         const at = (h * pts + j) * pts + i;
         values[at] = day[h];
@@ -250,15 +265,48 @@ export function buildSurfaceDay(params: {
           windFrom[at * 2] = wind[h * 2];
           windFrom[at * 2 + 1] = wind[h * 2 + 1];
         }
+        if (sky && skyDays) {
+          for (let k = 0; k < SKY_FIELDS.length; k++) sky[at * SKY_FIELDS.length + k] = skyDays[k][h];
+        }
       }
     }
   }
-  return { layer, date, size, fieldStep, pts, values, windFrom };
+  return { layer, date, size, fieldStep, pts, values, windFrom, sky };
 }
 
 /** Position in a day (0 to 24 hours) of a time ("YYYY-MM-DDTHH:MM", with seconds or not). */
 export function hourOfDay(time: string): number {
   return Number(time.slice(11, 13)) + Number(time.slice(14, 16)) / 60 + (Number(time.slice(17, 19)) || 0) / 3600;
+}
+
+/** Blends one part of a day's mesh in space and time. */
+function blendDay(day: SurfaceDay, data: Float32Array, parts: number, part: number, hour: number, px: number, py: number): number {
+  const { fieldStep, pts } = day;
+  const h0 = Math.floor(hour);
+  const t = hour - h0;
+  const fi = (px + 0.5) / fieldStep;
+  const fj = (py + 0.5) / fieldStep;
+  const i0 = Math.floor(fi);
+  const j0 = Math.floor(fj);
+  const tx = fi - i0;
+  const ty = fj - j0;
+  const read = (h: number) => {
+    const a = (h * pts + j0) * pts + i0;
+    const v = (point: number) => data[point * parts + part];
+    return (v(a) * (1 - tx) + v(a + 1) * tx) * (1 - ty) + (v(a + pts) * (1 - tx) + v(a + pts + 1) * tx) * ty;
+  };
+  return t === 0 ? read(h0) : read(h0) * (1 - t) + read(h0 + 1) * t;
+}
+
+/** Color of a precipitation pixel. The shader in `surface-ground-layer.ts` does the same. */
+export function precipColorAt(day: SurfaceDay, hour: number, px: number, py: number): Rgba {
+  const sky = (part: number) => blendDay(day, day.sky!, SKY_FIELDS.length, part, hour, px, py);
+  return precipSkyToRgba({
+    mmh: blendDay(day, day.values, 1, 0, hour, px, py),
+    cloudPct: sky(0),
+    snowMmh: sky(1),
+    lightning: sky(2),
+  });
 }
 
 /**
@@ -272,24 +320,8 @@ export function surfaceValueAt(
   px: number,
   py: number
 ): number {
-  const { layer, fieldStep, pts, values, windFrom } = day;
-  const h0 = Math.floor(hour);
-  const t = hour - h0;
-  const fi = (px + 0.5) / fieldStep;
-  const fj = (py + 0.5) / fieldStep;
-  const i0 = Math.floor(fi);
-  const j0 = Math.floor(fj);
-  const tx = fi - i0;
-  const ty = fj - j0;
-  const read = (data: Float32Array, parts: number, part: number, h: number) => {
-    const a = (h * pts + j0) * pts + i0;
-    const v = (point: number) => data[point * parts + part];
-    return (v(a) * (1 - tx) + v(a + 1) * tx) * (1 - ty) + (v(a + pts) * (1 - tx) + v(a + pts + 1) * tx) * ty;
-  };
-  const blend = (data: Float32Array, parts = 1, part = 0) => {
-    const v = read(data, parts, part, h0);
-    return t === 0 ? v : v * (1 - t) + read(data, parts, part, h0 + 1) * t;
-  };
+  const { layer, values, windFrom } = day;
+  const blend = (data: Float32Array, parts = 1, part = 0) => blendDay(day, data, parts, part, hour, px, py);
 
   const v = blend(values);
   if (layer === 'temp') {
@@ -357,6 +389,10 @@ export function renderSurfaceTile(params: {
       const p = py * size + px;
       const v = (values[p] = surfaceValueAt(day, terrain, hour, px, py));
       if (Number.isNaN(v)) continue;
+      if (day.sky) {
+        rgba.set(precipColorAt(day, hour, px, py), p * 4);
+        continue;
+      }
       const c = Math.max(0, Math.min(COLOR_TABLE_SIZE - 1, Math.round((v - table.min) * table.scale))) * 4;
       rgba.set(table.rgba.subarray(c, c + 4), p * 4);
     }

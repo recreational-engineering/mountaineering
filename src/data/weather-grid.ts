@@ -1,7 +1,6 @@
 import { ALPS_WEATHER_BBOX, formatLocalDate } from '../config/alps';
 import {
   groundTempToRgba,
-  precipitationToRgba,
   snowHeightToRgba,
   snowQualityToRgba,
   windSpeedToRgba,
@@ -1337,7 +1336,7 @@ export class WeatherService {
   }
 
   renderLayer(
-    layer: Exclude<WeatherLayerId, 'cloud'>,
+    layer: Exclude<WeatherLayerId, 'cloud' | 'precip'>,
     hourIdx: number,
     gridOverride?: WeatherGrid | null
   ): RenderedWeatherOverlay | null {
@@ -1351,9 +1350,6 @@ export class WeatherService {
         break;
       case 'temp':
         dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.groundTempC, groundTempToRgba);
-        break;
-      case 'precip':
-        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.precipMm, precipitationToRgba);
         break;
       case 'snow-height':
         dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.snowDepthCm, snowHeightToRgba);

@@ -206,9 +206,22 @@ export class VideoComposer {
     ctx.fillStyle = grad;
     ctx.fillRect(x, y + 8, w, 24);
 
-    const labels = [spec.lowLabel, spec.midLabel ?? '', spec.highLabel];
     ctx.fillStyle = '#c3c8cf';
     ctx.font = `600 21px ${FONT}`;
+    if (spec.segments) {
+      const total = spec.segments.reduce((sum, s) => sum + s.weight, 0);
+      let from = x;
+      for (const s of spec.segments) {
+        const width = (w * s.weight) / total;
+        const label = s.ends ? `${s.label} ${s.ends[0]}–${s.ends[1]}` : s.label;
+        ctx.textAlign = 'center';
+        ctx.fillText(label, from + width / 2, y + 50, width - 6);
+        from += width;
+      }
+      return;
+    }
+
+    const labels = [spec.lowLabel, spec.midLabel ?? '', spec.highLabel];
     // Clouds have three solid classes, so each label sits under its own block
     const centred = spec.id === 'cloud';
     labels.forEach((label, i) => {

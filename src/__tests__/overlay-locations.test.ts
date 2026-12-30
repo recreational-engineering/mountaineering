@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groundTempToRgba, precipitationToRgba, windSpeedToRgba } from '../config/scales';
+import { groundTempToRgba, precipSkyToRgba, windSpeedToRgba } from '../config/scales';
 import { lngLatToTilePixel, type DemTile } from '../data/dem';
 import { loadTerrainWindow, renderSurfaceTile, windTerrainFactor } from '../data/surface-tile';
 import {
@@ -151,7 +151,12 @@ describe.each(fixture.locations)('Overlay at $name matches the raw forecast', (l
   });
 
   it('paints the legend color of the value it draws', async () => {
-    const scale = { temp: groundTempToRgba, precip: precipitationToRgba, wind: windSpeedToRgba };
+    const store = storeFor(loc);
+    const read = (field: 'cloud' | 'snow' | 'lightning') =>
+      store.sample(field, loc.lng, loc.lat, time)?.value ?? NaN;
+    const precipColor = (mmh: number) =>
+      precipSkyToRgba({ mmh, cloudPct: read('cloud'), snowMmh: read('snow'), lightning: read('lightning') });
+    const scale = { temp: groundTempToRgba, precip: precipColor, wind: windSpeedToRgba };
     for (const layer of ['temp', 'precip', 'wind'] as const) {
       const got = await drawn(loc, layer, 14, loc);
       scale[layer](got.value).forEach((c, i) => {

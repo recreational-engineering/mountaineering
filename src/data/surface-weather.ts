@@ -24,6 +24,9 @@ export function isSurfaceLayer(id: string): id is SurfaceLayerId {
   return (SURFACE_LAYERS as readonly string[]).includes(id);
 }
 
+/** Everything a point of the forecast can be sampled for. */
+export type SurfaceField = SurfaceLayerId | 'cloud' | 'snow' | 'lightning';
+
 type Bbox = [number, number, number, number];
 
 /**
@@ -52,7 +55,7 @@ const EXPIRE_AFTER_MS = 3 * 60 * 60 * 1000;
 const FORECAST_DAYS = 5;
 
 const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
-const KV_PASSIVE_KEY = 'weather:surface:v1';
+const KV_PASSIVE_KEY = 'weather:surface:v2';
 export const KV_SURFACE_PACK_PREFIX = 'weather:surfacepack:';
 
 const HOURLY = [
@@ -61,6 +64,10 @@ const HOURLY = [
   'precipitation',
   'wind_speed_10m',
   'wind_direction_10m',
+  'cloud_cover',
+  'snowfall',
+  'weather_code',
+  'cape',
 ] as const;
 
 export interface SurfaceNode {
@@ -70,6 +77,12 @@ export interface SurfaceNode {
   precipMm: Float32Array;
   windKmh: Float32Array;
   windFromDeg: Float32Array;
+  /** The next three are missing in offline packs saved before they were added. */
+  cloudPct?: Float32Array;
+  /** Snow as mm of water per hour, contained in `precipMm`. */
+  snowMm?: Float32Array;
+  /** 1 where lightning can occur, else 0. */
+  lightning?: Float32Array;
   fetchedAt: number;
 }
 
@@ -104,10 +117,20 @@ function toSeries(
   return out;
 }
 
+/** Open-Meteo reports snowfall in cm and counts 0.7 cm for each mm of water. */
+const SNOW_CM_PER_MM = 0.7;
+/** WMO codes from 95 on are thunderstorms. */
+const THUNDERSTORM_CODE = 95;
+/** Energy for thunderclouds (J/kg) from which Open-Meteo itself calls rain a convective shower. */
+const LIGHTNING_CAPE = 800;
+
 export function parseSurfaceNode(raw: RawSurfaceResponse, fetchedAt: number): SurfaceNode | null {
   const times = raw.hourly?.time;
   if (!times || times.length === 0 || !Number.isFinite(raw.elevation)) return null;
   const h = raw.hourly!;
+  const snowCm = toSeries(h.snowfall, times.length);
+  const code = toSeries(h.weather_code, times.length);
+  const cape = toSeries(h.cape, times.length);
   return {
     elevation: raw.elevation as number,
     times,
@@ -115,8 +138,32 @@ export function parseSurfaceNode(raw: RawSurfaceResponse, fetchedAt: number): Su
     precipMm: toSeries(h.precipitation, times.length),
     windKmh: toSeries(h.wind_speed_10m, times.length),
     windFromDeg: toSeries(h.wind_direction_10m, times.length),
+    cloudPct: toSeries(h.cloud_cover, times.length),
+    snowMm: snowCm.map((cm) => cm / SNOW_CM_PER_MM),
+    lightning: code.map((c, i) =>
+      Number.isNaN(c) && Number.isNaN(cape[i])
+        ? NaN
+        : Number(c >= THUNDERSTORM_CODE || cape[i] >= LIGHTNING_CAPE)
+    ),
     fetchedAt,
   };
+}
+
+function seriesOf(node: SurfaceNode, field: SurfaceField): Float32Array | undefined {
+  switch (field) {
+    case 'temp':
+      return node.groundTempC;
+    case 'wind':
+      return node.windKmh;
+    case 'precip':
+      return node.precipMm;
+    case 'cloud':
+      return node.cloudPct;
+    case 'snow':
+      return node.snowMm;
+    case 'lightning':
+      return node.lightning;
+  }
 }
 
 const nodeKey = (x: number, y: number) => y * (LATTICE_COLS + 1) + x;
@@ -277,13 +324,13 @@ export class SurfaceWeatherStore {
     return map.get(time.slice(0, 13)) ?? -1;
   }
 
-  private nodeValue(layer: SurfaceLayerId, x: number, y: number, time: string): number {
+  private nodeValue(layer: SurfaceField, x: number, y: number, time: string): number {
     const node = this.nodes.get(nodeKey(x, y));
     if (!this.usable(node)) return NaN;
     const at = this.locate(node.times, time);
     if (!at) return NaN;
-    const series =
-      layer === 'temp' ? node.groundTempC : layer === 'wind' ? node.windKmh : node.precipMm;
+    const series = seriesOf(node, layer);
+    if (!series) return NaN;
     const value =
       at.t === 0 ? series[at.i] : series[at.i] + (series[at.next] - series[at.i]) * at.t;
     return layer === 'temp' ? value + LAPSE_C_PER_M * node.elevation : value;
@@ -315,7 +362,7 @@ export class SurfaceWeatherStore {
    * Forecast at a position from the finest points loaded there, fading into the
    * coarser level where a detailed area ends. Independent of the map zoom.
    */
-  sample(layer: SurfaceLayerId, lng: number, lat: number, time: string): SurfaceSample | null {
+  sample(layer: SurfaceField, lng: number, lat: number, time: string): SurfaceSample | null {
     const { x, y } = lngLatToLattice(lng, lat);
     if (x < 0 || y < 0 || x > LATTICE_COLS || y > LATTICE_ROWS) return null;
 
@@ -354,7 +401,7 @@ export class SurfaceWeatherStore {
   }
 
   /** Reads a whole day at once, much faster than `sample` hour by hour. For one use, not to be kept. */
-  daySampler(layer: SurfaceLayerId, date: string): DaySampler {
+  daySampler(layer: SurfaceField, date: string): DaySampler {
     const start = Date.parse(`${date}T00:00Z`);
     const hours = Array.from({ length: DAY_STEPS }, (_, h) =>
       new Date(start + h * 3_600_000).toISOString().slice(0, 13)
@@ -369,13 +416,12 @@ export class SurfaceWeatherStore {
       if (this.usable(node)) {
         const make = () => new Float32Array(DAY_STEPS).fill(NaN);
         day = { values: make(), east: make(), north: make() };
-        const series =
-          layer === 'temp' ? node.groundTempC : layer === 'wind' ? node.windKmh : node.precipMm;
+        const series = seriesOf(node, layer);
         const offset = layer === 'temp' ? LAPSE_C_PER_M * node.elevation : 0;
         for (let h = 0; h < DAY_STEPS; h++) {
           const i = this.indexOfHour(node.times, hours[h]);
           if (i < 0) continue;
-          day.values[h] = series[i] + offset;
+          day.values[h] = series ? series[i] + offset : NaN;
           const rad = (node.windFromDeg[i] * Math.PI) / 180;
           const strength = node.windKmh[i] < 0.1 ? 0.1 : node.windKmh[i];
           day.east[h] = strength * Math.sin(rad);

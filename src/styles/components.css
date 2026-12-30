@@ -671,6 +671,24 @@ input[type='range']::-moz-range-thumb {
   color: var(--warn);
 }
 
+.colorbar-segments {
+  display: flex;
+  gap: 6px;
+  flex: 1 1 460px;
+  width: 460px;
+}
+
+.colorbar-segment {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 0 auto;
+}
+
+.colorbar-segment .colorbar-labels {
+  gap: 4px;
+}
+
 .colorbar-cloud-modes {
   display: grid;
   grid-template-columns: repeat(3, minmax(74px, auto));
@@ -1401,6 +1419,7 @@ body.video-mode .wp-marker {
   }
 
   .colorbar-track-wrap,
+  .colorbar-segments,
   .colorbar-cloud-modes {
     order: 3;
     flex: 1 0 100%;
