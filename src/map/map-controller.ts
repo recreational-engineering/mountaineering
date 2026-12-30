@@ -28,6 +28,7 @@ import {
 } from '../data/cloud-overlay';
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
+import { SURFACE_MAX_ZOOM, SURFACE_TILE_SIZE } from '../data/surface-tile';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { WeatherProtocolManager } from '../data/weather-protocol';
 import { isDeviceOnline } from '../platform/ios';
@@ -296,22 +297,22 @@ export class MapController {
         'weather-wind': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/wind/{z}/{x}/{y}`],
-          tileSize: 512,
-          maxzoom: 13,
+          tileSize: SURFACE_TILE_SIZE,
+          maxzoom: SURFACE_MAX_ZOOM,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-temp': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/temp/{z}/{x}/{y}`],
-          tileSize: 512,
-          maxzoom: 13,
+          tileSize: SURFACE_TILE_SIZE,
+          maxzoom: SURFACE_MAX_ZOOM,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-precip': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/precip/{z}/{x}/{y}`],
-          tileSize: 512,
-          maxzoom: 13,
+          tileSize: SURFACE_TILE_SIZE,
+          maxzoom: SURFACE_MAX_ZOOM,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-snow-height': {
@@ -417,21 +418,21 @@ export class MapController {
           type: 'raster',
           source: 'weather-temp',
           layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.55, 'raster-fade-duration': 0 },
+          paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
         },
         {
           id: 'layer-precip',
           type: 'raster',
           source: 'weather-precip',
           layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.62, 'raster-fade-duration': 0 },
+          paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
         },
         {
           id: 'layer-wind',
           type: 'raster',
           source: 'weather-wind',
           layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.58, 'raster-fade-duration': 0 },
+          paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
         },
         {
           id: 'layer-cloud',
@@ -900,15 +901,18 @@ export class MapController {
     this.whenReady(() => this.syncWeatherSourceVersion('cloud'));
   }
 
-  setWeatherVectors(vectors: {
-    snowLabels: GeoJsonFeatureCollection;
-    windArrows: GeoJsonFeatureCollection;
-  }): void {
+  setSnowLabels(fc: GeoJsonFeatureCollection): void {
+    this.setGeoJson('snow-labels', fc);
+  }
+
+  setWindArrows(fc: GeoJsonFeatureCollection): void {
+    this.setGeoJson('wind-arrows', fc);
+  }
+
+  private setGeoJson(sourceId: string, fc: GeoJsonFeatureCollection): void {
     this.whenReady(() => {
-      const lblSrc = this.map.getSource('snow-labels') as GeoJSONSource | undefined;
-      lblSrc?.setData(vectors.snowLabels as unknown as Parameters<GeoJSONSource['setData']>[0]);
-      const arrowSrc = this.map.getSource('wind-arrows') as GeoJSONSource | undefined;
-      arrowSrc?.setData(vectors.windArrows as unknown as Parameters<GeoJSONSource['setData']>[0]);
+      const src = this.map.getSource(sourceId) as GeoJSONSource | undefined;
+      src?.setData(fc as unknown as Parameters<GeoJSONSource['setData']>[0]);
     });
   }
 

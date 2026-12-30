@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { computeGridViewportRange, WeatherService } from '../data/weather-grid';
+import { DemTileCache } from '../data/dem';
+import { SurfaceWeatherStore } from '../data/surface-weather';
 import {
   renderWeatherTileRgba,
   WeatherProtocolManager,
-  type RasterWeatherLayerId,
+  type GridTileLayerId,
 } from '../data/weather-protocol';
 import type { WeatherGrid, WeatherGridPoint } from '../types';
 
@@ -97,7 +99,7 @@ const INNSBRUCK_TILE = { z: 8, x: 135, y: 89 };
 const OUTSIDE_TILE = { z: 8, x: 60, y: 95 };
 
 describe('renderWeatherTileRgba (weather:// protocol)', () => {
-  it('renders visible RGBA pixels for all raster weather layers inside the Alps', () => {
+  it('renders visible RGBA pixels for all grid-based weather layers inside the Alps', () => {
     const baseGrid = makeUniformGrid('base', ALPS_WEATHER_BBOX, {
       cloudTotal: 85,
       cloud850: 0,
@@ -110,13 +112,7 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
       snowQuality: 78,
     });
 
-    const layers: RasterWeatherLayerId[] = [
-      'wind',
-      'temp',
-      'precip',
-      'snow-height',
-      'snow-quality',
-    ];
+    const layers: GridTileLayerId[] = ['snow-height', 'snow-quality'];
 
     for (const layer of layers) {
       const res = renderWeatherTileRgba({
@@ -138,12 +134,12 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
   });
 
   it('falls back seamlessly from refinedGrid to baseGrid outside refinedGrid bbox', () => {
-    const baseGrid = makeUniformGrid('base', ALPS_WEATHER_BBOX, { wind: 15 });
-    const refinedGrid = makeUniformGrid('refined', [11.0, 47.1, 11.6, 47.5], { wind: 75 });
+    const baseGrid = makeUniformGrid('base', ALPS_WEATHER_BBOX, { snowDepthCm: 15 });
+    const refinedGrid = makeUniformGrid('refined', [11.0, 47.1, 11.6, 47.5], { snowDepthCm: 175 });
 
     // Tile covering Innsbruck spans both inside refinedGrid and outside refinedGrid (in baseGrid)
     const res = renderWeatherTileRgba({
-      layer: 'wind',
+      layer: 'snow-height',
       ...INNSBRUCK_TILE,
       tileSize: 32,
       baseGrid,
@@ -163,7 +159,7 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
   it('returns hasVisible=false for tiles outside the Alps bbox', () => {
     const baseGrid = makeUniformGrid('base', ALPS_WEATHER_BBOX, { wind: 40 });
     const res = renderWeatherTileRgba({
-      layer: 'wind',
+      layer: 'snow-height',
       ...OUTSIDE_TILE,
       tileSize: 16,
       baseGrid,
@@ -201,7 +197,7 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
   });
 
   it('WeatherProtocolManager increments version only when grid or hour changes', () => {
-    const mgr = new WeatherProtocolManager();
+    const mgr = new WeatherProtocolManager(new SurfaceWeatherStore(), new DemTileCache());
     const grid = makeUniformGrid('base', ALPS_WEATHER_BBOX, { wind: 20 });
 
     const v1 = mgr.updateState(grid, null, 0);

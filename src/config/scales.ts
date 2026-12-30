@@ -39,6 +39,18 @@ function interpolateStops(value: number, stops: ColorStop[]): Rgba {
   return last.color;
 }
 
+/** Legend gradient built from the map's own color stops, so the two cannot drift apart. */
+function stopsToGradientCss(stops: ColorStop[], spacing: 'value' | 'even'): string {
+  const first = stops[0].value;
+  const span = stops[stops.length - 1].value - first;
+  const parts = stops.map((s, i) => {
+    const t = spacing === 'value' ? (s.value - first) / span : i / (stops.length - 1);
+    const hex = s.color.slice(0, 3).map((c) => c.toString(16).padStart(2, '0')).join('');
+    return `#${hex} ${Math.round(t * 1000) / 10}%`;
+  });
+  return `linear-gradient(90deg, ${parts.join(', ')})`;
+}
+
 // 1. Cloud Cover — Unified Single Mode:
 // - Green draped overlay: open sky, i.e. no cloud vertically above that piece of ground
 // - Translucent grey 3D cloud models (rendered separately): clouds between ground and 4000 m
@@ -83,27 +95,34 @@ export function cloudGroundRgba(below3dCloud: boolean, highCloudPct: number): Rg
 }
 
 // 2. Wind Strength — green (weak) -> yellow -> orange -> red (strong)
-const WIND_STOPS: ColorStop[] = [
-  { value: 0, color: [34, 197, 94, 70] },
-  { value: 15, color: [74, 222, 128, 130] },
-  { value: 30, color: [250, 204, 21, 175] },
-  { value: 50, color: [249, 115, 22, 205] },
-  { value: 75, color: [239, 68, 68, 225] },
-  { value: 100, color: [153, 27, 27, 240] },
+// Stops are closest together below 50 km/h, where most tour decisions are made.
+export const WIND_STOPS: ColorStop[] = [
+  { value: 0, color: [22, 163, 74, 190] },
+  { value: 10, color: [132, 204, 22, 195] },
+  { value: 20, color: [250, 204, 21, 205] },
+  { value: 35, color: [249, 115, 22, 215] },
+  { value: 55, color: [239, 68, 68, 225] },
+  { value: 80, color: [185, 28, 28, 235] },
+  { value: 100, color: [127, 29, 29, 240] },
 ];
 
 export function windSpeedToRgba(kmh: number): Rgba {
   return interpolateStops(Math.max(0, kmh), WIND_STOPS);
 }
 
-// 3. Ground Temperature — blue (cold) -> cyan -> neutral -> orange -> red (hot)
-const TEMP_STOPS: ColorStop[] = [
-  { value: -20, color: [30, 58, 138, 225] },
-  { value: -10, color: [37, 99, 235, 200] },
-  { value: 0, color: [96, 165, 250, 175] },
-  { value: 8, color: [226, 232, 240, 125] },
-  { value: 18, color: [251, 146, 60, 185] },
-  { value: 30, color: [220, 38, 38, 225] },
+// 3. Ground Temperature — blue (cold) -> red (hot), with a clear break at 0 °C
+export const TEMP_STOPS: ColorStop[] = [
+  { value: -20, color: [30, 27, 110, 225] },
+  { value: -14, color: [30, 64, 175, 220] },
+  { value: -9, color: [37, 99, 235, 215] },
+  { value: -5, color: [56, 160, 248, 210] },
+  { value: -2, color: [125, 211, 252, 205] },
+  { value: 0, color: [224, 242, 254, 200] },
+  { value: 1, color: [254, 243, 199, 200] },
+  { value: 5, color: [253, 200, 90, 205] },
+  { value: 10, color: [251, 146, 60, 210] },
+  { value: 18, color: [234, 88, 12, 220] },
+  { value: 30, color: [185, 28, 28, 230] },
 ];
 
 export function groundTempToRgba(tempC: number): Rgba {
@@ -111,13 +130,16 @@ export function groundTempToRgba(tempC: number): Rgba {
 }
 
 // 4. Precipitation — green (none) -> yellow -> orange -> red (strong)
-const PRECIP_STOPS: ColorStop[] = [
-  { value: 0, color: [34, 197, 94, 42] },
-  { value: 0.2, color: [74, 222, 128, 115] },
-  { value: 1.5, color: [250, 204, 21, 170] },
-  { value: 4.0, color: [249, 115, 22, 205] },
-  { value: 10.0, color: [220, 38, 38, 230] },
-  { value: 20.0, color: [153, 27, 27, 242] },
+// Dry terrain stays visibly green; light rain and snow already leave the green range.
+export const PRECIP_STOPS: ColorStop[] = [
+  { value: 0, color: [22, 163, 74, 150] },
+  { value: 0.1, color: [101, 200, 60, 175] },
+  { value: 0.5, color: [190, 215, 30, 195] },
+  { value: 1, color: [250, 204, 21, 205] },
+  { value: 2.5, color: [249, 115, 22, 215] },
+  { value: 5, color: [239, 68, 68, 225] },
+  { value: 10, color: [185, 28, 28, 235] },
+  { value: 20, color: [127, 29, 29, 242] },
 ];
 
 export function precipitationToRgba(mmh: number): Rgba {
@@ -276,8 +298,7 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'wind',
     title: 'Wind',
     unit: 'km/h',
-    gradientCss:
-      'linear-gradient(90deg, #22c55e 0%, #4ade80 15%, #facc15 30%, #f97316 50%, #ef4444 75%, #991b1b 100%)',
+    gradientCss: stopsToGradientCss(WIND_STOPS, 'value'),
     lowLabel: '0',
     midLabel: '50',
     highLabel: '100+ km/h',
@@ -286,8 +307,7 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'temp',
     title: 'Ground Temp',
     unit: '°C',
-    gradientCss:
-      'linear-gradient(90deg, #1e3a8a 0%, #2563eb 20%, #60a5fa 40%, #e2e8f0 56%, #fb923c 76%, #dc2626 100%)',
+    gradientCss: stopsToGradientCss(TEMP_STOPS, 'value'),
     lowLabel: '-20°C',
     midLabel: '+5°C',
     highLabel: '+30°C',
@@ -296,10 +316,9 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'precip',
     title: 'Precipitation',
     unit: 'mm/h',
-    gradientCss:
-      'linear-gradient(90deg, #22c55e 0%, #4ade80 12%, #facc15 30%, #f97316 50%, #dc2626 78%, #991b1b 100%)',
+    gradientCss: stopsToGradientCss(PRECIP_STOPS, 'even'),
     lowLabel: '0',
-    midLabel: '4',
+    midLabel: '1–2.5',
     highLabel: '20+ mm/h',
   },
   'avalanche-detail': {
