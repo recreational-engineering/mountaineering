@@ -1,6 +1,7 @@
 import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { isDeviceOnline } from '../platform/ios';
 import type { WeatherGrid, WeatherGridPoint } from '../types';
+import { ForecastFiles } from './forecast-files';
 import { buildCloudField, layersOfColumn, type CloudField, type CloudLayers } from './cloud-field';
 import { getKvRecord, KV_CLOUD_PACK_PREFIX, listKvByPrefix, putKvRecord } from './offline-store';
 import {
@@ -31,6 +32,8 @@ const MAX_STORED_NODES = 1500;
 const REFRESH_AFTER_MS = 60 * 60 * 1000;
 const EXPIRE_AFTER_MS = 3 * 60 * 60 * 1000;
 const KV_KEY = 'weather:cloud:v2';
+/** A cloud file that failed to load is asked for again after this time. */
+const FILE_RETRY_MS = 8000;
 const NO_VALUE = 255;
 /** A whole day (1.3 MB per hour), so that the time slider moves through it without rebuilding. */
 const MAX_KEPT_FIELDS = 26;
@@ -135,10 +138,17 @@ export class CloudForecastStore {
   private failed = false;
   private stale = false;
   private version = 1;
-  private cache: { base: WeatherGrid; version: number; fields: Map<string, CloudField> } | null = null;
+  private cache: { base: WeatherGrid | null; version: number; fields: Map<string, CloudField> } | null = null;
+
+  constructor(private readonly files = new ForecastFiles()) {}
 
   getVersion(): number {
-    return this.version;
+    return this.version + this.files.getCloudVersion();
+  }
+
+  /** Whether the published files hold the clouds of a day. They are the same at every zoom. */
+  hasFiles(date: string): boolean {
+    return this.files.cloudColumns(date, 0) !== null;
   }
 
   /** Loads everything again with the next view. The clouds stay up until it arrives. */
@@ -156,9 +166,10 @@ export class CloudForecastStore {
   }
 
   /** The clouds at a forecast hour (`YYYY-MM-DDTHH`...). The same object as long as nothing new arrived. */
-  getField(base: WeatherGrid, time: string): CloudField {
-    if (this.cache?.base !== base || this.cache.version !== this.version) {
-      this.cache = { base, version: this.version, fields: new Map() };
+  getField(base: WeatherGrid | null, time: string): CloudField {
+    const version = this.getVersion();
+    if (this.cache?.base !== base || this.cache.version !== version) {
+      this.cache = { base, version, fields: new Map() };
     }
     const { fields } = this.cache;
     const hour = time.slice(0, 13);
@@ -179,7 +190,20 @@ export class CloudForecastStore {
     return map.get(hour) ?? -1;
   }
 
-  private build(base: WeatherGrid, hour: string): CloudField {
+  private build(base: WeatherGrid | null, hour: string): CloudField {
+    const column = this.files.cloudColumns(hour.slice(0, 10), Number(hour.slice(11, 13)));
+    if (column) {
+      return buildCloudField([
+        {
+          step: 1,
+          at: (col, row) => {
+            const forecast = column(col, row);
+            return forecast && layersOfColumn(forecast);
+          },
+        },
+      ]);
+    }
+    if (!base) throw new Error(`No cloud forecast for ${hour}`);
     const baseIdx = Math.max(0, this.indexOfHour(base.times, hour));
     const fromBase = (pick: (pt: WeatherGridPoint) => Float32Array, x: number, y: number) => {
       const { lng, lat } = latticeToLngLat(x, y);
@@ -250,8 +274,18 @@ export class CloudForecastStore {
     return buildCloudField(levels);
   }
 
-  /** Loads the points for a camera position, skipping everything already held. */
-  async ensureView(center: [number, number], zoom: number): Promise<EnsureResult> {
+  /**
+   * Loads the clouds of some days. Where there are no files for them, loads the points for a camera
+   * position instead, skipping everything already held.
+   */
+  async ensureView(center: [number, number], zoom: number, dates: string[] = []): Promise<EnsureResult> {
+    await this.files.refresh();
+    if (dates.length > 0 && dates.every((d) => this.files.finestLevel(d) !== null)) {
+      this.files.keepClouds(dates.length);
+      let complete = true;
+      for (const date of dates) complete = (await this.files.loadClouds(date)) && complete;
+      return { complete, retryInMs: complete ? null : FILE_RETRY_MS };
+    }
     await this.restore();
     if (this.stale) {
       this.stale = false;
@@ -262,6 +296,9 @@ export class CloudForecastStore {
 
   /** Stores the points of an offline area together with its overview. */
   async prefetchPack(bbox: Bbox, packId: string): Promise<boolean> {
+    // The files of the area, clouds included, are stored together with the other overlays
+    await this.files.refresh();
+    if (this.files.hasForecast()) return true;
     await this.restore();
     let level = FINEST_CLOUD_LEVEL;
     while (level > OVERVIEW_LEVEL && nodesForView(bbox, level).length > 200) level--;

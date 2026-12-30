@@ -18,10 +18,10 @@ This repository uses a strict separation between human requirements and agent im
 - **High-Res 2D/3D Alps Map**: a dark topo map drawn from OpenFreeMap vector tiles with contour lines from the terrain data, or Esri World Imagery + Swisstopo SWISSIMAGE aerial tiles, over high-resolution Mapterhorn Terrarium 3D terrain. Names are never part of an image, so they turn and tilt with the map.
 - **Pistes, Lifts & Peaks**: all downhill, cross-country and ski-touring routes and all passenger lifts of the Alps from OpenStreetMap, bundled as vector tiles in `public/ski/`. Marked hiking routes are in `public/hiking/`. Knolls in the valley (less than 300 m above the lowest ground within 2.5 km, or barely above their surroundings) are left out, so valleys show town names only.
 - **Slope Angle Layer**: Real-time client-side Horn 3×3 gradient calculation rendered via custom `slope://` MapLibre protocol (`30–35°`, `35–40°`, `40–45°`, `≥45°`).
-- **Snow Height Layer**: Live & 48h forecasted snow depth (`cm`) interpolated from Open-Meteo with numeric callouts.
+- **Snow Height Layer**: Live & 48h forecasted snow depth (`cm`) from the prepared 1–2 km forecast with numeric callouts.
 - **Avalanche Risk Layer**: Live CAAMLv6 bulletins across the Alps mapped onto official `CC0-1.0` EAWS micro-region polygons with elevation bands, avalanche problems, and aspect rose.
 - **Cloud Cover Layer**: Live & 48h forecasted cloud cover (`Total`, `Low`, `Mid`, `High`).
-- **Wind, Ground Temperature & Precipitation Layers**: Open-Meteo forecast points on one fixed Alps-wide grid that refines from ~50 km to ~1 km as you zoom in, so zooming adds detail without changing values already shown. The legend shows the lowest and highest value in view.
+- **Wind, Ground Temperature & Precipitation Layers**: One forecast for every zoom level, with points about 1 km apart for the first 33 hours and 2 km after that. Coarser views show averages of the same data, and from zoom 8 on the points do not change at all. The legend shows the lowest and highest value in view.
   - *Temperature* is the air 2 m above the ground, computed for the altitude of every terrain pixel (~3 m at zoom 15) with the same 6.5 °C/km height adjustment Open-Meteo uses. The model's surface temperature is not used: it stays near 0 °C under snow.
   - *Wind* is the forecast weighted by terrain (windward and ridge faster, lee and hollow slower) after Liston & Elder (2006). Tapping the map shows the unadjusted point forecast.
   - *Precipitation* shows the sky where it is dry (green sun, orange cloud), rain in red and snow in blue, darker with more water per hour, and purple where lightning can occur with it (forecast thunderstorm, or CAPE from 800 J/kg). It is the forecast itself at up to ~1–2 km. Forecast models carry no finer precipitation detail, so none is drawn.
@@ -42,6 +42,22 @@ npm test
 npm run build
 VITE_BASE_PATH=/mountaineering/ npm run build
 ```
+
+### Forecast Files
+`python scripts/build-forecast-files.py <folder>/forecast <check.json>` prepares the files that the app reads from `forecast/` next to `index.html` (packages: `scripts/requirements-forecast.txt`). It takes MeteoSwiss ICON-CH1 and ICON-CH2, and DWD ICON-EU for the altitude of clouds, from Open-Meteo's public archive. Without these files, or where they end (east of about 16.5° E), the app asks the Open-Meteo API for single points.
+
+`omfiles`, which reads the archive, is licensed under GPL-2.0-only. It runs only in this script and is not part of the app.
+
+The deployment runs every 3 hours and prepares new files. It publishes them only if all overlay checks pass with their raw data, and keeps the last checked forecast if the weather services cannot be reached.
+
+GitHub pauses scheduled runs after 60 days without a commit. After 30 quiet days, `scripts/refresh-test-data.sh` therefore commits the latest checked forecast to `main` as new test data.
+
+### Overlay Checks
+Both run with `npm test`, and a failure blocks publishing:
+- `overlay-zoom.test.ts` zooms in and out at five places, on a desktop and a phone screen, and compares what every overlay draws.
+- `overlay-raw-data.test.ts` compares every overlay at these places with untouched model cells, terrain heights and avalanche bulletins from `fixtures/forecast-check.json` (the second output of the script above) and `fixtures/terrain.json`.
+
+A new overlay needs an entry in both, or the type check fails.
 
 ### Refreshing Bundled Pistes, Lifts, Peaks and Hiking Routes
 
@@ -64,7 +80,7 @@ The repository includes a native **Capacitor 8 + Swift Package Manager** Xcode p
 
 - **100% On-Device Computation**: Terrain slope angle (Horn 3×3), SLABS-1LR dry-slab exposure (Web Worker with DEM tile halo), snow quality, point elevation/aspect inspection, GPX route profiles, tour ranking, and local Alpine POI search all execute directly on the iPhone.
 - **Strict Network-First → Cache Fallback**: When online, tiles (`mtcache://`), Open-Meteo forecasts, and EAWS avalanche bulletins are always fetched live from the network first and copied into on-device **IndexedDB** (`mt-offline-db`) as a passive fallback. Only when offline (or if a live request fails/times out) does the app read from downloaded packs or fallback cache. When connectivity returns, live weather and avalanche bulletins refresh automatically.
-- **Explicit Offline Downloads**: In **Tour Mode**, tap **Download Offline Map** on a selected tour to pin its basemap (plus Swisstopo aerial images for Satellite in Switzerland), Terrarium DEM tiles with a `+1` cardinal halo, high-resolution weather forecast, and winter avalanche bulletins. In **Settings → iOS & Offline Maps (On-Device)**, you can also download the current map area (optionally including both Topo & Satellite), inspect/update/delete packs, or clear only the passive fallback cache.
+- **Explicit Offline Downloads**: In **Tour Mode**, tap **Download Offline Map** on a selected tour to pin its basemap (plus Swisstopo aerial images for Satellite in Switzerland), Terrarium DEM tiles with a `+1` cardinal halo, high-resolution weather forecast, and winter avalanche bulletins. In **Settings → Offline maps**, you can also download the current map area (Topo, and Satellite unless switched off). Every zoom level is saved whole, down to single paths and buildings for an area up to about 20 x 30 km, and the app itself opens without internet after one visit, inspect/update/delete packs, or clear only the passive fallback cache.
 - **On-Device GPS & GPX Share**: Uses native CoreLocation (`@capacitor/geolocation`) to display your live position offline and the iOS Share Sheet (`@capacitor/filesystem` + `@capacitor/share`) for exporting `.gpx` tracks.
 
 ### Build & Run on iPhone / Simulator (macOS + Xcode)
@@ -84,6 +100,7 @@ In Xcode, select your Apple ID / Signing Team under **App → Signing & Capabili
 - **Basemaps, Pistes & Lifts**: [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (`ODbL`), [OpenFreeMap](https://openfreemap.org/) / [OpenMapTiles](https://www.openmaptiles.org/), [swisstopo](https://www.swisstopo.admin.ch/) SWISSIMAGE, and Esri World Imagery.
 - **Avalanche Bulletins & Regions**: [EAWS](https://www.avalanches.org/), [avalanche.report / Euregio](https://avalanche.report/more/open-data) (`CC BY 4.0`), [SLF](https://www.slf.ch/), and [eaws/eaws-regions](https://gitlab.com/eaws/eaws-regions) (`CC0-1.0`).
 - **Map font**: [Noto Sans](https://fonts.google.com/noto) (`OFL-1.1`), bundled in `public/fonts/`.
-- **Weather & Geocoding**: [Open-Meteo](https://open-meteo.com/) (non-commercial API).
+- **Weather**: [MeteoSwiss](https://www.meteoswiss.admin.ch/) and [DWD](https://www.dwd.de/) through [Open-Meteo](https://open-meteo.com/), CC BY 4.0, processed.
+- **Weather & Geocoding API**: [Open-Meteo](https://open-meteo.com/) (non-commercial API).
 
 > **Safety Disclaimer**: This application is an informational planning aid only. Always verify official local avalanche bulletins, weather reports, and actual snowpack conditions on site.

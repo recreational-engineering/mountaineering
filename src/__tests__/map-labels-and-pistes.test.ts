@@ -57,7 +57,6 @@ import {
 } from '../data/bundled-tiles';
 import { SurfaceWeatherStore } from '../data/surface-weather';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
-import { WeatherProtocolManager } from '../data/weather-protocol';
 import { MapController } from '../map/map-controller';
 import { HIKING_LAYER_IDS } from '../map/hiking-layers';
 import { SKI_LAYER_IDS } from '../map/ski-layers';
@@ -68,7 +67,6 @@ function createController(basemap: 'topo' | 'satellite', season: 'summer' | 'win
   const controller = new MapController(
     { querySelector: () => null } as unknown as HTMLElement,
     new TerrainProtocolManager(dem),
-    new WeatherProtocolManager(),
     {
       store: new SurfaceWeatherStore(),
       loadDem: (z, x, y) => dem.getTile(z, x, y),

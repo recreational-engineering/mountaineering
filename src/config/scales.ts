@@ -243,7 +243,7 @@ export function slopeSteepnessLabel(deg: number): string {
 }
 
 // 6. Snow Height — red (none) -> orange -> yellow -> green (most)
-const SNOW_HEIGHT_STOPS: ColorStop[] = [
+export const SNOW_HEIGHT_STOPS: ColorStop[] = [
   { value: 0, color: [239, 68, 68, 85] },
   { value: 15, color: [249, 115, 22, 145] },
   { value: 45, color: [250, 204, 21, 180] },

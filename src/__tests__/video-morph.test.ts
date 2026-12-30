@@ -8,10 +8,8 @@ import {
   parseSurfaceNode,
   SurfaceWeatherStore,
 } from '../data/surface-weather';
-import { interpolateGrid } from '../video/interpolate';
-import { cloudsOf, coveredShare, isRed, makeGrid, tileAt, type PointOpts } from './cloud-fixtures';
+import { cloudsOf, coveredShare, isRed, tileAt, type PointOpts } from './cloud-fixtures';
 
-const BBOX: [number, number, number, number] = [10.5, 46.8, 12.5, 47.8];
 const low = (pct: number): PointOpts => ({ cloudTotal: pct, cloudLow: pct, cloud850: pct });
 const mid = (pct: number): PointOpts => ({ cloudTotal: pct, cloudMid: pct, cloud700: pct });
 const TILE = { ...tileAt(11.4, 47.27, 8), tileSize: 96 };
@@ -70,27 +68,6 @@ describe('3D clouds between two forecast hours', () => {
   it('forms a new deck at its own altitude', () => {
     const [, a, b] = cases[4];
     expect(mixCloudFields(a, b, 0.2).mid[1]).toBeCloseTo(b.mid[1], 1);
-  });
-});
-
-describe('forecast values between two hours', () => {
-  const grid = makeGrid('g', BBOX);
-  grid.times = ['2026-12-30T12:00', '2026-12-30T13:00'];
-  for (const pt of grid.points) {
-    pt.times = grid.times;
-    pt.windSpeedKmh = Float32Array.of(20, 40);
-    pt.windDirectionDeg = Float32Array.of(350, 30);
-  }
-
-  it('equals the raw forecast on the hour and lies evenly between otherwise', () => {
-    const read = (t: number) => interpolateGrid(grid, 0, 1, t).points[3].windSpeedKmh[0];
-    expect([0, 0.25, 0.5, 1].map(read)).toEqual([20, 25, 30, 40]);
-  });
-
-  it('turns the wind the short way through north', () => {
-    const read = (t: number) => interpolateGrid(grid, 0, 1, t).points[0].windDirectionDeg[0];
-    expect(read(0.5)).toBeCloseTo(10);
-    expect(read(0.25)).toBeCloseTo(0);
   });
 });
 

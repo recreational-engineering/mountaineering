@@ -7,7 +7,7 @@ import type {
   SeasonMode,
 } from '../types';
 import { escapeHtml } from '../utils/html';
-import { keepPanelScroll, offlineProgressHtml } from './offline-progress';
+import { PROGRESS_MARKUP, replacePanel, showProgress } from './panel-markup';
 import { afterPaint } from './slider-activity';
 
 export interface SettingsPanelCallbacks {
@@ -33,6 +33,7 @@ export class SettingsPanel {
   private readonly container: HTMLElement;
   private readonly callbacks: SettingsPanelCallbacks;
   private includeBothBasemaps = true;
+  private builtHtml = '';
 
   constructor(container: HTMLElement, callbacks: SettingsPanelCallbacks) {
     this.container = container;
@@ -56,6 +57,7 @@ export class SettingsPanel {
   ): void {
     const isDownloading =
       offlineStats.progress !== null && offlineStats.progress.phase !== 'done';
+
     const packsHtml =
       offlineStats.packs.length === 0
         ? ''
@@ -115,7 +117,7 @@ export class SettingsPanel {
           <div class="panel-section">
             <div class="row">
               <p class="section-label">Offline maps</p>
-              <span class="note">${formatMb(offlineStats.totalBytes)}</span>
+              <span class="note" id="settings-offline-total"></span>
             </div>
             ${offlineStats.supported ? '' : `<p class="note danger">Offline storage is unavailable in this browser.</p>`}
             <label class="check-row">
@@ -124,8 +126,8 @@ export class SettingsPanel {
             </label>
             <button type="button" class="btn primary" id="settings-cache-view-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>${isDownloading ? 'Downloading…' : 'Download this area'}</button>
             ${
-              isDownloading && offlineStats.progress
-                ? offlineProgressHtml(offlineStats.progress)
+              isDownloading
+                ? PROGRESS_MARKUP
                 : offlineStats.statusMsg
                   ? `<p class="note" id="settings-offline-status" role="status">${escapeHtml(offlineStats.statusMsg)}</p>`
                   : ''
@@ -147,15 +149,26 @@ export class SettingsPanel {
               <li>Topo, labels, pistes, lifts and hiking routes: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a></li>
               <li>Satellite: © Esri World Imagery, © swisstopo SWISSIMAGE</li>
               <li>Avalanche: © <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / avalanche.report</a> (CC BY 4.0), <a href="https://www.slf.ch/" target="_blank" rel="noopener">WSL SLF</a>, eaws-regions (CC0-1.0), SLABS-1LR (Degraeuwe et al., 2024)</li>
-              <li>Weather: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (non-commercial)</li>
+              <li>Weather: MeteoSwiss and DWD via <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (non-commercial)</li>
             </ul>
           </div>
         </div>
       </aside>
     `;
-    keepPanelScroll(this.container, '#settings-panel', () => {
-      this.container.innerHTML = html;
-    });
+
+    // Download progress arrives many times a second. New markup would end a scroll each time.
+    if (html !== this.builtHtml || !this.container.querySelector('#settings-panel')) {
+      this.builtHtml = html;
+      replacePanel(this.container, html);
+      this.bind(offlineStats.packs);
+    }
+    this.container.querySelector('#settings-offline-total')!.textContent = formatMb(
+      offlineStats.totalBytes
+    );
+    showProgress(this.container, offlineStats.progress);
+  }
+
+  private bind(packs: OfflineMapPack[]): void {
 
     this.container
       .querySelector<HTMLButtonElement>('#settings-close-btn')!
@@ -214,13 +227,13 @@ export class SettingsPanel {
 
     for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-pack-view]')) {
       btn.addEventListener('click', () => {
-        const pack = offlineStats.packs.find((p) => p.id === btn.dataset.packView);
+        const pack = packs.find((p) => p.id === btn.dataset.packView);
         if (pack) this.callbacks.onViewOfflinePack(pack);
       });
     }
     for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-pack-update]')) {
       btn.addEventListener('click', () => {
-        const pack = offlineStats.packs.find((p) => p.id === btn.dataset.packUpdate);
+        const pack = packs.find((p) => p.id === btn.dataset.packUpdate);
         if (pack) this.callbacks.onUpdateOfflinePack(pack);
       });
     }

@@ -2,7 +2,9 @@ import type { BrowserContext, Route } from '@playwright/test';
 import { GeoJSONVT } from '@maplibre/geojson-vt';
 import { fromGeojsonVt } from '@maplibre/vt-pbf';
 import { readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
+import { FINEST_LEVEL, LATTICE_COLS, LATTICE_ROWS } from '../src/data/lattice';
 
 /**
  * Answers every outside address of the app with made-up data, so that the tests give the same
@@ -13,7 +15,11 @@ export class FakeInternet {
   /** Outside hosts that no fake answers. */
   readonly unknown = new Set<string>();
 
-  constructor(private readonly context: BrowserContext) {}
+  /** The forecast comes as files published with the app, or without those as points from Open-Meteo. */
+  constructor(
+    private readonly context: BrowserContext,
+    private readonly forecastFrom: 'files' | 'points'
+  ) {}
 
   async start(): Promise<void> {
     await this.context.route('**/*', (route) => this.answer(route));
@@ -36,8 +42,12 @@ export class FakeInternet {
       route.fulfill({ contentType, body, headers: { 'access-control-allow-origin': '*' } });
     const numbers = (url.pathname.match(/\d+/g) ?? []).map(Number);
     switch (url.hostname) {
-      case 'localhost':
-        return route.continue();
+      case 'localhost': {
+        const file = url.pathname.split('/forecast/')[1];
+        if (!file) return route.continue();
+        if (this.forecastFrom === 'points') return route.fulfill({ status: 404, body: '' });
+        return send('application/octet-stream', forecastFile(file));
+      }
       case 'tiles.mapterhorn.com': {
         const [z, x, y] = numbers;
         return send('image/png', terrainTile(z, x, y));
@@ -155,6 +165,55 @@ function forecast(params: URLSearchParams): object[] | object {
   for (const name of params.get('hourly')!.split(',')) hourly[name] = time.map((_, h) => valueOf(name, h));
   const list = lats.map((latitude, i) => ({ latitude, longitude: lngs[i], elevation: 1500, hourly }));
   return list.length === 1 ? list[0] : list;
+}
+
+const FILE_DAYS = 5;
+const FILE_STEPS = 25;
+const localDate = (daysAhead: number) => {
+  const t = new Date();
+  t.setDate(t.getDate() + daysAhead);
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
+const createdAt = new Date().toISOString();
+const files = new Map<string, Buffer>();
+
+/** The same weather in the format that `src/data/forecast-files.ts` reads. */
+function forecastFile(path: string): Buffer {
+  if (path === 'index.json') {
+    const days = Array.from({ length: FILE_DAYS }, (_, d) => ({ date: localDate(d), finest: FINEST_LEVEL }));
+    return Buffer.from(JSON.stringify({ v: 2, createdAt, days }));
+  }
+  const day = Array.from({ length: FILE_DAYS }, (_, d) => localDate(d)).indexOf(path.slice(0, 10));
+  const isClouds = path.endsWith('/clouds.bin');
+  const key = `${day} ${isClouds}`;
+  if (!files.has(key)) files.set(key, gzipSync(isClouds ? cloudFile() : overlayFile(day)));
+  return files.get(key)!;
+}
+
+/** One value per hour for all points, stored as differences to the hour before. */
+const plane = (points: number, code: (hour: number) => number) =>
+  Buffer.concat(
+    Array.from({ length: FILE_STEPS }, (_, h) => Buffer.alloc(points, (code(h) - (h > 0 ? code(h - 1) : 0) + 256) % 256))
+  );
+
+function overlayFile(day: number): Buffer {
+  const base = Buffer.alloc(2);
+  base.writeInt16LE(-50);
+  const temperature = (h: number) => 1 + Math.round((h / 4 + day * 3) / 0.2);
+  // Water, wind speed and direction, cloud, snow, lightning, snow height and quality
+  const others = [15, 90, 180, 90, 4, 0, 118, 160];
+  return Buffer.concat([base, plane(1024, temperature), ...others.map((v) => plane(1024, () => v + 1))]);
+}
+
+function cloudFile(): Buffer {
+  const points = (LATTICE_COLS / 4 + 1) * (LATTICE_ROWS / 4 + 1);
+  const altitudePoints = (LATTICE_COLS / 8 + 1) * (LATTICE_ROWS / 8 + 1);
+  return Buffer.concat([
+    Buffer.alloc(points, 76), // Ground at 1500 m
+    ...Array.from({ length: 3 }, () => plane(points, () => 91)),
+    ...Array.from({ length: 7 }, () => plane(altitudePoints, () => 91)),
+    ...Array.from({ length: 7 }, () => plane(altitudePoints, () => 128)),
+  ]);
 }
 
 const regions = JSON.parse(

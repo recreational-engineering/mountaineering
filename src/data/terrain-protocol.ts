@@ -1,5 +1,4 @@
 import { addProtocol } from 'maplibre-gl';
-import { slabsExposureToRgba, slopeAngleToRgba } from '../config/scales';
 import type { SlabsRegionSummary, WorkerSnowGrid } from '../types';
 import {
   EMPTY_TILE_RESPONSE,
@@ -10,20 +9,9 @@ import type {
   TerrainWorkerRequest,
   TerrainWorkerResponse,
 } from '../workers/terrain-worker';
-import {
-  computeSlopeAndAspect,
-  DemTileCache,
-  lngLatToTilePixel,
-  metersPerPixelAtLat,
-  tileYToLat,
-} from './dem';
-import {
-  aspectDegToSector,
-  blendRegionsAtPoint,
-  computeDce,
-  computeSlabs1LR,
-  computeSnowlineMask,
-} from './slabs';
+import { DemTileCache, lngLatToTilePixel } from './dem';
+import { drawSlabsTile, padElevations, slabsMeshForTile } from './slabs-tile';
+import { renderSlopeTile } from './slope-field';
 
 interface TileStats {
   min: number;
@@ -51,38 +39,6 @@ interface StoredSlabsState {
 }
 
 const MAX_STATS_ENTRIES = 512;
-const FALLBACK_TILE_SIZE = 128;
-
-function tileXToLng(x: number, z: number): number {
-  return (x / Math.pow(2, z)) * 360 - 180;
-}
-
-function sampleSnowGridFallback(
-  grid: WorkerSnowGrid | null,
-  lng: number,
-  lat: number
-): number | null {
-  if (!grid || grid.cols < 2 || grid.rows < 2) return null;
-  const [west, south, east, north] = grid.bbox;
-  if (lng < west || lng > east || lat < south || lat > north) return null;
-
-  const fx = ((lng - west) / (east - west)) * (grid.cols - 1);
-  const fy = ((lat - south) / (north - south)) * (grid.rows - 1);
-  const x0 = Math.max(0, Math.min(grid.cols - 2, Math.floor(fx)));
-  const y0 = Math.max(0, Math.min(grid.rows - 2, Math.floor(fy)));
-  const tx = fx - x0;
-  const ty = fy - y0;
-
-  const i00 = y0 * grid.cols + x0;
-  const v00 = grid.snowDepthCm[i00];
-  const v10 = grid.snowDepthCm[i00 + 1];
-  const v01 = grid.snowDepthCm[i00 + grid.cols];
-  const v11 = grid.snowDepthCm[i00 + grid.cols + 1];
-
-  const v0 = v00 + (v10 - v00) * tx;
-  const v1 = v01 + (v11 - v01) * tx;
-  return v0 + (v1 - v0) * ty;
-}
 
 export class TerrainProtocolManager {
   private worker: Worker | null = null;
@@ -257,8 +213,6 @@ export class TerrainProtocolManager {
       throw new DOMException('Tile request aborted', 'AbortError');
     }
 
-    const tileSize = FALLBACK_TILE_SIZE;
-
     if (mode === 'slabs') {
       const state = this.latestSlabsState;
       if (!state || state.regions.length === 0) {
@@ -266,137 +220,33 @@ export class TerrainProtocolManager {
         return EMPTY_TILE_RESPONSE();
       }
 
-      const west = tileXToLng(x, z);
-      const east = tileXToLng(x + 1, z);
-      const north = tileYToLat(y, z);
-      const south = tileYToLat(y + 1, z);
-
-      const matching = state.regions.filter((r) => {
-        const [rw, rs, re, rn] = r.bbox;
-        return rw - 0.03 <= east && re + 0.03 >= west && rs - 0.03 <= north && rn + 0.03 >= south;
-      });
-      if (matching.length === 0) {
+      const mesh = slabsMeshForTile(state.regions, state.period, z, x, y);
+      if (!mesh) {
         this.putStats(statsKey, { min: 0, max: 0, hasData: false });
         return EMPTY_TILE_RESPONSE();
       }
-
-      const tile = await this.demCache.getTile(z, x, y, signal);
+      const dem = await this.demCache.getTile(z, x, y, signal);
       if (signal?.aborted) throw new DOMException('Tile request aborted', 'AbortError');
 
-      const centerLat = tileYToLat(y + 0.5, z);
-      const mpp = metersPerPixelAtLat(centerLat, z, tile.size);
-      const rgba = new Uint8ClampedArray(tileSize * tileSize * 4);
-      let minVal = Infinity;
-      let maxVal = -Infinity;
-      let hasData = false;
-
-      const step = tile.size / tileSize;
-      for (let py = 0; py < tileSize; py++) {
-        const lat = tileYToLat(y + (py + 0.5) / tileSize, z);
-        const sy = Math.min(tile.size - 1, Math.floor((py + 0.5) * step));
-        const outRow = py * tileSize;
-
-        for (let px = 0; px < tileSize; px++) {
-          const lng = west + ((px + 0.5) / tileSize) * (east - west);
-          const blended = blendRegionsAtPoint(matching, lng, lat, state.period);
-          if (!blended) continue;
-
-          const sx = Math.min(tile.size - 1, Math.floor((px + 0.5) * step));
-          const sample = computeSlopeAndAspect(tile.elevations, tile.size, tile.size, sx, sy, mpp);
-          const minDisplay = blended.dangerLevel >= 5 ? 22 : 26;
-          if (sample.slopeDeg < minDisplay) continue;
-
-          const aof = blended.aspectWeights[aspectDegToSector(sample.aspectDeg)];
-          const dceM = computeDce(
-            sample.elevation,
-            blended.criticalElevationM,
-            blended.elevationDirection
-          );
-          const slabs = computeSlabs1LR({
-            msa40Deg: sample.slopeDeg,
-            elevationM: sample.elevation,
-            dangerLevel: blended.dangerLevel,
-            dceM,
-            aof,
-          });
-
-          let maskFactor = 1;
-          if (state.snowlineMaskEnabled && state.snowGrid) {
-            const snowDepthCm = sampleSnowGridFallback(state.snowGrid, lng, lat);
-            maskFactor = computeSnowlineMask(snowDepthCm, sample.aspectDeg, true);
-          }
-
-          const [r, g, b, a] = slabsExposureToRgba(
-            slabs.exposureScore,
-            sample.slopeDeg,
-            blended.dangerLevel,
-            true,
-            maskFactor
-          );
-          if (a > 0) {
-            const p = (outRow + px) * 4;
-            rgba[p] = r;
-            rgba[p + 1] = g;
-            rgba[p + 2] = b;
-            rgba[p + 3] = a;
-            if (slabs.exposureScore < minVal) minVal = slabs.exposureScore;
-            if (slabs.exposureScore > maxVal) maxVal = slabs.exposureScore;
-            hasData = true;
-          }
-        }
-      }
-
-      this.putStats(statsKey, {
-        min: hasData ? minVal : 0,
-        max: hasData ? maxVal : 0,
-        hasData,
-      });
-
-      if (!hasData) return EMPTY_TILE_RESPONSE();
-      return rgbaToMapLibreTile(rgba, tileSize, tileSize, signal);
+      const { rgba, width, height, minVal, maxVal, hasData } = drawSlabsTile(
+        mesh,
+        padElevations(dem),
+        z,
+        x,
+        y,
+        state.snowlineMaskEnabled ? state.snowGrid : null
+      );
+      this.putStats(statsKey, { min: minVal, max: maxVal, hasData });
+      return rgba ? rgbaToMapLibreTile(rgba, width, height, signal) : EMPTY_TILE_RESPONSE();
     }
 
     // Slope main-thread fallback
     const tile = await this.demCache.getTile(z, x, y, signal);
     if (signal?.aborted) throw new DOMException('Tile request aborted', 'AbortError');
 
-    const centerLat = tileYToLat(y + 0.5, z);
-    const mpp = metersPerPixelAtLat(centerLat, z, tile.size);
-    const rgba = new Uint8ClampedArray(tileSize * tileSize * 4);
-    let minVal = Infinity;
-    let maxVal = -Infinity;
-    let hasVisible = false;
-
-    const step = tile.size / tileSize;
-    for (let py = 0; py < tileSize; py++) {
-      const sy = Math.min(tile.size - 1, Math.floor((py + 0.5) * step));
-      const outRow = py * tileSize;
-      for (let px = 0; px < tileSize; px++) {
-        const sx = Math.min(tile.size - 1, Math.floor((px + 0.5) * step));
-        const sample = computeSlopeAndAspect(tile.elevations, tile.size, tile.size, sx, sy, mpp);
-        if (sample.slopeDeg < minVal) minVal = sample.slopeDeg;
-        if (sample.slopeDeg > maxVal) maxVal = sample.slopeDeg;
-
-        const [r, g, b, a] = slopeAngleToRgba(sample.slopeDeg);
-        if (a > 0) {
-          const p = (outRow + px) * 4;
-          rgba[p] = r;
-          rgba[p + 1] = g;
-          rgba[p + 2] = b;
-          rgba[p + 3] = a;
-          hasVisible = true;
-        }
-      }
-    }
-
-    this.putStats(statsKey, {
-      min: Number.isFinite(minVal) ? minVal : 0,
-      max: Number.isFinite(maxVal) ? maxVal : 0,
-      hasData: Number.isFinite(minVal),
-    });
-
-    if (!hasVisible) return EMPTY_TILE_RESPONSE();
-    return rgbaToMapLibreTile(rgba, tileSize, tileSize, signal);
+    const { rgba, size, min, max } = renderSlopeTile(tile.elevations, tile.size, z, y);
+    this.putStats(statsKey, { min, max, hasData: true });
+    return rgbaToMapLibreTile(rgba, size, size, signal);
   }
 
   private requestTile(

@@ -62,7 +62,7 @@ const isWater = ([r, , b]: number[]) => b > r + 25;
 
 test.beforeAll(async ({ browser, contextOptions, baseURL }, info) => {
   context = await browser.newContext({ ...contextOptions, ...info.project.use, baseURL });
-  internet = new FakeInternet(context);
+  internet = new FakeInternet(context, info.project.name === 'phone' ? 'files' : 'points');
   await internet.start();
 });
 

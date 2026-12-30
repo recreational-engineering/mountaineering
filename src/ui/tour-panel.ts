@@ -13,7 +13,7 @@ import type {
   TourWaypoint,
 } from '../types';
 import { escapeHtml } from '../utils/html';
-import { keepPanelScroll, offlineProgressHtml } from './offline-progress';
+import { PROGRESS_MARKUP, replacePanel, showProgress } from './panel-markup';
 
 export interface TourPanelCallbacks {
   onClose: () => void;
@@ -90,9 +90,10 @@ function buildMiniProfileSvg(profile: TourProfilePoint[]): string {
 export class TourPanel {
   private readonly container: HTMLElement;
   private readonly callbacks: TourPanelCallbacks;
-  private shownTourId: string | null = null;
   private draftName = '';
   private draftAttrs = new Set<TourAttribute>(['hike']);
+
+  private builtHtml = '';
 
   constructor(container: HTMLElement, callbacks: TourPanelCallbacks) {
     this.container = container;
@@ -205,8 +206,8 @@ export class TourPanel {
                   ${!t.isSeed ? `<button type="button" class="btn danger" id="tour-delete-btn">Delete</button>` : ''}
                 </div>
                 ${
-                  isDownloadingSelected && offlineProgress
-                    ? offlineProgressHtml(offlineProgress)
+                  isDownloadingSelected
+                    ? PROGRESS_MARKUP
                     : offlineStatus
                       ? `<div class="note" id="tour-offline-status" role="status">${escapeHtml(offlineStatus)}</div>`
                       : ''
@@ -274,13 +275,13 @@ export class TourPanel {
         </div>
       </aside>
     `;
-    const show = () => {
-      this.container.innerHTML = html;
-    };
-    // A newly picked tour is shown at the top of the panel
-    if (selectedTourId === this.shownTourId) keepPanelScroll(this.container, '#tour-panel', show);
-    else show();
-    this.shownTourId = selectedTourId;
+
+    // Download progress arrives many times a second. New markup would end a scroll each time.
+    const isBuilt = html === this.builtHtml && this.container.querySelector('#tour-panel') !== null;
+    if (!isBuilt) replacePanel(this.container, html);
+    this.builtHtml = html;
+    showProgress(this.container, offlineProgress);
+    if (isBuilt) return;
 
     this.container
       .querySelector<HTMLButtonElement>('#tour-panel-close')!

@@ -60,7 +60,8 @@ function isCacheableRequest(request) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
 
   // Same-origin app shell & static assets
-  if (url.origin === self.location.origin) return true;
+  // The app keeps the forecast files of the last view and of offline areas itself
+  if (url.origin === self.location.origin) return !url.pathname.includes('/forecast/');
 
   // Weather & avalanche JSON feeds
   return CACHEABLE_HOSTS.includes(url.hostname);

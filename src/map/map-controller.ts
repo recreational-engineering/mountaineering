@@ -13,7 +13,6 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {
   ALPS_GEO_BBOX,
   ALPS_MAX_BOUNDS,
-  ALPS_WEATHER_BBOX,
   BASEMAP_SOURCES,
   DEFAULT_VIEW,
   DEM_PRIMARY_TILES,
@@ -31,9 +30,9 @@ import {
   BUNDLED_MIN_ZOOM,
   registerBundledTileProtocol,
 } from '../data/bundled-tiles';
+import { SLOPE_MAX_ZOOM } from '../data/slope-field';
 import { isSurfaceLayer, SURFACE_LAYERS, type SurfaceLayerId } from '../data/surface-weather';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
-import { WeatherProtocolManager } from '../data/weather-protocol';
 import { isDeviceOnline } from '../platform/ios';
 import type {
   BasemapId,
@@ -43,7 +42,6 @@ import type {
   LayerId,
   SeasonMode,
   TourWaypoint,
-  WeatherLayerId,
 } from '../types';
 import type { SquareCrop } from '../video/composer';
 import { Cloud3DLayer } from './cloud-3d-layer';
@@ -80,15 +78,6 @@ const EMPTY_FC: GeoJsonFeatureCollection = { type: 'FeatureCollection', features
 
 /** MapLibre's own values for `setSourceTileLodParams` (`covering_tiles.ts`), which it does not export. */
 const DEFAULT_TILE_LOD = [9.314, 3] as const;
-
-const WEATHER_LAYER_SET = new Set<string>([
-  'cloud',
-  'wind',
-  'temp',
-  'precip',
-  'snow-height',
-  'snow-quality',
-]);
 
 function createWindArrowCanvas(): HTMLCanvasElement {
   const size = 44;
@@ -190,15 +179,12 @@ export class MapController {
   private readonly surfaceVisible = new Set<SurfaceLayerId>();
   private cloudField: CloudField | null = null;
   private cloudVisible = false;
-  private desiredWeatherVersion = 1;
-  private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
   private slabsVersion = 1;
   private appliedSlabsVersion = 1;
 
   constructor(
     container: HTMLElement,
     terrainProtocol: TerrainProtocolManager,
-    weatherProtocol: WeatherProtocolManager,
     surface: SurfaceSources,
     initial: {
       lng: number;
@@ -215,27 +201,21 @@ export class MapController {
   ) {
     setWorkerUrl(workerUrl);
     terrainProtocol.register();
-    weatherProtocol.register();
     registerCachedTileProtocol();
     registerBundledTileProtocol();
     registerContourProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
-    this.desiredWeatherVersion = weatherProtocol.getVersion();
     this.cloudGroundLayer = new CloudGroundLayer(surface.loadDem);
     this.surfaceLayers = {
       temp: new SurfaceGroundLayer('temp', surface),
       precip: new SurfaceGroundLayer('precip', surface),
       wind: new SurfaceGroundLayer('wind', surface),
+      'snow-height': new SurfaceGroundLayer('snow-height', surface),
+      'snow-quality': new SurfaceGroundLayer('snow-quality', surface),
     };
     this.slabsVersion = terrainProtocol.getSlabsVersion();
     this.appliedSlabsVersion = this.slabsVersion;
-
-    const weatherV = this.desiredWeatherVersion;
-    this.appliedWeatherVersions = {
-      'snow-height': weatherV,
-      'snow-quality': weatherV,
-    };
 
     const style: StyleSpecification = {
       version: 8,
@@ -311,33 +291,19 @@ export class MapController {
           type: 'raster',
           tiles: ['slope://{z}/{x}/{y}'],
           tileSize: 256,
-          maxzoom: 14,
+          maxzoom: SLOPE_MAX_ZOOM,
         },
         slabs: {
           type: 'raster',
           tiles: [`slabs://v${this.slabsVersion}/{z}/{x}/{y}`],
           tileSize: 256,
-          maxzoom: 14,
+          maxzoom: SLOPE_MAX_ZOOM,
         },
         'avalanche-official': {
           type: 'geojson',
           data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0],
           attribution:
             '© <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / Euregio</a> · <a href="https://www.slf.ch/" target="_blank" rel="noopener">SLF</a>',
-        },
-        'weather-snow-height': {
-          type: 'raster',
-          tiles: [`weather://v${weatherV}/snow-height/{z}/{x}/{y}`],
-          tileSize: 512,
-          maxzoom: 13,
-          bounds: ALPS_WEATHER_BBOX,
-        },
-        'weather-snow-quality': {
-          type: 'raster',
-          tiles: [`weather://v${weatherV}/snow-quality/{z}/{x}/{y}`],
-          tileSize: 512,
-          maxzoom: 13,
-          bounds: ALPS_WEATHER_BBOX,
         },
         'snow-labels': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         'wind-arrows': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
@@ -397,21 +363,7 @@ export class MapController {
             'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, 1.5],
           },
         },
-        {
-          id: 'layer-snow-height',
-          type: 'raster',
-          source: 'weather-snow-height',
-          layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.6, 'raster-fade-duration': 0 },
-        },
-        {
-          id: 'layer-snow-quality',
-          type: 'raster',
-          source: 'weather-snow-quality',
-          layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.62, 'raster-fade-duration': 0 },
-        },
-        // Precipitation, temperature, wind and the ground below the clouds go here, see `addDrawnLayers`
+        // Snow, precipitation, temperature, wind and the ground below the clouds go here, see `addDrawnLayers`
         {
           id: 'layer-slope',
           type: 'raster',
@@ -533,18 +485,8 @@ export class MapController {
     });
 
     this.map.getCanvas().addEventListener('webglcontextrestored', () => {
-      this.appliedWeatherVersions = {};
       this.appliedSlabsVersion = 0;
       if (this.ready) {
-        const weatherLayers: WeatherLayerId[] = [
-          'snow-height',
-          'snow-quality',
-        ];
-        for (const wl of weatherLayers) {
-          if (this.map.getLayoutProperty(`layer-${wl}`, 'visibility') === 'visible') {
-            this.syncWeatherSourceVersion(wl);
-          }
-        }
         if (this.map.getLayoutProperty('layer-avalanche-detail', 'visibility') === 'visible') {
           this.syncSlabsSourceVersion();
         }
@@ -618,6 +560,8 @@ export class MapController {
   private addDrawnLayers(): void {
     for (const [layer, before] of [
       [DRAPE_SPLIT, 'layer-slope'],
+      [this.surfaceLayers['snow-height'], 'layer-slope'],
+      [this.surfaceLayers['snow-quality'], 'layer-slope'],
       [this.surfaceLayers.temp, 'layer-slope'],
       [this.surfaceLayers.precip, 'layer-slope'],
       [this.surfaceLayers.wind, 'layer-slope'],
@@ -739,19 +683,6 @@ export class MapController {
     return true;
   }
 
-  private syncWeatherSourceVersion(layer: WeatherLayerId): void {
-    if (layer === 'cloud' || isSurfaceLayer(layer)) return; // Drawn on the GPU, without tiles
-    const targetVersion = this.desiredWeatherVersion;
-    if (this.appliedWeatherVersions[layer] === targetVersion) return;
-    if (
-      this.reloadRasterSource(`weather-${layer}`, [
-        `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
-      ])
-    ) {
-      this.appliedWeatherVersions[layer] = targetVersion;
-    }
-  }
-
   private syncSlabsSourceVersion(): void {
     if (this.appliedSlabsVersion === this.slabsVersion) return;
     if (this.reloadRasterSource('slabs', [`slabs://v${this.slabsVersion}/{z}/{x}/{y}`])) {
@@ -784,12 +715,10 @@ export class MapController {
           this.map.setLayoutProperty('layer-slope', 'visibility', vis);
           break;
         case 'snow-height':
-          this.map.setLayoutProperty('layer-snow-height', 'visibility', vis);
+          this.syncSurface(id);
           this.map.setLayoutProperty('layer-snow-labels', 'visibility', vis);
           break;
         case 'snow-quality':
-          this.map.setLayoutProperty('layer-snow-quality', 'visibility', vis);
-          break;
         case 'temp':
         case 'precip':
           this.syncSurface(id);
@@ -805,10 +734,6 @@ export class MapController {
             visible && showWindArrows ? 'visible' : 'none'
           );
           break;
-      }
-
-      if (visible && WEATHER_LAYER_SET.has(id)) {
-        this.syncWeatherSourceVersion(id as WeatherLayerId);
       }
     });
   }
@@ -857,19 +782,7 @@ export class MapController {
     });
   }
 
-  refreshWeatherSources(
-    version: number,
-    visibleLayers: WeatherLayerId[]
-  ): void {
-    this.desiredWeatherVersion = version;
-    this.whenReady(() => {
-      for (const layer of visibleLayers) {
-        this.syncWeatherSourceVersion(layer);
-      }
-    });
-  }
-
-  /** Shows temperature, wind and precipitation at a moment of a day, also between full hours. */
+  /** Shows temperature, wind, precipitation and snow at a moment of a day, also between full hours. */
   setSurfaceTime(date: string, hour: number): void {
     for (const id of SURFACE_LAYERS) this.surfaceLayers[id].setTime(date, hour);
   }
@@ -1187,12 +1100,10 @@ export class MapController {
     draw: (canvas: HTMLCanvasElement, crop: SquareCrop) => void
   ): Promise<void> {
     const { map } = this;
-    // Clouds, temperature, wind and precipitation are not loaded as tiles
+    // Clouds and the forecast on the ground are not loaded as tiles
     const sources = layers
       .filter((id) => id !== 'cloud' && !isSurfaceLayer(id))
-      .map((id) =>
-        id === 'avalanche-detail' ? 'slabs' : WEATHER_LAYER_SET.has(id) ? `weather-${id}` : id
-      );
+      .map((id) => (id === 'avalanche-detail' ? 'slabs' : id));
     return new Promise<void>((resolve, reject) => {
       let timer = 0;
       let lateFrame = false;
