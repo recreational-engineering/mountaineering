@@ -1490,12 +1490,15 @@ export class WeatherService {
 
   getOverlayVectors(
     hourIdx: number,
-    viewportBbox?: [number, number, number, number]
+    viewportBbox?: [number, number, number, number],
+    /** Swaps the grid for another version of it, such as one between two hours. */
+    transform?: (grid: WeatherGrid) => WeatherGrid
   ): {
     snowLabels: GeoJsonFeatureCollection;
     windArrows: GeoJsonFeatureCollection;
   } {
-    const grid = this.selectGridForViewport(viewportBbox);
+    const selected = this.selectGridForViewport(viewportBbox);
+    const grid = selected && transform ? transform(selected) : selected;
     if (!grid) {
       return {
         snowLabels: { type: 'FeatureCollection', features: [] },

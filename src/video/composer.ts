@@ -1,5 +1,5 @@
 import { LAYER_LEGENDS, type LayerLegendSpec } from '../config/scales';
-import type { BasemapId, LayerId, SeasonMode } from '../types';
+import type { LayerId } from '../types';
 import type { VideoStep } from './timeline';
 
 export const VIDEO_WIDTH = 1080;
@@ -24,30 +24,13 @@ export function parseLegendGradient(css: string): GradientStop[] {
   return stops;
 }
 
-export function buildVideoCredits(opts: {
-  basemap: BasemapId;
-  season: SeasonMode;
-  layers: LayerId[];
-  inSwitzerland: boolean;
-}): string[] {
-  const { basemap, season, layers, inSwitzerland } = opts;
-  const avalanche = layers.some((id) => id === 'avalanche-detail' || id === 'avalanche-official');
-  const credits = [
-    basemap === 'topo' ? '© OpenTopoMap (CC-BY-SA)' : '© Esri World Imagery',
-    '© OpenStreetMap contributors',
-    ...(inSwitzerland ? ['© swisstopo'] : []),
-    '© Mapterhorn',
-    '© OpenFreeMap / OpenMapTiles',
-    season === 'summer' ? '© Waymarked Trails' : '© OpenSnowMap',
-    'Weather: Open-Meteo.com (CC BY 4.0)',
-    ...(avalanche ? ['Avalanche: EAWS / Euregio (CC BY 4.0), SLF'] : []),
-  ];
-  const lines = [credits.join(' · ').replaceAll('© ', '©\u00a0')];
-  if (avalanche) {
-    lines.push('Avalanche danger is the latest bulletin available for each day. Green ≠ safe.');
+/** Safety and accuracy notes below the legend. Data credits are left out on request of the owner. */
+export function buildVideoNotes(layers: LayerId[]): string[] {
+  const notes = ['Interpolated between hourly forecasts. Planning aid only.'];
+  if (layers.some((id) => id === 'avalanche-detail' || id === 'avalanche-official')) {
+    notes.push('Latest avalanche bulletin available for each day. Green ≠ safe.');
   }
-  lines.push('Planning aid only. Check official bulletins and conditions on site.');
-  return lines;
+  return notes;
 }
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
@@ -92,13 +75,13 @@ export class VideoComposer {
   private readonly legends: LayerLegendSpec[];
   private readonly footLines: string[];
 
-  constructor(layers: LayerId[], credits: string[]) {
+  constructor(layers: LayerId[], notes: string[]) {
     this.canvas = document.createElement('canvas');
     this.canvas.width = VIDEO_WIDTH;
     this.ctx = this.canvas.getContext('2d', { alpha: false })!;
     this.legends = layers.map((id) => LAYER_LEGENDS[id]);
     this.ctx.font = `500 17px ${FONT}`;
-    this.footLines = credits.flatMap((c) => wrap(this.ctx, c, VIDEO_WIDTH - 2 * PAD));
+    this.footLines = notes.flatMap((c) => wrap(this.ctx, c, VIDEO_WIDTH - 2 * PAD));
     const panelH =
       CLOCK_H + this.legends.length * LEGEND_H + this.footLines.length * FOOT_LINE_H + 24;
     // Video encoders need even dimensions

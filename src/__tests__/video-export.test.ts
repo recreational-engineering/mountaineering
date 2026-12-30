@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { LAYER_LEGENDS } from '../config/scales';
 import type { LayerId } from '../types';
-import { buildVideoCredits, parseLegendGradient } from '../video/composer';
+import { buildVideoNotes, parseLegendGradient } from '../video/composer';
 import {
   buildVideoSteps,
   defaultVideoRange,
-  framesPerStep,
+  clockAt,
+  framesPerInterval,
+  lastFrame,
+  momentAtFrame,
   hoursForDate,
   toStepTime,
   VIDEO_FPS,
@@ -44,12 +47,33 @@ describe('video time range', () => {
     expect(defaultVideoRange([], '2027-01-01T20:00')).toBeNull();
   });
 
-  it('keeps every step readable and the duration consistent with the frames', () => {
+  it('runs at 30 fps with a drawn frame on every real forecast hour and even steps between', () => {
+    expect(VIDEO_FPS).toBe(30);
     for (const n of [2, 25, 120]) {
-      expect(framesPerStep(n)).toBeGreaterThanOrEqual(VIDEO_FPS / 4);
-      expect(framesPerStep(n)).toBeLessThanOrEqual(VIDEO_FPS);
-      expect(videoDurationS(n) * VIDEO_FPS).toBeCloseTo(n * framesPerStep(n));
+      const steps = Array.from({ length: n }, (_, i) => {
+        const time = new Date(Date.UTC(2026, 11, 30, i)).toISOString();
+        return { time: time.slice(0, 16), date: time.slice(0, 10), hour: Number(time.slice(11, 13)) };
+      });
+      const per = framesPerInterval(n);
+      expect(per).toBeGreaterThanOrEqual(8);
+      for (const i of [0, 1, n - 1]) {
+        expect(momentAtFrame(steps, i * per)).toMatchObject({ from: steps[i], t: 0 });
+        expect(clockAt(momentAtFrame(steps, i * per)).time).toBe(steps[i].time);
+      }
+      const pos = Array.from({ length: per + 1 }, (_, f) => {
+        const m = momentAtFrame(steps, f);
+        return steps.indexOf(m.from) + m.t;
+      });
+      for (let f = 1; f <= per; f++) expect(pos[f] - pos[f - 1]).toBeCloseTo(1 / per);
+      expect(videoDurationS(n)).toBeGreaterThan(lastFrame(n) / VIDEO_FPS);
     }
+  });
+
+  it('runs the clock on across midnight without running ahead', () => {
+    const steps = buildVideoSteps(times, '2026-12-31T23:00', '2027-01-01T00:00');
+    const at = (t: number) => clockAt({ from: steps[0], to: steps[1], t });
+    expect(at(0.34).time).toBe('2026-12-31T23:20');
+    expect(at(0.99)).toMatchObject({ time: '2026-12-31T23:50', date: '2026-12-31', hour: 23 });
   });
 
   it('names the file after its range', () => {
@@ -60,7 +84,7 @@ describe('video time range', () => {
   });
 });
 
-describe('video legend and credits', () => {
+describe('video legend and notes', () => {
   it('reads every on-screen legend gradient, so the video shows the same colours', () => {
     for (const id of Object.keys(LAYER_LEGENDS) as LayerId[]) {
       const css = LAYER_LEGENDS[id].gradientCss;
@@ -72,17 +96,11 @@ describe('video legend and credits', () => {
     }
   });
 
-  it('credits the data shown and keeps the safety notes', () => {
-    const opts = { basemap: 'topo', season: 'winter', inSwitzerland: false } as const;
-    const plain = buildVideoCredits({ ...opts, layers: ['wind'] }).join(' ');
-    expect(plain).toContain('OpenStreetMap');
-    expect(plain).toContain('Open-Meteo');
+  it('keeps the safety notes and leaves out data credits', () => {
+    const plain = buildVideoNotes(['wind']).join(' ');
     expect(plain).toContain('Planning aid only');
-    expect(plain).not.toContain('EAWS');
-    expect(plain).not.toContain('swisstopo');
-    const risk = buildVideoCredits({ ...opts, inSwitzerland: true, layers: ['avalanche-detail'] }).join(' ');
-    expect(risk).toContain('EAWS');
-    expect(risk).toContain('swisstopo');
-    expect(risk).toContain('Green ≠ safe');
+    expect(plain).not.toMatch(/©|OpenStreetMap|Open-Meteo/);
+    expect(plain).not.toContain('bulletin');
+    expect(buildVideoNotes(['avalanche-detail']).join(' ')).toContain('Green ≠ safe');
   });
 });
