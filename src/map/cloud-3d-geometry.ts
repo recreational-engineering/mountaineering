@@ -1,24 +1,32 @@
-import { bboxContains, CLOUD_3D_MAX_ALT_M, sampleCloudProfileAt, type CloudDeckBand } from '../data/weather-grid';
+import { ALPS_WEATHER_BBOX } from '../config/alps';
+import {
+  bboxContains,
+  CLOUD_3D_MAX_ALT_M,
+  sampleCloudProfileAt,
+  type CloudDeckBand,
+} from '../data/weather-grid';
 import type { WeatherGrid } from '../types';
 
-export const CLOUD_VERTEX_STRIDE_FLOATS = 8; // dxMerc, dyMerc, mercZ, nx, ny, nz, height01, density01
-
-export interface CloudMeshChunk {
-  vertices: Float32Array;
-  indices: Uint16Array;
-  indexCount: number;
-}
-
-export interface Cloud3DMeshData {
-  originX: number;
-  originY: number;
-  chunks: CloudMeshChunk[];
-  cloudCount: number;
-  totalTriangles: number;
-}
+/**
+ * Cloud positions sit on one fixed lattice anchored to the Alps, never to the viewport or to a
+ * viewport-sized grid. Panning, tilting or zooming can therefore not move or reshape a cloud.
+ */
+export const CLOUD_LATTICE_STEP_LNG = 0.1;
+export const CLOUD_LATTICE_STEP_LAT = 0.07;
+/** Up to this coverage a deck is drawn as separate clouds. */
+export const SCATTERED_MAX_PCT = 50;
+/** From this coverage on a deck is drawn without gaps (about 7 of 8 parts of the sky). */
+export const OVERCAST_MIN_PCT = 85;
+/** Cloud radius in cells at which the clouds would cover about as much ground as forecast. */
+const SCATTERED_RADIUS_CELLS = 0.55;
+/** Cloud radius in cells that closes every gap, whatever the shape and turn of the clouds. */
+const GAPLESS_RADIUS_CELLS = 1.35;
+/** Cells per draw block side: blocks outside the view are skipped when drawing. */
+const BLOCK_CELLS = 12;
+/** A forecast deck thinner than this coverage is not drawn as a 3D cloud. */
+export const CLOUD_MIN_COVERAGE_PCT = 12;
 
 const EARTH_CIRCUMFERENCE_M = 40075016.68557849;
-const MAX_VERTS_PER_CHUNK = 60000;
 
 export function mercatorXfromLng(lng: number): number {
   return (180 + lng) / 360;
@@ -113,129 +121,124 @@ function getClusterArchetype(thicknessM: number, seed: number): PuffSpec[] {
   ];
 }
 
-class ChunkedMeshAccumulator {
-  private readonly chunks: CloudMeshChunk[] = [];
-  private verts: number[] = [];
-  private indices: number[] = [];
-  private vertCount = 0;
-  public totalTriangles = 0;
+const PUFF_SEGMENTS = 12;
+const PUFF_RINGS = 5; // indices 0..5 -> 6 rows including bottom and top poles
+/** Row whose radius is the largest: everything above it forms the puff's upper surface. */
+const WIDEST_ROW = 2;
 
-  ensureSpace(neededVerts: number): void {
-    if (this.vertCount + neededVerts > MAX_VERTS_PER_CHUNK && this.vertCount > 0) {
-      this.flush();
+export const PUFF_VERTEX_STRIDE_FLOATS = 6; // x, y (unit radius), h (0..1 of puff height), nx, ny, nz
+
+export interface PuffTemplate {
+  vertices: Float32Array;
+  /** Full-detail triangles for close views. */
+  indicesNear: Uint16Array;
+  /** Fewer rows but the same outline and the same summit, for views of the whole Alps. */
+  indicesFar: Uint16Array;
+  /** Triangles of the upper surface only, i.e. what covers the ground when seen from above. */
+  topIndicesNear: Uint16Array;
+  topIndicesFar: Uint16Array;
+}
+
+function buildPuffTemplate(): PuffTemplate {
+  const verts: number[] = [];
+  for (let r = 0; r <= PUFF_RINGS; r++) {
+    // phi from -PI/2 (bottom) to +PI/2 (top)
+    const phi = -Math.PI * 0.5 + (r / PUFF_RINGS) * Math.PI;
+    const isPole = r === 0 || r === PUFF_RINGS;
+    const cosPhi = isPole ? 0 : Math.cos(phi);
+    const sinPhi = Math.sin(phi);
+    // Flat-bottomed, billowy cauliflower dome profile
+    const h = sinPhi >= 0 ? 0.24 + 0.76 * Math.pow(sinPhi, 0.85) : 0.24 + 0.24 * sinPhi;
+    // Slightly wider skirt near cloud base for realistic flat-bottomed cumulus silhouette
+    const baseSkirt = sinPhi < 0 ? 1.0 + 0.08 * (1 + sinPhi) : 1.0;
+
+    for (let s = 0; s < PUFF_SEGMENTS; s++) {
+      const theta = (s / PUFF_SEGMENTS) * Math.PI * 2;
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+      const radial = cosPhi * baseSkirt * (1.0 + 0.09 * Math.sin(3 * theta + 0.6) * cosPhi);
+      const nx = cosPhi * cosT;
+      const ny = cosPhi * sinT;
+      const nz = sinPhi >= 0 ? Math.max(0.12, sinPhi * 1.15) : sinPhi * 1.6;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      verts.push(radial * cosT, radial * sinT, h, nx / len, ny / len, nz / len);
     }
   }
 
-  addPuff(
-    cxMerc: number,
-    cyMerc: number,
-    radiusMercX: number,
-    radiusMercY: number,
-    puffBaseZ: number,
-    puffTopZ: number,
-    deckBaseZ: number,
-    deckTopZ: number,
-    density01: number,
-    wobbleSeed: number
-  ): void {
-    const lonSegs = 8;
-    const latRings = 5; // indices 0..5 -> 6 rows including bottom and top poles
-    const vertsPerPuff = (latRings + 1) * (lonSegs + 1);
-    this.ensureSpace(vertsPerPuff);
-
-    const baseVertexIndex = this.vertCount;
-    const puffHeightZ = Math.max(1e-9, puffTopZ - puffBaseZ);
-    const deckHeightZ = Math.max(1e-9, deckTopZ - deckBaseZ);
-
-    for (let r = 0; r <= latRings; r++) {
-      // phi from -PI/2 (bottom) to +PI/2 (top)
-      const v = r / latRings;
-      const phi = -Math.PI * 0.5 + v * Math.PI;
-      const cosPhi = Math.cos(phi);
-      const sinPhi = Math.sin(phi);
-
-      // Flat-bottomed, billowy cauliflower dome profile
-      const localH01 =
-        sinPhi >= 0
-          ? 0.24 + 0.76 * Math.pow(sinPhi, 0.85)
-          : 0.24 + 0.24 * sinPhi;
-      const mercZ = puffBaseZ + localH01 * puffHeightZ;
-      const height01 = Math.max(0, Math.min(1, (mercZ - deckBaseZ) / deckHeightZ));
-
-      // Slightly wider skirt near cloud base for realistic flat-bottomed cumulus silhouette
-      const baseSkirt = sinPhi < 0 ? 1.0 + 0.08 * (1 + sinPhi) : 1.0;
-
-      for (let s = 0; s <= lonSegs; s++) {
-        const theta = (s / lonSegs) * Math.PI * 2;
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
-
-        const wobble = 1.0 + 0.09 * Math.sin(3 * theta + wobbleSeed) * cosPhi;
-        const radial = cosPhi * baseSkirt * wobble;
-
-        const dx = cxMerc + radial * cosT * radiusMercX;
-        const dy = cyMerc + radial * sinT * radiusMercY;
-
-        // Analytical outward normal (pointing up on dome top, down on flat underside)
-        const nxRaw = cosPhi * cosT;
-        const nyRaw = cosPhi * sinT;
-        const nzRaw = sinPhi >= 0 ? Math.max(0.12, sinPhi * 1.15) : sinPhi * 1.6;
-        const nLen = Math.hypot(nxRaw, nyRaw, nzRaw) || 1;
-
-        this.verts.push(
-          dx,
-          dy,
-          mercZ,
-          nxRaw / nLen,
-          nyRaw / nLen,
-          nzRaw / nLen,
-          height01,
-          density01
-        );
+  const triangulate = (rows: number[]): Uint16Array => {
+    const out: number[] = [];
+    for (let i = 0; i + 1 < rows.length; i++) {
+      for (let s = 0; s < PUFF_SEGMENTS; s++) {
+        const next = (s + 1) % PUFF_SEGMENTS;
+        const a = rows[i] * PUFF_SEGMENTS + s;
+        const b = rows[i] * PUFF_SEGMENTS + next;
+        const c = rows[i + 1] * PUFF_SEGMENTS + s;
+        const d = rows[i + 1] * PUFF_SEGMENTS + next;
+        // Pole rows collapse to a point, so one of the two triangles would be empty
+        if (rows[i + 1] !== PUFF_RINGS) out.push(b, c, d);
+        if (rows[i] !== 0) out.push(a, c, b);
       }
     }
+    return new Uint16Array(out);
+  };
 
-    const rowStride = lonSegs + 1;
-    for (let r = 0; r < latRings; r++) {
-      for (let s = 0; s < lonSegs; s++) {
-        const a = baseVertexIndex + r * rowStride + s;
-        const b = a + 1;
-        const c = a + rowStride;
-        const d = c + 1;
-        this.indices.push(a, c, b, b, c, d);
-        this.totalTriangles += 2;
-      }
-    }
+  return {
+    vertices: new Float32Array(verts),
+    indicesNear: triangulate([0, 1, WIDEST_ROW, 3, 4, PUFF_RINGS]),
+    indicesFar: triangulate([0, WIDEST_ROW, 4, PUFF_RINGS]),
+    topIndicesNear: triangulate([WIDEST_ROW, 3, 4, PUFF_RINGS]),
+    topIndicesFar: triangulate([WIDEST_ROW, 4, PUFF_RINGS]),
+  };
+}
 
-    this.vertCount += vertsPerPuff;
-  }
+/** The one puff shape. Every puff, in the 3D view and in the ground mask, is a copy of it. */
+export const PUFF_TEMPLATE: PuffTemplate = buildPuffTemplate();
 
-  flush(): void {
-    if (this.vertCount === 0 || this.indices.length === 0) return;
-    this.chunks.push({
-      vertices: new Float32Array(this.verts),
-      indices: new Uint16Array(this.indices),
-      indexCount: this.indices.length,
-    });
-    this.verts = [];
-    this.indices = [];
-    this.vertCount = 0;
-  }
+/**
+ * One puff copy: centre x/y (Mercator, relative to the field origin), radius x/y, base z, top z,
+ * cos/sin of its rotation, height within the deck at base/top (0..1), density (0..1).
+ */
+export const PUFF_INSTANCE_STRIDE_FLOATS = 11;
 
-  finish(): CloudMeshChunk[] {
-    this.flush();
-    return this.chunks;
-  }
+export interface CloudBlock {
+  /** First puff and puff count inside `instances`. */
+  start: number;
+  count: number;
+  /** Bounds relative to the field origin (Mercator). */
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+/** All 3D clouds of one forecast hour. Shared by the 3D layer and the green ground overlay. */
+export interface CloudField {
+  readonly originX: number;
+  readonly originY: number;
+  readonly instances: Float32Array;
+  readonly puffCount: number;
+  readonly cloudCount: number;
+  readonly blocks: readonly CloudBlock[];
+  readonly grid: WeatherGrid;
+  readonly hourIdx: number;
+}
+
+/**
+ * 0 for scattered clouds with open sky between them, 1 for overcast. From there on neighbouring
+ * clouds overlap completely, so that they form one unbroken layer along the whole valley.
+ */
+function overcastShare(coveragePct: number): number {
+  const t = Math.max(0, Math.min(1, (coveragePct - SCATTERED_MAX_PCT) / (OVERCAST_MIN_PCT - SCATTERED_MAX_PCT)));
+  return t * t * (3 - 2 * t);
 }
 
 function appendCloudCluster(
-  acc: ChunkedMeshAccumulator,
+  out: number[],
   originX: number,
   originY: number,
   lng: number,
   lat: number,
-  cellLngDeg: number,
-  cellLatDeg: number,
   deck: CloudDeckBand,
   seed: number
 ): void {
@@ -244,123 +247,108 @@ function appendCloudCluster(
   const thicknessM = topM - baseM;
   const density01 = Math.max(0.15, Math.min(1, deck.coveragePct / 100));
 
-  // Scale horizontal cloud footprint with coveragePct so sparse clouds leave open gaps
-  const coverScale = 0.42 + 0.56 * Math.sqrt(density01);
-  const clusterLngRad = cellLngDeg * 0.52 * coverScale;
-  const clusterLatRad = cellLatDeg * 0.52 * coverScale;
+  // The ground share below scattered clouds matches the forecast cover, the rest stays open
+  const scattered = SCATTERED_RADIUS_CELLS * Math.sqrt(density01);
+  const radiusCells =
+    scattered + (GAPLESS_RADIUS_CELLS - scattered) * overcastShare(deck.coveragePct);
+  const centerX = mercatorXfromLng(lng) - originX;
+  const centerY = mercatorYfromLat(lat) - originY;
+  const radiusX = (CLOUD_LATTICE_STEP_LNG * radiusCells) / 360;
+  const radiusY = Math.abs(
+    mercatorYfromLat(lat + CLOUD_LATTICE_STEP_LAT * radiusCells) - mercatorYfromLat(lat)
+  );
 
-  const centerMercX = mercatorXfromLng(lng) - originX;
-  const centerMercY = mercatorYfromLat(lat) - originY;
-  const radiusMercX = Math.abs(mercatorXfromLng(lng + clusterLngRad) - mercatorXfromLng(lng));
-  const radiusMercY = Math.abs(mercatorYfromLat(lat + clusterLatRad) - mercatorYfromLat(lat));
-
-  const deckBaseZ = mercatorZfromAltitude(baseM, lat);
-  const deckTopZ = mercatorZfromAltitude(topM, lat);
-
-  const archetype = getClusterArchetype(thicknessM, seed);
-  for (const puff of archetype) {
-    const puffBaseM = baseM + puff.baseFrac * thicknessM;
+  for (const puff of getClusterArchetype(thicknessM, seed)) {
     const puffTopM = Math.min(CLOUD_3D_MAX_ALT_M, baseM + puff.topFrac * thicknessM);
-    const puffBaseZ = mercatorZfromAltitude(puffBaseM, lat);
-    const puffTopZ = mercatorZfromAltitude(puffTopM, lat);
-
-    acc.addPuff(
-      centerMercX + puff.offsetX * radiusMercX,
-      centerMercY + puff.offsetY * radiusMercY,
-      radiusMercX * puff.radiusFrac,
-      radiusMercY * puff.radiusFrac,
-      puffBaseZ,
-      puffTopZ,
-      deckBaseZ,
-      deckTopZ,
-      density01,
-      puff.wobbleSeed
+    out.push(
+      centerX + puff.offsetX * radiusX,
+      centerY + puff.offsetY * radiusY,
+      radiusX * puff.radiusFrac,
+      radiusY * puff.radiusFrac,
+      mercatorZfromAltitude(baseM + puff.baseFrac * thicknessM, lat),
+      mercatorZfromAltitude(puffTopM, lat),
+      Math.cos(puff.wobbleSeed),
+      Math.sin(puff.wobbleSeed),
+      puff.baseFrac,
+      puff.topFrac,
+      density01
     );
   }
 }
 
+function measureBlock(instances: readonly number[], start: number, count: number): CloudBlock {
+  const block: CloudBlock = {
+    start,
+    count,
+    minX: Infinity,
+    minY: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+    maxZ: 0,
+  };
+  for (let i = start; i < start + count; i++) {
+    const o = i * PUFF_INSTANCE_STRIDE_FLOATS;
+    // 1.2 covers the skirt and wobble of the puff outline
+    const rx = instances[o + 2] * 1.2;
+    const ry = instances[o + 3] * 1.2;
+    block.minX = Math.min(block.minX, instances[o] - rx);
+    block.maxX = Math.max(block.maxX, instances[o] + rx);
+    block.minY = Math.min(block.minY, instances[o + 1] - ry);
+    block.maxY = Math.max(block.maxY, instances[o + 1] + ry);
+    block.maxZ = Math.max(block.maxZ, instances[o + 5]);
+  }
+  return block;
+}
+
 /**
- * Generates sculpted, chunked 3D cloud mesh geometry for all clouds between ground
- * and 4000 m ASL from the active weather grids. Uses Mercator coordinates relative
- * to an Alps center origin (RTC) for jitter-free high-zoom WebGL rendering.
+ * Builds every 3D cloud below 4000 m for one forecast hour. The result depends only on the
+ * forecast grid and the hour. It takes no camera input on purpose.
  */
-export function buildCloud3DMesh(
-  baseGrid: WeatherGrid | null,
-  refinedGrid: WeatherGrid | null,
-  hourIdx: number
-): Cloud3DMeshData {
+export function buildCloudField(grid: WeatherGrid, hourIdx: number): CloudField {
   const originX = mercatorXfromLng(11.0);
   const originY = mercatorYfromLat(46.5);
+  const [west, south, east, north] = ALPS_WEATHER_BBOX;
+  const cols = Math.round((east - west) / CLOUD_LATTICE_STEP_LNG);
+  const rows = Math.ceil((north - south) / CLOUD_LATTICE_STEP_LAT);
 
-  if (!baseGrid && !refinedGrid) {
-    return { originX, originY, chunks: [], cloudCount: 0, totalTriangles: 0 };
-  }
-
-  const acc = new ChunkedMeshAccumulator();
+  const instances: number[] = [];
+  const blocks: CloudBlock[] = [];
   let cloudCount = 0;
 
-  const sampleGridClouds = (
-    grid: WeatherGrid,
-    subCols: number,
-    subRows: number,
-    excludeBbox: [number, number, number, number] | null,
-    salt: number
-  ) => {
-    const [west, south, east, north] = grid.bbox;
-    const cellLng = (east - west) / subCols;
-    const cellLat = (north - south) / subRows;
+  const appendCell = (c: number, r: number) => {
+    const lng = west + (c + 0.5 + (hash2d(c, r, 1) - 0.5) * 0.48) * CLOUD_LATTICE_STEP_LNG;
+    const lat = south + (r + 0.5 + (hash2d(c, r, 2) - 0.5) * 0.48) * CLOUD_LATTICE_STEP_LAT;
+    if (!bboxContains(grid.bbox, lng, lat)) return;
 
-    for (let r = 0; r < subRows; r++) {
-      for (let c = 0; c < subCols; c++) {
-        const jx = (hash2d(c, r, salt + 1) - 0.5) * 0.48;
-        const jy = (hash2d(c, r, salt + 2) - 0.5) * 0.48;
-        const lng = west + (c + 0.5 + jx) * cellLng;
-        const lat = south + (r + 0.5 + jy) * cellLat;
-
-        if (excludeBbox && bboxContains(excludeBbox, lng, lat)) {
-          continue;
-        }
-
-        const profile = sampleCloudProfileAt(grid, hourIdx, lng, lat);
-        if (profile.decksBelow4000.length === 0) continue;
-
-        for (let dIdx = 0; dIdx < profile.decksBelow4000.length; dIdx++) {
-          const deck = profile.decksBelow4000[dIdx];
-          if (deck.coveragePct < 12) continue;
-          const seed = hash2d(c, r, salt + 10 + dIdx * 3);
-          appendCloudCluster(
-            acc,
-            originX,
-            originY,
-            lng,
-            lat,
-            cellLng,
-            cellLat,
-            deck,
-            seed
-          );
-          cloudCount += 1;
-        }
-      }
+    const decks = sampleCloudProfileAt(grid, hourIdx, lng, lat).decksBelow4000;
+    for (let d = 0; d < decks.length; d++) {
+      if (decks[d].coveragePct < CLOUD_MIN_COVERAGE_PCT) continue;
+      appendCloudCluster(instances, originX, originY, lng, lat, decks[d], hash2d(c, r, 10 + d * 3));
+      cloudCount += 1;
     }
   };
 
-  // High-resolution local valley clouds inside refinedGrid
-  if (refinedGrid) {
-    sampleGridClouds(refinedGrid, 14, 10, null, 100);
+  for (let blockRow = 0; blockRow < rows; blockRow += BLOCK_CELLS) {
+    for (let blockCol = 0; blockCol < cols; blockCol += BLOCK_CELLS) {
+      const start = instances.length / PUFF_INSTANCE_STRIDE_FLOATS;
+      for (let r = blockRow; r < Math.min(rows, blockRow + BLOCK_CELLS); r++) {
+        for (let c = blockCol; c < Math.min(cols, blockCol + BLOCK_CELLS); c++) {
+          appendCell(c, r);
+        }
+      }
+      const count = instances.length / PUFF_INSTANCE_STRIDE_FLOATS - start;
+      if (count > 0) blocks.push(measureBlock(instances, start, count));
+    }
   }
 
-  // Regional Alps-wide clouds outside refinedGrid (zero double-stacking)
-  if (baseGrid) {
-    sampleGridClouds(baseGrid, 24, 14, refinedGrid ? refinedGrid.bbox : null, 0);
-  }
-
-  const chunks = acc.finish();
   return {
     originX,
     originY,
-    chunks,
+    instances: new Float32Array(instances),
+    puffCount: instances.length / PUFF_INSTANCE_STRIDE_FLOATS,
     cloudCount,
-    totalTriangles: acc.totalTriangles,
+    blocks,
+    grid,
+    hourIdx,
   };
 }

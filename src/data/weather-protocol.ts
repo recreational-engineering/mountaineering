@@ -1,6 +1,5 @@
 import { addProtocol } from 'maplibre-gl';
 import {
-  cloudOverlayToRgba,
   groundTempToRgba,
   precipitationToRgba,
   snowHeightToRgba,
@@ -11,10 +10,13 @@ import {
 import type { WeatherGrid, WeatherGridPoint, WeatherLayerId } from '../types';
 import { EMPTY_TILE_RESPONSE, rgbaToMapLibreTile, type MapLibreTileData } from '../utils/tile-image';
 import { tileYToLat } from './dem';
-import { analyzePointCloudProfile, bboxContains } from './weather-grid';
+import { bboxContains } from './weather-grid';
 
 const DEFAULT_WEATHER_TILE_SIZE = 256;
 const OUTER_EDGE_FEATHER_DEG = 0.12;
+
+/** Clouds have their own tiles, see `cloud-overlay.ts`. */
+export type RasterWeatherLayerId = Exclude<WeatherLayerId, 'cloud'>;
 
 function tileXToLng(x: number, z: number): number {
   return (x / Math.pow(2, z)) * 360 - 180;
@@ -27,7 +29,7 @@ function bboxesIntersect(
   return a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
 }
 
-function layerAccessor(layer: Exclude<WeatherLayerId, 'cloud'>): (pt: WeatherGridPoint) => Float32Array {
+function layerAccessor(layer: RasterWeatherLayerId): (pt: WeatherGridPoint) => Float32Array {
   switch (layer) {
     case 'wind':
       return (p) => p.windSpeedKmh;
@@ -42,7 +44,7 @@ function layerAccessor(layer: Exclude<WeatherLayerId, 'cloud'>): (pt: WeatherGri
   }
 }
 
-function layerColorFn(layer: Exclude<WeatherLayerId, 'cloud'>): (val: number) => Rgba {
+function layerColorFn(layer: RasterWeatherLayerId): (val: number) => Rgba {
   switch (layer) {
     case 'wind':
       return windSpeedToRgba;
@@ -110,26 +112,6 @@ function extractScalarSlice(
   return out;
 }
 
-interface CloudOverlaySlices {
-  total: Float32Array;
-  high4000: Float32Array;
-  lowMid4000: Float32Array;
-}
-
-function extractCloudOverlaySlices(grid: WeatherGrid, hourIdx: number): CloudOverlaySlices {
-  const n = grid.cols * grid.rows;
-  const total = new Float32Array(n);
-  const high4000 = new Float32Array(n);
-  const lowMid4000 = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const profile = analyzePointCloudProfile(grid.points[i], hourIdx);
-    total[i] = profile.totalPct;
-    high4000[i] = profile.highCloudAbove4000Pct;
-    lowMid4000[i] = profile.lowMidCloudBelow4000Pct;
-  }
-  return { total, high4000, lowMid4000 };
-}
-
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
   const t3 = t2 * t;
@@ -147,7 +129,7 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
  * artifacts while strictly clamping output to [min(4 corners), max(4 corners)]
  * so interpolated values never overshoot below 0 or above local extrema.
  */
-function sampleSliceBicubic(
+export function sampleSliceBicubic(
   slice: Float32Array,
   cols: number,
   rows: number,
@@ -199,7 +181,7 @@ function sampleSliceBicubic(
 }
 
 export interface RenderWeatherTileParams {
-  layer: WeatherLayerId;
+  layer: RasterWeatherLayerId;
   z: number;
   x: number;
   y: number;
@@ -251,15 +233,12 @@ export function renderWeatherTileRgba(params: RenderWeatherTileParams): {
     lngs[px] = west + ((px + 0.5) / tileSize) * (east - west);
   }
 
-  const isCloud = layer === 'cloud';
-  const accessor = isCloud ? null : layerAccessor(layer);
-  const colorFn = isCloud ? null : layerColorFn(layer);
+  const accessor = layerAccessor(layer);
+  const colorFn = layerColorFn(layer);
 
   // Pre-extract flat Float32Array slices once per tile (avoids per-pixel allocations)
-  const baseScalar = !isCloud && accessor && useBase && baseGrid ? extractScalarSlice(baseGrid, accessor, hourIdx) : null;
-  const refinedScalar = !isCloud && accessor && useRefined && refinedGrid ? extractScalarSlice(refinedGrid, accessor, hourIdx) : null;
-  const baseCloud = isCloud && useBase && baseGrid ? extractCloudOverlaySlices(baseGrid, hourIdx) : null;
-  const refinedCloud = isCloud && useRefined && refinedGrid ? extractCloudOverlaySlices(refinedGrid, hourIdx) : null;
+  const baseScalar = useBase && baseGrid ? extractScalarSlice(baseGrid, accessor, hourIdx) : null;
+  const refinedScalar = useRefined && refinedGrid ? extractScalarSlice(refinedGrid, accessor, hourIdx) : null;
 
   let hasVisible = false;
 
@@ -273,59 +252,22 @@ export function renderWeatherTileRgba(params: RenderWeatherTileParams): {
       const inBase = useBase && baseGrid !== null && bboxContains(baseGrid.bbox, lng, lat);
       if (!inRefined && !inBase) continue;
 
-      let color: Rgba = [0, 0, 0, 0];
-
-      if (isCloud) {
-        let totalPct = 0;
-        let highAbove4000Pct = 0;
-        let lowMidBelow4000Pct = 0;
-
-        if (inRefined && inBase && refinedGrid && baseGrid && refinedCloud && baseCloud) {
-          const w = refinedBlendWeight(refinedGrid.bbox, lng, lat);
-          if (w >= 0.999) {
-            totalPct = sampleSliceBicubic(refinedCloud.total, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-            highAbove4000Pct = sampleSliceBicubic(refinedCloud.high4000, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-            lowMidBelow4000Pct = sampleSliceBicubic(refinedCloud.lowMid4000, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-          } else {
-            const rt = sampleSliceBicubic(refinedCloud.total, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-            const rh = sampleSliceBicubic(refinedCloud.high4000, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-            const rl = sampleSliceBicubic(refinedCloud.lowMid4000, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-            const bt = sampleSliceBicubic(baseCloud.total, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-            const bh = sampleSliceBicubic(baseCloud.high4000, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-            const bl = sampleSliceBicubic(baseCloud.lowMid4000, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-            totalPct = rt * w + bt * (1 - w);
-            highAbove4000Pct = rh * w + bh * (1 - w);
-            lowMidBelow4000Pct = rl * w + bl * (1 - w);
-          }
-        } else if (inRefined && refinedGrid && refinedCloud) {
-          totalPct = sampleSliceBicubic(refinedCloud.total, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-          highAbove4000Pct = sampleSliceBicubic(refinedCloud.high4000, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-          lowMidBelow4000Pct = sampleSliceBicubic(refinedCloud.lowMid4000, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-        } else if (baseGrid && baseCloud) {
-          totalPct = sampleSliceBicubic(baseCloud.total, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-          highAbove4000Pct = sampleSliceBicubic(baseCloud.high4000, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-          lowMidBelow4000Pct = sampleSliceBicubic(baseCloud.lowMid4000, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-        }
-
-        color = cloudOverlayToRgba(totalPct, highAbove4000Pct, lowMidBelow4000Pct);
-      } else if (colorFn) {
-        let val = 0;
-        if (inRefined && inBase && refinedGrid && baseGrid && refinedScalar && baseScalar) {
-          const w = refinedBlendWeight(refinedGrid.bbox, lng, lat);
-          if (w >= 0.999) {
-            val = sampleSliceBicubic(refinedScalar, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-          } else {
-            const vr = sampleSliceBicubic(refinedScalar, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-            const vb = sampleSliceBicubic(baseScalar, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
-            val = vr * w + vb * (1 - w);
-          }
-        } else if (inRefined && refinedGrid && refinedScalar) {
+      let val = 0;
+      if (inRefined && inBase && refinedGrid && baseGrid && refinedScalar && baseScalar) {
+        const w = refinedBlendWeight(refinedGrid.bbox, lng, lat);
+        if (w >= 0.999) {
           val = sampleSliceBicubic(refinedScalar, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
-        } else if (baseGrid && baseScalar) {
-          val = sampleSliceBicubic(baseScalar, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
+        } else {
+          const vr = sampleSliceBicubic(refinedScalar, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
+          const vb = sampleSliceBicubic(baseScalar, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
+          val = vr * w + vb * (1 - w);
         }
-        color = colorFn(val);
+      } else if (inRefined && refinedGrid && refinedScalar) {
+        val = sampleSliceBicubic(refinedScalar, refinedGrid.cols, refinedGrid.rows, refinedGrid.bbox, lng, lat);
+      } else if (baseGrid && baseScalar) {
+        val = sampleSliceBicubic(baseScalar, baseGrid.cols, baseGrid.rows, baseGrid.bbox, lng, lat);
       }
+      const color: Rgba = colorFn(val);
 
       if (color[3] > 0) {
         let alpha = color[3];
@@ -367,13 +309,13 @@ export class WeatherProtocolManager {
       }
 
       const match = params.url.match(
-        /^weather:\/\/v\d+\/(cloud|wind|temp|precip|snow-height|snow-quality)\/(\d+)\/(\d+)\/(\d+)/
+        /^weather:\/\/v\d+\/(wind|temp|precip|snow-height|snow-quality)\/(\d+)\/(\d+)\/(\d+)/
       );
       if (!match) {
         throw new Error(`Invalid weather tile URL: ${params.url}`);
       }
 
-      const layer = match[1] as WeatherLayerId;
+      const layer = match[1] as RasterWeatherLayerId;
       const z = Number(match[2]);
       const x = Number(match[3]);
       const y = Number(match[4]);
