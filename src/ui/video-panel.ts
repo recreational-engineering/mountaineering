@@ -277,7 +277,7 @@ export class VideoPanel {
       <div class="video-dialog result" role="dialog" aria-modal="true" aria-label="Your video">
         <div class="video-dialog-head">
           <h2 class="panel-title">Your video</h2>
-          <button type="button" class="icon-btn" id="video-close-btn" aria-label="Close video">&times;</button>
+          <button type="button" class="icon-btn" id="video-close-btn" aria-label="Close video"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
         </div>
         <video id="video-result" controls loop autoplay muted playsinline></video>
         <span class="video-hint" id="video-result-msg" role="status">${

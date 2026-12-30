@@ -720,7 +720,7 @@ export class AvalancheService {
       ratings: [],
       problems: [],
       criticalAspects: [],
-      highlights: 'No active CAAMLv6 bulletin returned for this micro-region right now.',
+      highlights: 'No active bulletin for this region.',
       providerName: provider.name,
       providerUrl: provider.url,
       bbox: meta?.bbox ?? feature.properties.bbox,

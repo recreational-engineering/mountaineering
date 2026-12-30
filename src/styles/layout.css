@@ -6,34 +6,28 @@
   overflow: hidden;
 }
 
-/* Slim Top Bar with iOS safe-area insets */
+/* Top bar */
 .top-bar {
-  height: calc(var(--top-h) + env(safe-area-inset-top));
+  height: calc(var(--top-h) + env(safe-area-inset-top, 0px));
   flex-shrink: 0;
   z-index: var(--z-bar);
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: env(safe-area-inset-top) calc(10px + env(safe-area-inset-right)) 0 calc(10px + env(safe-area-inset-left));
+  align-items: stretch;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   background: var(--bg-chrome);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
   position: relative;
 }
 
-/* Slim Favorites Bar (Location Mode) */
+/* Favorite locations */
 .favorites-bar {
   height: var(--fav-h);
   flex-shrink: 0;
   z-index: calc(var(--z-bar) - 1);
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 calc(10px + env(safe-area-inset-right)) 0 calc(10px + env(safe-area-inset-left));
-  background: rgba(241, 245, 249, 0.92);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  align-items: stretch;
+  padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+  background: var(--bg-chrome);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   scrollbar-width: none;
@@ -43,13 +37,23 @@
   display: none;
 }
 
-/* Main Map Stage — Maximized Middle Space */
+/* Map stage. Panels dock to its edges; --dock-* is the width they take away. */
 .map-stage {
+  --dock-l: 0px;
+  --dock-r: 0px;
   position: relative;
   flex: 1;
   min-height: 0;
   width: 100%;
   overflow: hidden;
+}
+
+.map-stage:has(.layer-card-expanded) {
+  --dock-l: calc(var(--layers-w) + env(safe-area-inset-left, 0px));
+}
+
+.map-stage:has(.drawer-panel) {
+  --dock-r: calc(var(--drawer-w) + env(safe-area-inset-right, 0px));
 }
 
 #map {
@@ -62,150 +66,168 @@
   cursor: crosshair;
 }
 
-/* Floating Compact Layer Card (Top-Left of Map Stage) */
 .layer-card-mount {
   position: absolute;
-  top: 10px;
-  left: calc(10px + env(safe-area-inset-left));
+  top: 0;
+  bottom: 0;
+  left: env(safe-area-inset-left, 0px);
   z-index: var(--z-overlay);
-  max-height: calc(100% - 76px);
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   pointer-events: none;
 }
 
-.layer-card-mount > * {
-  pointer-events: auto;
-}
-
-/* Right Side Drawer (Inspector / Tour / Settings) */
 .side-drawer-mount {
   position: absolute;
-  top: 10px;
-  right: calc(10px + env(safe-area-inset-right));
-  bottom: 66px;
+  top: 0;
+  right: env(safe-area-inset-right, 0px);
+  bottom: 0;
   z-index: var(--z-drawer);
-  width: min(350px, calc(100vw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  width: var(--drawer-w);
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
   pointer-events: none;
 }
 
-.side-drawer-mount > * {
-  pointer-events: auto;
-}
-
-/* Horizontal Colorbar Legend directly above bottom bar */
 .legend-bar-mount {
   position: absolute;
-  left: 50%;
-  bottom: 8px;
-  transform: translateX(-50%);
+  left: var(--dock-l);
+  right: var(--dock-r);
+  bottom: 0;
   z-index: var(--z-overlay);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  max-width: calc(100vw - 160px);
+  padding: 0 60px 0 90px;
+  container: legend / inline-size;
   pointer-events: none;
 }
 
-.legend-bar-mount > * {
+.map-controls {
+  position: absolute;
+  right: calc(var(--dock-r) + 10px + env(safe-area-inset-right, 0px));
+  bottom: 38px;
+  z-index: var(--z-overlay);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.layer-card-mount > *,
+.side-drawer-mount > *,
+.legend-bar-mount > *,
+.map-controls > * {
   pointer-events: auto;
 }
 
-/* Slim Bottom Date/Time Bar with iOS Home Indicator inset */
+/* Bottom date and time bar */
 .bottom-bar {
   height: calc(var(--bot-h) + env(safe-area-inset-bottom, 0px));
   flex-shrink: 0;
   z-index: var(--z-bar);
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 0 calc(10px + env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) calc(10px + env(safe-area-inset-left, 0px));
+  align-items: stretch;
+  padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   background: var(--bg-chrome);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
 }
 
-/* MapLibre control refinements */
+/* MapLibre controls */
 .maplibregl-ctrl-bottom-right {
-  right: calc(6px + env(safe-area-inset-right, 0px));
-  bottom: 4px;
-  z-index: calc(var(--z-overlay) + 2);
-}
-
-.maplibregl-ctrl-attrib {
-  background: rgba(248, 250, 252, 0.88) !important;
-  font-size: 9.5px !important;
-  border-radius: 6px !important;
-  color: var(--ink-2) !important;
-}
-
-.maplibregl-ctrl-attrib.maplibregl-compact {
-  min-height: 22px;
-  padding: 2px 24px 2px 6px !important;
-}
-
-.maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show) {
-  padding: 0 !important;
+  right: calc(var(--dock-r) + env(safe-area-inset-right, 0px));
 }
 
 .maplibregl-ctrl-bottom-left {
-  left: calc(8px + env(safe-area-inset-left, 0px));
-  bottom: 6px;
+  left: calc(var(--dock-l) + env(safe-area-inset-left, 0px));
 }
 
-.maplibregl-ctrl-scale {
-  background: rgba(248, 250, 252, 0.88) !important;
-  border: 1.5px solid var(--ink-2) !important;
-  border-top: none !important;
-  color: var(--ink) !important;
-  font-family: var(--font-mono) !important;
-  font-size: 9.5px !important;
+.maplibregl-ctrl-attrib.maplibregl-ctrl {
+  background: var(--bg-glass);
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  font-size: 10px;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: var(--ink-2);
+}
+
+.maplibregl-ctrl-attrib-button.maplibregl-ctrl-attrib-button {
+  background-color: transparent;
+  filter: invert(1);
+}
+
+.maplibregl-ctrl-scale.maplibregl-ctrl-scale {
+  background: transparent;
+  border: 1px solid var(--ink-2);
+  border-top: none;
+  color: var(--ink);
+  font-size: 11px;
   font-weight: 600;
-  padding: 0 4px !important;
+  text-shadow: 0 0 3px #000, 0 0 3px #000;
 }
 
-@media (max-width: 640px) {
+/* Phones and portrait tablets: the panel becomes a sheet stacked on the legend */
+@media (max-width: 820px) and (orientation: portrait), (max-width: 560px) {
   :root {
-    --top-h: 42px;
-    --fav-h: 32px;
-    --bot-h: 40px;
+    --top-h: 44px;
+    --fav-h: 38px;
+    --bot-h: 48px;
   }
 
-  .top-bar {
-    padding: env(safe-area-inset-top, 0px) calc(6px + env(safe-area-inset-right, 0px)) 0 calc(6px + env(safe-area-inset-left, 0px));
-    gap: 5px;
+  .map-stage,
+  .map-stage:has(.layer-card-expanded),
+  .map-stage:has(.drawer-panel) {
+    --dock-l: 0px;
+    --dock-r: 0px;
+  }
+
+  .map-stage {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+
+  .side-drawer-mount,
+  .legend-bar-mount,
+  .map-controls {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    flex-shrink: 0;
   }
 
   .side-drawer-mount {
-    top: auto;
-    left: calc(6px + env(safe-area-inset-left, 0px));
-    right: calc(6px + env(safe-area-inset-right, 0px));
-    bottom: 58px;
-    width: auto;
-    max-height: 52dvh;
-    align-items: stretch;
-  }
-
-  .layer-card-mount {
-    top: 6px;
-    left: calc(6px + env(safe-area-inset-left));
-    max-height: calc(100% - 62px);
+    order: 2;
+    flex-shrink: 1;
+    min-height: 0;
+    max-height: 52%;
   }
 
   .legend-bar-mount {
-    left: calc(8px + env(safe-area-inset-left));
-    right: calc(48px + env(safe-area-inset-right));
-    bottom: 6px;
-    transform: none;
-    max-width: none;
-    width: auto;
+    order: 3;
     align-items: stretch;
+    padding: 0;
+  }
+
+  .map-controls {
+    order: 1;
+    align-items: flex-end;
+    padding: 0 calc(8px + env(safe-area-inset-right, 0px)) 8px 0;
+  }
+
+  .map-stage:has(.drawer-panel) .map-controls,
+  .map-stage:has(.layer-card-expanded) .side-drawer-mount,
+  .map-stage:has(.layer-card-expanded) .legend-bar-mount {
+    display: none;
+  }
+
+  /* Bottom corners belong to the sheet and legend here */
+  .maplibregl-ctrl-bottom-right {
+    top: 0;
+    bottom: auto;
   }
 
   .maplibregl-ctrl-bottom-left {

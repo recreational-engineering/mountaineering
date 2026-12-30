@@ -60,20 +60,15 @@ export class SettingsPanel {
 
     const packsHtml =
       offlineStats.packs.length === 0
-        ? `<div style="font-size:10.5px;color:var(--ink-muted)">No downloaded offline packs yet. Select a tour or tap "Download Current Area".</div>`
-        : `<div class="offline-pack-list">
+        ? ''
+        : `<div class="stack">
             ${offlineStats.packs
               .map(
                 (p) => `
                   <div class="offline-pack-item" data-pack-id="${escapeHtml(p.id)}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                      <strong style="font-size:11.5px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.name)}</strong>
-                      <span class="tag-chip">${p.kind === 'tour' ? 'Tour' : 'Area'}</span>
-                    </div>
-                    <div class="mono" style="font-size:10px;color:var(--ink-muted)">
-                      ${p.tileCount} tiles · ${formatMb(p.bytesTotal)} · ${escapeHtml(p.basemap)}${p.includeBothBasemaps ? '+both' : ''} · ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}
-                    </div>
-                    <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:2px">
+                    <span class="tour-name truncate">${escapeHtml(p.name)}</span>
+                    <span class="note">${formatMb(p.bytesTotal)} · ${p.includeBothBasemaps ? 'topo + satellite' : escapeHtml(p.basemap)} · ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}</span>
+                    <div class="btn-row">
                       <button type="button" class="btn" data-pack-view="${escapeHtml(p.id)}">View</button>
                       <button type="button" class="btn" data-pack-update="${escapeHtml(p.id)}" ${isDownloading ? 'disabled' : ''}>Update</button>
                       <button type="button" class="btn danger" data-pack-delete="${escapeHtml(p.id)}" ${isDownloading ? 'disabled' : ''}>Delete</button>
@@ -88,93 +83,74 @@ export class SettingsPanel {
       <aside class="glass-card drawer-panel" id="settings-panel" aria-label="Application settings">
         <div class="panel-header">
           <h2 class="panel-title">Settings</h2>
-          <button type="button" class="icon-btn" id="settings-close-btn" aria-label="Close settings">&times;</button>
+          <button type="button" class="icon-btn" id="settings-close-btn" aria-label="Close settings"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
         </div>
 
         <div class="panel-scroll">
-          <div>
-            <p class="section-label">Season Mode (Manual Override)</p>
-            <div class="segmented" role="group" aria-label="Season mode">
-              <button type="button" class="seg-btn${season === 'winter' ? ' active' : ''}" id="settings-winter-btn">❄ Winter</button>
-              <button type="button" class="seg-btn${season === 'summer' ? ' active' : ''}" id="settings-summer-btn">☀ Summer</button>
-            </div>
-            <div style="font-size:10.5px;color:var(--ink-muted);margin-top:4px">
-              Winter shows ski lifts/pistes &amp; avalanche/snow layers. Summer shows hiking routes &amp; alpine huts.
+          <div class="panel-section">
+            <div class="segmented" role="group" aria-label="Season">
+              <button type="button" class="seg-btn${season === 'winter' ? ' active' : ''}" id="settings-winter-btn">Winter</button>
+              <button type="button" class="seg-btn${season === 'summer' ? ' active' : ''}" id="settings-summer-btn">Summer</button>
             </div>
           </div>
 
-          <div class="section-divider" style="display:flex;flex-direction:column;gap:7px">
-            <p class="section-label" style="margin:0">Map &amp; Terrain</p>
-            <label style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
-              <span>3D Terrain Relief</span>
+          <div class="panel-section">
+            <p class="section-label">Map</p>
+            <label class="check-row">
+              <span>3D terrain</span>
               <input type="checkbox" id="settings-3d-cb" ${settings.is3D ? 'checked' : ''} />
             </label>
-            <label style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
-              <span>DEM Hillshade</span>
+            <label class="check-row">
+              <span>Hillshade</span>
               <input type="checkbox" id="settings-hillshade-cb" ${settings.hillshade ? 'checked' : ''} />
             </label>
-            <label style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
-              <span>SLABS Soft Snowline Mask</span>
+            <label class="check-row">
+              <span>Hide avalanche detail below snowline</span>
               <input type="checkbox" id="settings-snowline-cb" ${settings.snowlineMask ? 'checked' : ''} />
             </label>
-            <label style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
-              <span>Wind Direction Arrows</span>
+            <label class="check-row">
+              <span>Wind arrows</span>
               <input type="checkbox" id="settings-wind-arrows-cb" ${settings.windArrows ? 'checked' : ''} />
             </label>
           </div>
 
-          <div class="section-divider" style="display:flex;flex-direction:column;gap:7px">
-            <p class="section-label" style="margin:0">iOS &amp; Offline Maps (On-Device)</p>
-            <div class="offline-meta-row">
-              <span class="tag-chip">${escapeHtml(offlineStats.platformLabel)}</span>
-              <span class="tag-chip ${offlineStats.online ? 'online' : 'offline'}">${offlineStats.online ? 'Online · Live-first' : 'Offline · Cache fallback'}</span>
-              <span class="tag-chip">100% On-Device Compute</span>
+          <div class="panel-section">
+            <div class="row">
+              <p class="section-label">Offline maps</p>
+              <span class="note">${formatMb(offlineStats.totalBytes)}</span>
             </div>
-            <div style="font-size:10.5px;color:var(--ink-muted)">
-              Always loads fresh live data when online; automatically falls back to explicitly downloaded tour maps &amp; local cache when offline. All slope, SLABS-1LR, snow, and tour calculations run locally on device with no server.
-            </div>
-            <div class="kv-grid" style="font-size:11px">
-              <div class="kv-row"><span>Packs</span><span>${offlineStats.packCount}</span></div>
-              <div class="kv-row"><span>Total size</span><span>${formatMb(offlineStats.totalBytes)}</span></div>
-              <div class="kv-row"><span>Downloaded</span><span>${offlineStats.downloadedTiles} tiles</span></div>
-              <div class="kv-row"><span>Fallback cache</span><span>${offlineStats.passiveTiles} tiles</span></div>
-            </div>
-            ${offlineStats.supported ? '' : `<div style="font-size:10.5px;color:var(--danger)">IndexedDB offline storage unavailable in this context.</div>`}
-            <label style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px">
-              <span>Include both Topo &amp; Satellite</span>
+            ${offlineStats.supported ? '' : `<p class="note danger">Offline storage is unavailable in this browser.</p>`}
+            <label class="check-row">
+              <span>Include topo and satellite</span>
               <input type="checkbox" id="settings-both-basemaps-cb" ${this.includeBothBasemaps ? 'checked' : ''} />
             </label>
-            <div style="display:flex;gap:5px;flex-wrap:wrap">
-              <button type="button" class="btn primary" id="settings-cache-view-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>${isDownloading ? 'Downloading…' : 'Download Current Area'}</button>
-              <button type="button" class="btn" id="settings-clear-passive-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>Clear Fallback Cache</button>
-              <button type="button" class="btn danger" id="settings-clear-cache-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>Clear All Offline Data</button>
-            </div>
+            <button type="button" class="btn primary" id="settings-cache-view-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>${isDownloading ? 'Downloading…' : 'Download this area'}</button>
             ${
               isDownloading && offlineStats.progress
                 ? `<div class="offline-progress-wrap">
                     <div class="offline-progress-track"><div class="offline-progress-bar" style="width:${pct}%"></div></div>
-                    <div style="font-size:10.5px;color:var(--accent)">${escapeHtml(offlineStats.progress.message)}</div>
+                    <p class="note">${escapeHtml(offlineStats.progress.message)}</p>
                   </div>`
                 : offlineStats.statusMsg
-                  ? `<div style="font-size:10.5px;color:var(--accent)">${escapeHtml(offlineStats.statusMsg)}</div>`
+                  ? `<p class="note">${escapeHtml(offlineStats.statusMsg)}</p>`
                   : ''
             }
-            <div style="margin-top:2px">
-              <p class="section-label">Downloaded Offline Packs (${offlineStats.packs.length})</p>
-              ${packsHtml}
+            ${packsHtml}
+            <div class="btn-row">
+              <button type="button" class="btn" id="settings-clear-passive-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>Clear cache</button>
+              <button type="button" class="btn danger" id="settings-clear-cache-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>Delete all offline data</button>
             </div>
           </div>
 
-          <div class="section-divider">
-            <p class="section-label">Safety &amp; Open Data Attribution</p>
+          <div class="panel-section">
             <div class="safety-note">
-              <strong>Mountaineering Safety Notice:</strong> Planning aid only. Never rely solely on model outputs or green/uncolored zones. Always check official national avalanche bulletins and assess terrain &amp; snowpack on site.
+              <strong>Planning aid only.</strong> Green or uncolored terrain is not safe terrain. Check the official avalanche bulletin and assess terrain and snowpack on site.
             </div>
-            <ul style="margin:6px 0 0;padding-left:16px;font-size:10.5px;color:var(--ink-2)">
-              <li>DEM: Mapterhorn Terrarium (fallback: AWS Terrain Tiles)</li>
-              <li>Basemaps &amp; Overlays: OpenTopoMap (© OSM contributors), swisstopo, Esri, OpenFreeMap, Waymarked Trails, OpenSnowMap</li>
-              <li>Avalanche: EAWS / avalanche.report (CC BY 4.0), WSL SLF, eaws/eaws-regions (CC0-1.0); SLABS-1LR model (Degraeuwe et al., 2024)</li>
-              <li>Weather &amp; Geocoding: Open-Meteo (non-commercial)</li>
+            <ul class="credits">
+              <li>Terrain: Mapterhorn, AWS Terrain Tiles</li>
+              <li>Maps: OpenTopoMap (© OpenStreetMap contributors), swisstopo, Esri, OpenFreeMap, Waymarked Trails, OpenSnowMap</li>
+              <li>Avalanche: EAWS / avalanche.report (CC BY 4.0), WSL SLF, eaws-regions (CC0-1.0), SLABS-1LR (Degraeuwe et al., 2024)</li>
+              <li>Weather: Open-Meteo (non-commercial)</li>
             </ul>
           </div>
         </div>

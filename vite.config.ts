@@ -12,6 +12,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    css: true,
     include: ['src/__tests__/**/*.test.ts'],
   },
 });

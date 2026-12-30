@@ -50,7 +50,7 @@ export function buildLegendMarkup(activeLayers: LayerId[]): string {
       }
 
       const safetyNotice =
-        id === 'avalanche-detail' ? 'Exposure aid · green ≠ safe' : '';
+        id === 'avalanche-detail' ? 'Green ≠ safe' : '';
 
       return `
         <div class="colorbar-pill" id="legend-${id}">

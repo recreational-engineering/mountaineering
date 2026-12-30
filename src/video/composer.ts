@@ -114,27 +114,27 @@ export class VideoComposer {
   ): void {
     const { ctx, canvas } = this;
     const W = VIDEO_WIDTH;
-    ctx.fillStyle = '#f8fafc';
+    ctx.fillStyle = '#0f1114';
     ctx.fillRect(0, 0, W, canvas.height);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(map, crop.x, crop.y, crop.size, crop.size, 0, 0, W, W);
 
-    ctx.fillStyle = '#cbd5e1';
+    ctx.fillStyle = '#2f343b';
     ctx.fillRect(0, W, W, 8);
-    ctx.fillStyle = '#0369a1';
+    ctx.fillStyle = '#f4f5f7';
     ctx.fillRect(0, W, Math.round(W * Math.max(0, Math.min(1, progress01))), 8);
 
     const clock = formatVideoClock(step);
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = '#f4f5f7';
     ctx.textAlign = 'left';
     ctx.font = `600 38px ${FONT}`;
     ctx.fillText(clock.date, PAD, W + (warning ? 46 : 60), W - 2 * PAD - 200);
     if (warning) {
-      ctx.fillStyle = '#b45309';
+      ctx.fillStyle = '#fbbf24';
       ctx.font = `600 21px ${FONT}`;
       ctx.fillText(warning, PAD, W + 84, W - 2 * PAD - 200);
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = '#f4f5f7';
     }
     ctx.textAlign = 'right';
     ctx.font = `700 56px ${FONT}`;
@@ -148,7 +148,7 @@ export class VideoComposer {
 
     ctx.textAlign = 'left';
     ctx.font = `500 17px ${FONT}`;
-    ctx.fillStyle = '#475569';
+    ctx.fillStyle = '#8f97a2';
     y += FOOT_LINE_H / 2 + 6;
     for (const line of this.footLines) {
       ctx.fillText(line, PAD, y, W - 2 * PAD);
@@ -161,7 +161,7 @@ export class VideoComposer {
     const x = 300;
     const w = VIDEO_WIDTH - PAD - x;
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = '#f4f5f7';
     ctx.font = `600 25px ${FONT}`;
     ctx.fillText(spec.title, PAD, y + 20, x - PAD - 16);
 
@@ -172,7 +172,7 @@ export class VideoComposer {
     ctx.fillRect(x, y + 8, w, 24);
 
     const labels = [spec.lowLabel, spec.midLabel ?? '', spec.highLabel];
-    ctx.fillStyle = '#334155';
+    ctx.fillStyle = '#c3c8cf';
     ctx.font = `600 21px ${FONT}`;
     // Clouds have three solid classes, so each label sits under its own block
     const centred = spec.id === 'cloud';
