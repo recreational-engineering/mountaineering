@@ -14,7 +14,7 @@ import { cloudsOf, coveredShare, isRed, makeGrid, tileAt, type PointOpts } from 
 const BBOX: [number, number, number, number] = [10.5, 46.8, 12.5, 47.8];
 const low = (pct: number): PointOpts => ({ cloudTotal: pct, cloudLow: pct, cloud850: pct });
 const mid = (pct: number): PointOpts => ({ cloudTotal: pct, cloudMid: pct, cloud700: pct });
-const TILE = { ...tileAt(11.4, 47.27, 8), tileSize: 256 };
+const TILE = { ...tileAt(11.4, 47.27, 8), tileSize: 96 };
 
 describe('3D clouds between two forecast hours', () => {
   const west = (edge: number) => (lng: number) => (lng < edge ? low(90) : {});
