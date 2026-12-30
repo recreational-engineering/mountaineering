@@ -28,6 +28,7 @@ import { aspectDegToCardinal, lngLatToTilePixel } from './dem';
 import {
   buildSurfaceDay,
   loadTerrainWindow,
+  needsTerrain,
   precipSkyAt,
   SURFACE_MAX_ZOOM,
   SURFACE_TILE_SIZE,
@@ -95,13 +96,6 @@ export function cloudPinValue(field: CloudField, lng: number, lat: number, groun
 
 export const slopePinValue = (deg: number) => known('slope', `${fixed(deg)}°`, slopeAngleToRgba(deg));
 
-export function snowPinValue(id: 'snow-height' | 'snow-quality', value: number): PinValue | null {
-  if (Number.isNaN(value)) return null;
-  return id === 'snow-height'
-    ? known(id, `${fixed(value)} cm`, snowHeightToRgba(value))
-    : known(id, `${fixed(value)}/100`, snowQualityToRgba(value));
-}
-
 const TIER_LABELS: Record<SlabsBreakdown['tier'], string> = {
   lower: 'Lower',
   elevated: 'Elevated',
@@ -139,7 +133,7 @@ interface PointTerrain {
 }
 
 /**
- * Temperature, wind and precipitation at one place, from the same functions as the overlay at its
+ * Weather and snow at one place, from the same functions as the overlay at its
  * finest zoom. The result does not depend on the zoom of the map.
  */
 export class SurfacePoint {
@@ -168,7 +162,7 @@ export class SurfacePoint {
     const { px, py } = this.tile;
     const terrain = this.terrainOf(layer);
     // The overlay is not drawn without terrain either
-    if (layer !== 'precip' && !terrain) return null;
+    if (needsTerrain(layer) && !terrain) return null;
     const day = this.dayOf(layer, date);
     const value = surfaceValueAt(day, terrain, hour, px, py);
     if (Number.isNaN(value)) return null;
@@ -182,6 +176,10 @@ export class SurfacePoint {
       }
       case 'precip':
         return precipPinValue(precipSkyAt(day, hour, px, py));
+      case 'snow-height':
+        return known(layer, `${fixed(value)} cm`, snowHeightToRgba(value));
+      case 'snow-quality':
+        return known(layer, `${fixed(value)}/100`, snowQualityToRgba(value));
     }
   }
 
@@ -195,7 +193,7 @@ export class SurfacePoint {
   }
 
   private terrainOf(layer: SurfaceLayerId): TerrainWindow | null {
-    if (layer === 'precip') return null;
+    if (!needsTerrain(layer)) return null;
     const kept = this.terrain.get(layer);
     const retry = kept && kept.failedAt !== null && Date.now() - kept.failedAt > RETRY_TERRAIN_MS;
     if (kept && !retry) return kept.window;
