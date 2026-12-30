@@ -1,9 +1,12 @@
+import { DRY_BELOW_MMH, LIGHTNING_RGBA, WET_FROM_MMH } from '../config/scales';
 import type { DemTile } from '../data/dem';
 import {
   buildSurfaceDay,
   COLOR_TABLE_SIZE,
   COLOR_TABLES,
   loadTerrainWindow,
+  SKY_TABLE,
+  SNOW_TABLE,
   STATS_BLOCKS,
   SURFACE_MAX_ZOOM,
   SURFACE_TILE_SIZE,
@@ -32,34 +35,35 @@ const NO_VALUE = -10_000;
 
 const f = glslFloat;
 
-/** The same formula as `surfaceValueAt`. Keep the two alike. */
+/** The same formulas as `surfaceValueAt` and `precipColorAt`. Keep them alike. */
 const FRAGMENT_SRC = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
 precision highp sampler2DArray;
-uniform sampler2DArray u_day;  // Value, and for wind the east and north part of where it comes from
+uniform sampler2DArray u_day;  // Value, then for wind the east and north part of where it comes from,
+                               // for precipitation cloud cover, snow and lightning
 uniform sampler2D u_terrain;   // Altitude in m
 uniform sampler2D u_colors;
 uniform float u_field_step;    // Pixels between two points of the day
 uniform float u_hour;
 uniform vec2 u_scale;          // First value of the colors, and colors per unit
-uniform int u_kind;            // 0 as it is, 1 temperature, 2 wind
+uniform int u_kind;            // 0 as it is, 1 temperature, 2 wind, 3 precipitation
 uniform int u_halo;
 uniform int u_reach;           // Pixels to the terrain that wind is compared with
 uniform float u_meters;        // Per pixel
 
 out vec4 fragColor;
 
-vec3 pointsAt(int hour) {
+vec4 pointsAt(int hour) {
   vec2 at = gl_FragCoord.xy / u_field_step;
   ivec2 cell = ivec2(floor(at));
   vec2 t = at - vec2(cell);
-  vec3 a = texelFetch(u_day, ivec3(cell, hour), 0).xyz;
-  vec3 b = texelFetch(u_day, ivec3(cell + ivec2(1, 0), hour), 0).xyz;
-  vec3 c = texelFetch(u_day, ivec3(cell + ivec2(0, 1), hour), 0).xyz;
-  vec3 d = texelFetch(u_day, ivec3(cell + ivec2(1, 1), hour), 0).xyz;
-  if (min(min(a.x, b.x), min(c.x, d.x)) < ${f(NO_VALUE / 2)}) return vec3(${f(NO_VALUE)}, 0.0, 0.0);
+  vec4 a = texelFetch(u_day, ivec3(cell, hour), 0);
+  vec4 b = texelFetch(u_day, ivec3(cell + ivec2(1, 0), hour), 0);
+  vec4 c = texelFetch(u_day, ivec3(cell + ivec2(0, 1), hour), 0);
+  vec4 d = texelFetch(u_day, ivec3(cell + ivec2(1, 1), hour), 0);
+  if (min(min(a.x, b.x), min(c.x, d.x)) < ${f(NO_VALUE / 2)}) return vec4(${f(NO_VALUE)}, 0.0, 0.0, 0.0);
   return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
@@ -87,13 +91,31 @@ float windFactor(vec2 from) {
   return 1.0 + 0.58 * clamp(rise * 0.5, -0.5, 0.5) + 0.42 * clamp(curvature * 2.0, -0.5, 0.5);
 }
 
+/** Color of a value scaled to the entries of a table. */
+vec4 colorAt(int table, float entry) {
+  int c = int(clamp(floor(entry + 0.5), 0.0, ${f(COLOR_TABLE_SIZE - 1)})) + table * ${COLOR_TABLE_SIZE};
+  return texelFetch(u_colors, ivec2(c % ${COLOR_COLS}, c / ${COLOR_COLS}), 0);
+}
+
+/** Rate, cloud cover (negative if unknown), snow and lightning. Color last, or rain next to snow turns purple. */
+vec4 precipColor(vec4 p) {
+  vec4 sky = p.y < 0.0 ? vec4(0.0) : colorAt(2, p.y * ${f(SKY_TABLE.scale)});
+  if (p.x <= ${f(DRY_BELOW_MMH)}) return sky;
+  float entry = (p.x - u_scale.x) * u_scale.y;
+  vec4 wet = p.w >= 0.5
+    ? vec4(${LIGHTNING_RGBA.map((c) => f(c / 255)).join(', ')})
+    : colorAt(p.z >= p.x * 0.5 ? 1 : 0, entry);
+  if (p.x >= ${f(WET_FROM_MMH)} || sky.a == 0.0) return wet;
+  return mix(sky, wet, (p.x - ${f(DRY_BELOW_MMH)}) / ${f(WET_FROM_MMH - DRY_BELOW_MMH)});
+}
+
 void main() {
   int hour = int(floor(u_hour));
   float t = u_hour - float(hour);
-  vec3 p = pointsAt(hour);
+  vec4 p = pointsAt(hour);
   if (t > 0.0) {
-    vec3 next = pointsAt(hour + 1);
-    p = min(p.x, next.x) < ${f(NO_VALUE / 2)} ? vec3(${f(NO_VALUE)}, 0.0, 0.0) : mix(p, next, t);
+    vec4 next = pointsAt(hour + 1);
+    p = min(p.x, next.x) < ${f(NO_VALUE / 2)} ? vec4(${f(NO_VALUE)}, 0.0, 0.0, 0.0) : mix(p, next, t);
   }
   if (p.x < ${f(NO_VALUE / 2)}) {
     fragColor = vec4(0.0);
@@ -102,8 +124,7 @@ void main() {
   float v = p.x;
   if (u_kind == 1) v -= ${f(LAPSE_C_PER_M)} * altitude(0, 0);
   if (u_kind == 2) v *= windFactor(p.yz);
-  int c = int(clamp(floor((v - u_scale.x) * u_scale.y + 0.5), 0.0, ${f(COLOR_TABLE_SIZE - 1)}));
-  vec4 color = texelFetch(u_colors, ivec2(c % ${COLOR_COLS}, c / ${COLOR_COLS}), 0);
+  vec4 color = u_kind == 3 ? precipColor(p) : colorAt(0, (v - u_scale.x) * u_scale.y);
   fragColor = vec4(color.rgb * color.a, color.a);
 }
 `;
@@ -145,9 +166,19 @@ interface Source {
   range: { day: SurfaceDay; hour: number; blocks: SurfaceRange } | null;
 }
 
-/** The numbers of a day as texels: one channel, or for wind four, of which the last is unused. */
+/** The numbers of a day as texels: one channel, or four for wind (the last is unused) and precipitation. */
 export function dayTexels(day: SurfaceDay): Float32Array {
-  const { values, windFrom } = day;
+  const { values, windFrom, sky } = day;
+  if (sky) {
+    const out = new Float32Array(values.length * 4);
+    for (let i = 0; i < values.length; i++) {
+      out[i * 4] = Number.isNaN(values[i]) ? NO_VALUE : values[i];
+      out[i * 4 + 1] = Number.isNaN(sky[i * 3]) ? NO_VALUE : sky[i * 3];
+      out[i * 4 + 2] = sky[i * 3 + 1] || 0;
+      out[i * 4 + 3] = sky[i * 3 + 2] || 0;
+    }
+    return out;
+  }
   if (!windFrom) return values.map((v) => (Number.isNaN(v) ? NO_VALUE : v));
   const out = new Float32Array(values.length * 4);
   for (let i = 0; i < values.length; i++) {
@@ -248,8 +279,10 @@ export class SurfaceGroundLayer extends GpuTileLayer {
     else {
       this.colors = this.createTexture(gl, gl.NEAREST);
       this.prepareUpload(gl);
-      const rows = COLOR_TABLE_SIZE / COLOR_COLS;
-      const texels = new Uint8Array(table.rgba.buffer);
+      const tables = this.layer === 'precip' ? [table, SNOW_TABLE, SKY_TABLE] : [table];
+      const rows = (tables.length * COLOR_TABLE_SIZE) / COLOR_COLS;
+      const texels = new Uint8Array(tables.length * COLOR_TABLE_SIZE * 4);
+      tables.forEach((t, i) => texels.set(t.rgba, i * COLOR_TABLE_SIZE * 4));
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, COLOR_COLS, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, texels);
     }
     gl.uniform1i(u.u_day, 0);
@@ -286,14 +319,14 @@ export class SurfaceGroundLayer extends GpuTileLayer {
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, name, value);
       }
       this.prepareUpload(gl);
-      const [internal, format] = day.windFrom ? [gl.RGBA16F, gl.RGBA] : [gl.R32F, gl.RED];
+      const [internal, format] = day.windFrom || day.sky ? [gl.RGBA16F, gl.RGBA] : [gl.R32F, gl.RED];
       gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, internal, day.pts, day.pts, DAY_STEPS, 0, format, gl.FLOAT, dayTexels(day));
       source.uploaded = day;
     }
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, source.dayTexture);
 
     gl.uniform1f(u.u_field_step, day.fieldStep);
-    gl.uniform1i(u.u_kind, !terrain ? 0 : this.layer === 'temp' ? 1 : 2);
+    gl.uniform1i(u.u_kind, day.sky ? 3 : !terrain ? 0 : this.layer === 'temp' ? 1 : 2);
     gl.uniform1i(u.u_halo, terrain?.halo ?? 0);
     gl.uniform1i(u.u_reach, terrain && this.layer === 'wind' ? windReachPixels(terrain) : 0);
     gl.uniform1f(u.u_meters, terrain?.metersPerPixel ?? 1);

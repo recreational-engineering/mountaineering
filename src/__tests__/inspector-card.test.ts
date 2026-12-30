@@ -33,7 +33,6 @@ function createSampleInspection(overrides: Partial<PointInspection> = {}): Point
       windGustsKmh: 46,
       windDirectionDeg: 270,
       temperatureC: -7.5,
-      groundTempC: -8.2,
       precipMm: 0.4,
       rainMm: 0,
       freezingLevelM: 1850,
@@ -152,7 +151,7 @@ describe('InspectorCard markup builders', () => {
     expect(html).not.toContain('id="inspector-expand-btn"');
     expect(html).toContain('metrics-grid');
     expect(html).toContain('Ground temp');
-    expect(html).toContain('-8.2 °C');
+    expect(html).toContain('-7.5 °C');
     expect(html).toContain('SLABS-1LR Exposure Aid');
     expect(html).toContain('never "safe"');
     expect(html).toContain('Official Bulletin');

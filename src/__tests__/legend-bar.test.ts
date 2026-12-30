@@ -24,7 +24,7 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
     }
 
     expect(buildLegendMarkup(['wind'])).toContain('100+ km/h');
-    expect(buildLegendMarkup(['temp'])).toContain('-20°C');
+    expect(buildLegendMarkup(['temp'])).toContain('-30°C');
     expect(buildLegendMarkup(['temp'])).toContain('+30°C');
     expect(buildLegendMarkup(['slope'])).toContain('55°+');
     expect(buildLegendMarkup(['snow-height'])).toContain('320+ cm');

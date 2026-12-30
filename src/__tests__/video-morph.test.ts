@@ -101,7 +101,7 @@ describe('temperature, precipitation and wind between two hours', () => {
       elevation: 0,
       hourly: {
         time: ['2026-12-30T12:00', '2026-12-30T13:00', '2026-12-30T15:00'],
-        soil_temperature_0cm: [-4, 2, 5],
+        temperature_2m: [-4, 2, 5],
         precipitation: [0, 3, null],
         wind_speed_10m: [20, 20, 20],
         wind_direction_10m: [350, 30, 30],

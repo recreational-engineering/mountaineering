@@ -2,6 +2,8 @@ import {
   CLOUD_ABOVE_RED_HEX,
   CLOUD_CLEAR_GREEN_HEX,
   LAYER_LEGENDS,
+  segmentCss,
+  type LegendSegment,
 } from '../config/scales';
 import type { LayerId } from '../types';
 import { escapeHtml } from '../utils/html';
@@ -44,6 +46,19 @@ function formatRange(id: LayerId, range: { min: number; max: number }): string {
   return lo === hi ? `In view: ${lo} ${unit}` : `In view: ${lo} to ${hi} ${unit}`;
 }
 
+function segmentMarkup(segment: LegendSegment): string {
+  const [low, high] = segment.ends ?? [];
+  return `
+    <div class="colorbar-segment" style="flex-grow:${segment.weight}">
+      <div class="colorbar-gradient" style="background:${segmentCss(segment)}"></div>
+      <div class="colorbar-labels">
+        ${low ? `<span>${escapeHtml(low)}</span>` : ''}
+        <span>${escapeHtml(segment.label)}</span>
+        ${high ? `<span>${escapeHtml(high)}</span>` : ''}
+      </div>
+    </div>`;
+}
+
 export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges = {}): string {
   return activeLayers
     .map((id) => {
@@ -74,6 +89,16 @@ export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges 
       const range = ranges[id];
       const note =
         id === 'avalanche-detail' ? 'Green ≠ safe' : range ? formatRange(id, range) : '';
+
+      if (spec.segments) {
+        return `
+          <div class="colorbar-pill" id="legend-${id}">
+            <span class="colorbar-title">${escapeHtml(spec.title)}</span>
+            <div class="colorbar-segments">${spec.segments.map(segmentMarkup).join('')}</div>
+            ${note ? `<span class="colorbar-range">${escapeHtml(note)}</span>` : ''}
+          </div>
+        `;
+      }
 
       return `
         <div class="colorbar-pill" id="legend-${id}">

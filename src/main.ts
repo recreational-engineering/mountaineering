@@ -684,7 +684,7 @@ function bootstrap(): void {
         cloudPct: w?.cloudTotal,
         cloudAltitudeM: w?.cloudAltitudeM,
         precipMm: w?.precipMm,
-        tempC: w?.groundTempC,
+        tempC: w?.temperatureC,
         snowDepthCm: w?.snowDepthCm,
         snowQuality: w?.snowQuality,
         dangerLevel: avy?.maxLevel,

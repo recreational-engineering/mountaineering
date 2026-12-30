@@ -58,7 +58,6 @@ export function makePoint(
     windGustsKmh: f(30),
     windDirectionDeg: f(270),
     temperatureC: f(-2),
-    groundTempC: f(-2),
     precipMm: f(0),
     rainMm: f(0),
     freezingLevelM: f(1600),

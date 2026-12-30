@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ALPS_WEATHER_BBOX } from '../config/alps';
-import { groundTempToRgba, precipitationToRgba, windSpeedToRgba, type Rgba } from '../config/scales';
+import { groundTempToRgba, precipSkyToRgba, windSpeedToRgba, type Rgba } from '../config/scales';
 import { lngLatToTilePixel, tileYToLat, type DemTile } from '../data/dem';
 import { createMemoryOfflineAdapter, setTestMemoryStore } from '../data/offline-store';
 import { openMeteoWaitMs, recordOpenMeteoCalls, resetOpenMeteoBudget } from '../data/open-meteo-budget';
@@ -47,11 +47,14 @@ function rawPoint(lng: number, lat: number) {
     elevation,
     hourly: {
       time: ['2026-12-31T11:00', TIME],
-      temperature_2m: [0, t + 1],
-      soil_temperature_0cm: [0, t] as Array<number | null>,
+      temperature_2m: [0, t] as Array<number | null>,
       precipitation: [0, precip(lng, lat)] as Array<number | null>,
       wind_speed_10m: [0, wind(lng, lat)] as Array<number | null>,
       wind_direction_10m: [0, 270] as Array<number | null>,
+      cloud_cover: [0, 100] as Array<number | null>,
+      snowfall: [0, 0] as Array<number | null>,
+      weather_code: [0, 63] as Array<number | null>,
+      cape: [0, 0] as Array<number | null>,
     },
   };
 }
@@ -293,19 +296,23 @@ describe('Overlay resolution', () => {
 });
 
 describe('Overlay colors carry information', () => {
+  const rain = (mmh: number) => precipSkyToRgba({ mmh, cloudPct: 80, snowMmh: 0, lightning: 0 });
   const distance = (a: Rgba, b: Rgba) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
   it('makes everyday differences visible', () => {
-    expect(distance(groundTempToRgba(-8), groundTempToRgba(-2))).toBeGreaterThan(90);
+    // 5 °C is about 770 m of altitude; a winter day needs as much contrast as a summer day
+    for (let t = -30; t <= 20; t += 1) {
+      expect(distance(groundTempToRgba(t), groundTempToRgba(t + 5)), `${t} °C`).toBeGreaterThan(50);
+    }
     expect(distance(groundTempToRgba(-2), groundTempToRgba(2))).toBeGreaterThan(90);
     expect(distance(windSpeedToRgba(5), windSpeedToRgba(20))).toBeGreaterThan(90);
     expect(distance(windSpeedToRgba(20), windSpeedToRgba(40))).toBeGreaterThan(90);
-    expect(distance(precipitationToRgba(0), precipitationToRgba(0.5))).toBeGreaterThan(90);
-    expect(distance(precipitationToRgba(0.5), precipitationToRgba(2.5))).toBeGreaterThan(90);
+    expect(distance(rain(0), rain(0.5))).toBeGreaterThan(90);
+    expect(distance(rain(0.5), rain(2.5))).toBeGreaterThan(90);
   });
 
   it('never fades to near invisible, even when it is dry or calm', () => {
-    for (const c of [precipitationToRgba(0), windSpeedToRgba(0), groundTempToRgba(0)]) {
+    for (const c of [rain(0), windSpeedToRgba(0), groundTempToRgba(0)]) {
       expect(c[3]).toBeGreaterThanOrEqual(140);
     }
   });
@@ -313,6 +320,46 @@ describe('Overlay colors carry information', () => {
   it('shows the lowest and highest value in view in the legend', () => {
     expect(buildLegendMarkup(['temp'], { temp: { min: -9.4, max: 5.6 } })).toContain('In view: −9 to 6 °C');
     expect(buildLegendMarkup(['precip'], { precip: { min: 0, max: 0.04 } })).toContain('In view: 0.0 mm/h');
+  });
+});
+
+describe('Precipitation layer reads the raw forecast', () => {
+  const HOURLY_AT: Record<string, Record<string, number | null>> = {
+    sun: { precipitation: 0, cloud_cover: 5, snowfall: 0, weather_code: 0, cape: 0 },
+    cloud: { precipitation: 0, cloud_cover: 100, snowfall: 0, weather_code: 3, cape: 0 },
+    'dry, unstable air': { precipitation: 0, cloud_cover: 100, snowfall: 0, weather_code: 3, cape: 1500 },
+    rain: { precipitation: 2.5, cloud_cover: 100, snowfall: 0, weather_code: 63, cape: 100 },
+    // 1.75 cm of snow is 2.5 mm of water
+    snow: { precipitation: 2.5, cloud_cover: 100, snowfall: 1.75, weather_code: 73, cape: 0 },
+    'mostly rain': { precipitation: 2.5, cloud_cover: 100, snowfall: 0.35, weather_code: 63, cape: 0 },
+    thunderstorm: { precipitation: 2.5, cloud_cover: 100, snowfall: 0, weather_code: 95, cape: 200 },
+    'rain in unstable air': { precipitation: 2.5, cloud_cover: 100, snowfall: 0, weather_code: 63, cape: 900 },
+    'unknown sky': { precipitation: 0, cloud_cover: null, snowfall: 0, weather_code: 0, cape: 0 },
+  };
+  const colorOf = async (name: string) => {
+    const s = new SurfaceWeatherStore();
+    for (const p of nodesForView(around(0.1), 7)) {
+      const { lng, lat } = latticeToLngLat(p.x, p.y);
+      const raw = rawPoint(lng, lat);
+      for (const [key, value] of Object.entries(HOURLY_AT[name])) {
+        (raw.hourly as Record<string, unknown[]>)[key] = [0, value];
+      }
+      s.putNode(p.x, p.y, parseSurfaceNode(raw, Date.now())!);
+    }
+    return (await render(s, 'precip', 13)).rgba;
+  };
+
+  it('draws each kind of weather in its own legend color', async () => {
+    const at = (v: object) => precipSkyToRgba({ mmh: 2.5, cloudPct: 100, snowMmh: 0, lightning: 0, ...v });
+    expect(await colorOf('sun')).toEqual(at({ mmh: 0, cloudPct: 5 }));
+    expect(await colorOf('cloud')).toEqual(at({ mmh: 0 }));
+    expect(await colorOf('dry, unstable air')).toEqual(at({ mmh: 0 }));
+    expect(await colorOf('rain')).toEqual(at({}));
+    expect(await colorOf('mostly rain')).toEqual(at({}));
+    expect(await colorOf('snow')).toEqual(at({ snowMmh: 2.5 }));
+    expect(await colorOf('thunderstorm')).toEqual(at({ lightning: 1 }));
+    expect(await colorOf('rain in unstable air')).toEqual(at({ lightning: 1 }));
+    expect((await colorOf('unknown sky'))[3]).toBe(0);
   });
 });
 

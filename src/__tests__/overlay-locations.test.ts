@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groundTempToRgba, precipitationToRgba, windSpeedToRgba } from '../config/scales';
+import { groundTempToRgba, precipSkyToRgba, windSpeedToRgba } from '../config/scales';
 import { lngLatToTilePixel, type DemTile } from '../data/dem';
 import { loadTerrainWindow, renderSurfaceTile, windTerrainFactor } from '../data/surface-tile';
 import {
@@ -32,10 +32,17 @@ interface Fixture {
   }>;
 }
 const fixture = recorded as unknown as Fixture;
+// The first recording holds the API's surface temperature instead of the 2 m temperature. The API
+// adjusts both to the point's altitude in the same way, so it checks the same calculation until
+// `npm run data:overlay-fixtures` replaces it.
+for (const { raw } of fixture.locations.flatMap((l) => [...l.nodes, ...l.checks])) {
+  const hourly = raw.hourly as Record<string, Array<number | null>>;
+  hourly.temperature_2m ??= hourly.soil_temperature_0cm;
+}
 type Location = Fixture['locations'][number];
 
 const { time } = fixture;
-const first = (raw: RawSurfaceResponse, key: 'soil_temperature_0cm' | 'precipitation' | 'wind_speed_10m' | 'wind_direction_10m') =>
+const first = (raw: RawSurfaceResponse, key: 'temperature_2m' | 'precipitation' | 'wind_speed_10m' | 'wind_direction_10m') =>
   raw.hourly![key]![0] as number;
 
 function storeFor(loc: Location): SurfaceWeatherStore {
@@ -91,7 +98,7 @@ async function errorsAt(loc: Location, z: number, check: Location['checks'][numb
   );
   // The API answers for its own 90 m terrain height, the overlay for the drawn pixel
   const rawTemp =
-    first(check.raw, 'soil_temperature_0cm') +
+    first(check.raw, 'temperature_2m') +
     LAPSE_C_PER_M * (check.raw.elevation! - temp.elevation);
   const factor = windTerrainFactor(wind.terrain!, wind.px, wind.py, first(check.raw, 'wind_direction_10m'));
   expect(factor).toBeGreaterThanOrEqual(0.5);
@@ -120,7 +127,7 @@ describe.each(fixture.locations)('Overlay at $name matches the raw forecast', (l
     for (const n of inner) {
       const { lng, lat } = latticeToLngLat(n.x, n.y);
       const temp = store.sample('temp', lng, lat, time)!;
-      expect(temp.value - LAPSE_C_PER_M * n.raw.elevation!).toBeCloseTo(first(n.raw, 'soil_temperature_0cm'), 1);
+      expect(temp.value - LAPSE_C_PER_M * n.raw.elevation!).toBeCloseTo(first(n.raw, 'temperature_2m'), 1);
       expect(store.sample('precip', lng, lat, time)!.value).toBeCloseTo(first(n.raw, 'precipitation'), 1);
       expect(store.sample('wind', lng, lat, time)!.value).toBeCloseTo(first(n.raw, 'wind_speed_10m'), 1);
     }
@@ -151,7 +158,12 @@ describe.each(fixture.locations)('Overlay at $name matches the raw forecast', (l
   });
 
   it('paints the legend color of the value it draws', async () => {
-    const scale = { temp: groundTempToRgba, precip: precipitationToRgba, wind: windSpeedToRgba };
+    const store = storeFor(loc);
+    const read = (field: 'cloud' | 'snow' | 'lightning') =>
+      store.sample(field, loc.lng, loc.lat, time)?.value ?? NaN;
+    const precipColor = (mmh: number) =>
+      precipSkyToRgba({ mmh, cloudPct: read('cloud'), snowMmh: read('snow'), lightning: read('lightning') });
+    const scale = { temp: groundTempToRgba, precip: precipColor, wind: windSpeedToRgba };
     for (const layer of ['temp', 'precip', 'wind'] as const) {
       const got = await drawn(loc, layer, 14, loc);
       scale[layer](got.value).forEach((c, i) => {

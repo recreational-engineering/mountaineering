@@ -42,7 +42,6 @@ function makeGridPoint(
     windGustsKmh: overrides.windGustsKmh ?? fill(40),
     windDirectionDeg: overrides.windDirectionDeg ?? fill(270),
     temperatureC: overrides.temperatureC ?? fill(-3),
-    groundTempC: overrides.groundTempC ?? fill(-4),
     precipMm: overrides.precipMm ?? fill(0.5),
     rainMm: overrides.rainMm ?? fill(0),
     freezingLevelM: overrides.freezingLevelM ?? fill(1800),
@@ -195,7 +194,7 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
       lat: 46,
       times,
       windSpeedKmh: new Float32Array([10]),
-      groundTempC: new Float32Array([-12]),
+      temperatureC: new Float32Array([-12]),
       precipMm: new Float32Array([0]),
       snowDepthCm: new Float32Array([20]),
       snowQuality: new Float32Array([30]),
@@ -205,7 +204,7 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
       lat: 46,
       times,
       windSpeedKmh: new Float32Array([30]),
-      groundTempC: new Float32Array([2]),
+      temperatureC: new Float32Array([2]),
       precipMm: new Float32Array([2]),
       snowDepthCm: new Float32Array([100]),
       snowQuality: new Float32Array([60]),
@@ -215,7 +214,7 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
       lat: 48,
       times,
       windSpeedKmh: new Float32Array([40]),
-      groundTempC: new Float32Array([-6]),
+      temperatureC: new Float32Array([-6]),
       precipMm: new Float32Array([4]),
       snowDepthCm: new Float32Array([140]),
       snowQuality: new Float32Array([80]),
@@ -225,7 +224,7 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
       lat: 48,
       times,
       windSpeedKmh: new Float32Array([60]),
-      groundTempC: new Float32Array([6]),
+      temperatureC: new Float32Array([6]),
       precipMm: new Float32Array([8]),
       snowDepthCm: new Float32Array([220]),
       snowQuality: new Float32Array([95]),
@@ -265,13 +264,13 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
     expect(computeGridViewportRange(grid, 'wind', 0, [20, 50, 22, 52], null)).toBeNull();
   });
 
-  it('fetches 9x6 base grid with past_days=3&forecast_days=5, falls back soil_temperature_0cm to temperature_2m, and exposes WorkerSnowGrid', async () => {
+  it('fetches 9x6 base grid with past_days=3&forecast_days=5, and exposes WorkerSnowGrid', async () => {
     const times = ['2026-12-28T12:00', '2026-12-29T12:00'];
     const mockFetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       expect(url).toContain('past_days=3');
       expect(url).toContain('forecast_days=5');
-      expect(url).toContain('soil_temperature_0cm');
+      expect(url).toContain('temperature_2m');
       expect(url).toContain('cloud_cover_925hPa');
       expect(url).toContain('geopotential_height_500hPa');
 
@@ -286,7 +285,6 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
         hourly: {
           time: times,
           temperature_2m: [-4, -2],
-          soil_temperature_0cm: [null, -3], // index 0 null -> fallback to -4
           precipitation: [0, 1.2],
           rain: [0, 0],
           snowfall: [0, 2.5],
@@ -328,9 +326,7 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
     expect(grid.cols).toBe(9);
     expect(grid.rows).toBe(6);
     expect(grid.points).toHaveLength(54);
-    // soil_temperature_0cm fallback at index 0 -> temperature_2m (-4), explicit at index 1 (-3)
-    expect(grid.points[0].groundTempC[0]).toBe(-4);
-    expect(grid.points[0].groundTempC[1]).toBe(-3);
+    expect(Array.from(grid.points[0].temperatureC)).toEqual([-4, -2]);
 
     const workerSnow = svc.getWorkerSnowGrid(1);
     expect(workerSnow).not.toBeNull();
@@ -364,7 +360,6 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
       hourly: {
         time: times,
         temperature_2m: [-3, -2],
-        soil_temperature_0cm: [-4, -3],
         precipitation: [0, 0.5],
         rain: [0, 0],
         snowfall: [0, 1],
@@ -445,7 +440,6 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
         hourly: {
           time: times,
           temperature_2m: [-2, -1],
-          soil_temperature_0cm: [-3, -2],
           precipitation: [0, 0.2],
           rain: [0, 0],
           snowfall: [0, 0.5],

@@ -39,7 +39,6 @@ function makeWeather(overrides: Partial<WeatherPointSample> = {}): WeatherPointS
     windGustsKmh: 25,
     windDirectionDeg: 270,
     temperatureC: -5,
-    groundTempC: -6,
     precipMm: 0,
     rainMm: 0,
     freezingLevelM: 1500,

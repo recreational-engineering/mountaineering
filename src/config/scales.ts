@@ -15,9 +15,20 @@ export interface LayerLegendSpec {
   lowLabel: string;
   midLabel?: string;
   highLabel: string;
+  /** Classes side by side, for a layer that is not one continuous scale. */
+  segments?: LegendSegment[];
 }
 
-function interpolateStops(value: number, stops: ColorStop[]): Rgba {
+export interface LegendSegment {
+  label: string;
+  stops: ColorStop[];
+  /** Share of the bar relative to the other segments. */
+  weight: number;
+  /** Labels at both ends, for a segment that is a scale itself. */
+  ends?: [string, string];
+}
+
+export function stopsToRgba(value: number, stops: ColorStop[]): Rgba {
   if (!Number.isFinite(value)) return [0, 0, 0, 0];
   if (value <= stops[0].value) return stops[0].color;
   const last = stops[stops.length - 1];
@@ -39,14 +50,37 @@ function interpolateStops(value: number, stops: ColorStop[]): Rgba {
   return last.color;
 }
 
+const toHex = (c: Rgba): string =>
+  `#${c.slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+
 /** Legend gradient built from the map's own color stops, so the two cannot drift apart. */
 function stopsToGradientCss(stops: ColorStop[], spacing: 'value' | 'even'): string {
   const first = stops[0].value;
   const span = stops[stops.length - 1].value - first;
   const parts = stops.map((s, i) => {
     const t = spacing === 'value' ? (s.value - first) / span : i / (stops.length - 1);
-    const hex = s.color.slice(0, 3).map((c) => c.toString(16).padStart(2, '0')).join('');
-    return `#${hex} ${Math.round(t * 1000) / 10}%`;
+    return `${toHex(s.color)} ${Math.round(t * 1000) / 10}%`;
+  });
+  return `linear-gradient(90deg, ${parts.join(', ')})`;
+}
+
+export function segmentCss(segment: LegendSegment): string {
+  const { stops } = segment;
+  return stops.length === 1 ? toHex(stops[0].color) : stopsToGradientCss(stops, 'even');
+}
+
+/** One bar with all segments next to each other. */
+function segmentsToGradientCss(segments: LegendSegment[]): string {
+  const total = segments.reduce((sum, s) => sum + s.weight, 0);
+  let from = 0;
+  const parts = segments.flatMap(({ stops, weight }) => {
+    const width = weight / total;
+    const list = stops.length === 1 ? [stops[0], stops[0]] : stops;
+    const out = list.map(
+      (s, i) => `${toHex(s.color)} ${Math.round((from + (width * i) / (list.length - 1)) * 1000) / 10}%`
+    );
+    from += width;
+    return out;
   });
   return `linear-gradient(90deg, ${parts.join(', ')})`;
 }
@@ -72,7 +106,7 @@ const CLOUD_GREY_STOPS: ColorStop[] = [
 ];
 
 export function cloudTotalToRgba(pct: number): Rgba {
-  return interpolateStops(Math.max(0, Math.min(100, pct)), CLOUD_GREY_STOPS);
+  return stopsToRgba(Math.max(0, Math.min(100, pct)), CLOUD_GREY_STOPS);
 }
 
 // Backward-compatible alias
@@ -91,43 +125,89 @@ export const WIND_STOPS: ColorStop[] = [
 ];
 
 export function windSpeedToRgba(kmh: number): Rgba {
-  return interpolateStops(Math.max(0, kmh), WIND_STOPS);
+  return stopsToRgba(Math.max(0, kmh), WIND_STOPS);
 }
 
-// 3. Ground Temperature — blue (cold) -> red (hot), with a clear break at 0 °C
+// 3. Ground Temperature (air 2 m above the ground) — one hue per 5 °C from violet over blue,
+// cyan and white at 0 °C to green, yellow and red. Half of the scale lies below freezing, so a
+// winter day shows as many colors as a summer day. It is fixed on purpose: a scale fitted to the
+// view would recolor the same slope whenever the map moves.
 export const TEMP_STOPS: ColorStop[] = [
-  { value: -20, color: [30, 27, 110, 225] },
-  { value: -14, color: [30, 64, 175, 220] },
-  { value: -9, color: [37, 99, 235, 215] },
-  { value: -5, color: [56, 160, 248, 210] },
-  { value: -2, color: [125, 211, 252, 205] },
-  { value: 0, color: [224, 242, 254, 200] },
-  { value: 1, color: [254, 243, 199, 200] },
-  { value: 5, color: [253, 200, 90, 205] },
-  { value: 10, color: [251, 146, 60, 210] },
-  { value: 18, color: [234, 88, 12, 220] },
-  { value: 30, color: [185, 28, 28, 230] },
+  { value: -30, color: [66, 10, 80, 230] },
+  { value: -25, color: [186, 30, 140, 225] },
+  { value: -20, color: [116, 50, 204, 220] },
+  { value: -15, color: [30, 70, 208, 218] },
+  { value: -10, color: [30, 122, 240, 214] },
+  { value: -5, color: [50, 196, 236, 210] },
+  { value: -1, color: [186, 240, 246, 205] },
+  { value: 0, color: [250, 250, 250, 205] },
+  { value: 1, color: [214, 238, 160, 205] },
+  { value: 5, color: [122, 196, 60, 205] },
+  { value: 10, color: [250, 208, 40, 208] },
+  { value: 15, color: [248, 140, 28, 212] },
+  { value: 20, color: [234, 74, 28, 220] },
+  { value: 30, color: [140, 14, 24, 230] },
 ];
 
 export function groundTempToRgba(tempC: number): Rgba {
-  return interpolateStops(tempC, TEMP_STOPS);
+  return stopsToRgba(tempC, TEMP_STOPS);
 }
 
-// 4. Precipitation — green (none) -> yellow -> orange -> red (strong)
-// Dry terrain stays visibly green; light rain and snow already leave the green range.
-export const PRECIP_STOPS: ColorStop[] = [
-  { value: 0, color: [22, 163, 74, 150] },
-  { value: 0.1, color: [101, 200, 60, 175] },
-  { value: 0.5, color: [190, 215, 30, 195] },
-  { value: 1, color: [250, 204, 21, 205] },
-  { value: 2.5, color: [249, 115, 22, 215] },
-  { value: 5, color: [239, 68, 68, 225] },
-  { value: 10, color: [185, 28, 28, 235] },
-  { value: 20, color: [127, 29, 29, 242] },
+// 4. Precipitation and sky — sun green, cloud orange, rain red, snow blue, possible lightning purple
+// Dry ground shows the sky above it. Any rain or snow replaces it, darker with more water per hour.
+export const SKY_STOPS: ColorStop[] = [
+  { value: 0, color: [22, 163, 74, 200] },
+  { value: 40, color: [22, 163, 74, 200] },
+  { value: 60, color: [249, 140, 22, 205] },
+  { value: 100, color: [249, 140, 22, 205] },
 ];
+export const RAIN_STOPS: ColorStop[] = [
+  { value: 0.1, color: [254, 178, 178, 215] },
+  { value: 1, color: [248, 113, 113, 220] },
+  { value: 2.5, color: [234, 50, 50, 228] },
+  { value: 5, color: [196, 18, 28, 234] },
+  { value: 10, color: [138, 8, 20, 240] },
+  { value: 20, color: [78, 4, 14, 245] },
+];
+export const SNOW_STOPS: ColorStop[] = [
+  { value: 0.1, color: [200, 230, 255, 215] },
+  { value: 1, color: [125, 190, 250, 220] },
+  { value: 2.5, color: [56, 140, 245, 228] },
+  { value: 5, color: [28, 92, 215, 234] },
+  { value: 10, color: [22, 56, 160, 240] },
+  { value: 20, color: [16, 28, 98, 245] },
+];
+export const LIGHTNING_RGBA: Rgba = [168, 30, 235, 240];
+/** The forecast's smallest amount; below it the sky color fades in, down to DRY_BELOW_MMH. */
+export const WET_FROM_MMH = 0.1;
+export const DRY_BELOW_MMH = 0.03;
 
-export function precipitationToRgba(mmh: number): Rgba {
-  return interpolateStops(Math.max(0, mmh), PRECIP_STOPS);
+export interface PrecipSky {
+  /** Rain and snow together, as mm of water per hour. */
+  mmh: number;
+  /** Total cloud cover, 0 to 100. */
+  cloudPct: number;
+  /** The part of `mmh` that falls as snow. */
+  snowMmh: number;
+  /** 0 to 1: weight of the surrounding forecast points where lightning can occur. */
+  lightning: number;
+}
+
+/**
+ * Color of the precipitation layer. Blend the four values first and pick the color last:
+ * blending colors would turn the line between rain and snow purple, which means lightning.
+ */
+export function precipSkyToRgba({ mmh, cloudPct, snowMmh, lightning }: PrecipSky): Rgba {
+  if (!Number.isFinite(mmh)) return [0, 0, 0, 0];
+  const sky = stopsToRgba(cloudPct, SKY_STOPS);
+  if (mmh <= DRY_BELOW_MMH) return sky;
+  const wet =
+    lightning >= 0.5
+      ? LIGHTNING_RGBA
+      : stopsToRgba(mmh, snowMmh >= mmh / 2 ? SNOW_STOPS : RAIN_STOPS);
+  if (mmh >= WET_FROM_MMH || sky[3] === 0) return wet;
+  const t = (mmh - DRY_BELOW_MMH) / (WET_FROM_MMH - DRY_BELOW_MMH);
+  return wet.map((c, i) => Math.round(sky[i] + (c - sky[i]) * t)) as Rgba;
 }
 
 // 5. Slope Angle — green (flat) -> yellow -> orange -> red (steep)
@@ -142,7 +222,7 @@ const SLOPE_STOPS: ColorStop[] = [
 
 export function slopeAngleToRgba(deg: number): Rgba {
   if (!Number.isFinite(deg) || deg < 0) return [0, 0, 0, 0];
-  return interpolateStops(deg, SLOPE_STOPS);
+  return stopsToRgba(deg, SLOPE_STOPS);
 }
 
 export function slopeAngleToHex(deg: number): string {
@@ -173,7 +253,7 @@ const SNOW_HEIGHT_STOPS: ColorStop[] = [
 ];
 
 export function snowHeightToRgba(cm: number): Rgba {
-  return interpolateStops(Math.max(0, cm), SNOW_HEIGHT_STOPS);
+  return stopsToRgba(Math.max(0, cm), SNOW_HEIGHT_STOPS);
 }
 
 // 7. Snow Quality — red (oldest 0) -> orange -> yellow -> green (freshest 100)
@@ -186,7 +266,7 @@ const SNOW_QUALITY_STOPS: ColorStop[] = [
 ];
 
 export function snowQualityToRgba(score: number): Rgba {
-  return interpolateStops(Math.max(0, Math.min(100, score)), SNOW_QUALITY_STOPS);
+  return stopsToRgba(Math.max(0, Math.min(100, score)), SNOW_QUALITY_STOPS);
 }
 
 // 8. SLABS-1LR Avalanche Risk Detail — fuzzy green (lower exposure) -> yellow/orange -> red (high exposure)
@@ -226,7 +306,7 @@ export function slabsExposureToRgba(
 
   // Smooth fade-in between 26° and 28° to avoid harsh jagged stair-stepping
   const angleFade = msa40Deg < 28 ? (msa40Deg - 26) / 2 : 1;
-  const [r, g, b, a] = interpolateStops(Math.max(0, Math.min(1, exposure01)), SLABS_STOPS);
+  const [r, g, b, a] = stopsToRgba(Math.max(0, Math.min(1, exposure01)), SLABS_STOPS);
   return [r, g, b, Math.round(a * angleFade * mask)];
 }
 
@@ -268,6 +348,14 @@ export const AVALANCHE_PROBLEM_LABELS: Record<string, string> = {
   no_distinct_avalanche_problem: 'No distinct problem',
 };
 
+const PRECIP_SEGMENTS: LegendSegment[] = [
+  { label: 'Sun', stops: [SKY_STOPS[0]], weight: 1 },
+  { label: 'Cloud', stops: [SKY_STOPS[SKY_STOPS.length - 1]], weight: 1 },
+  { label: 'Rain', stops: RAIN_STOPS, weight: 2, ends: ['0.1', '20+'] },
+  { label: 'Snow', stops: SNOW_STOPS, weight: 2, ends: ['0.1', '20+'] },
+  { label: 'Lightning', stops: [{ value: 0, color: LIGHTNING_RGBA }], weight: 1.4 },
+];
+
 export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
   cloud: {
     id: 'cloud',
@@ -292,18 +380,18 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     title: 'Ground Temp',
     unit: '°C',
     gradientCss: stopsToGradientCss(TEMP_STOPS, 'value'),
-    lowLabel: '-20°C',
-    midLabel: '+5°C',
+    lowLabel: '-30°C',
+    midLabel: '0°C',
     highLabel: '+30°C',
   },
   precip: {
     id: 'precip',
     title: 'Precipitation',
     unit: 'mm/h',
-    gradientCss: stopsToGradientCss(PRECIP_STOPS, 'even'),
-    lowLabel: '0',
-    midLabel: '1–2.5',
-    highLabel: '20+ mm/h',
+    gradientCss: segmentsToGradientCss(PRECIP_SEGMENTS),
+    lowLabel: 'Sun',
+    highLabel: 'Lightning',
+    segments: PRECIP_SEGMENTS,
   },
   'avalanche-detail': {
     id: 'avalanche-detail',
