@@ -9,6 +9,13 @@ describe('map stays free of extras until they are asked for', () => {
     expect(layoutCss).toContain('.map-stage:not(.show-scale) .legend-bar-mount');
   });
 
+  it('keeps the legend on screen while the layer menu is open', () => {
+    const hidden = layoutCss.match(/[^{}]*\{\s*display: none;/g) ?? [];
+    const legendRules = hidden.filter((rule) => rule.includes('.legend-bar-mount'));
+    expect(legendRules).toHaveLength(1);
+    expect(legendRules[0]).toContain('.map-stage:not(.show-scale) .legend-bar-mount');
+  });
+
   it('has no favorites bar or location button on the map', () => {
     expect(indexHtml).not.toContain('favorites-bar');
     expect(indexHtml).not.toContain('gps-locate-btn');

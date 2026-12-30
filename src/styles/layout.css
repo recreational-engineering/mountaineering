@@ -83,6 +83,9 @@
   align-items: center;
   padding: 0 60px 0 90px;
   container: legend / inline-size;
+  max-height: 45%;
+  overflow-y: auto;
+  scrollbar-width: none;
   pointer-events: none;
 }
 
@@ -177,6 +180,7 @@
     order: 3;
     align-items: stretch;
     padding: 0;
+    max-height: 40%;
   }
 
   .map-controls {
@@ -187,8 +191,15 @@
 
   .map-stage:has(.drawer-panel) .map-controls,
   .map-stage:has(.layer-card-expanded) .side-drawer-mount,
-  .map-stage:has(.layer-card-expanded) .legend-bar-mount {
+  .map-stage:has(.layer-card-expanded) .map-controls {
     display: none;
+  }
+
+  /* The open menu ends above the legend, so switching the legend on shows it at once */
+  .map-stage:has(.layer-card-expanded) .layer-card-mount {
+    position: relative;
+    flex: 1;
+    min-height: 0;
   }
 
   .maplibregl-ctrl-bottom-left {

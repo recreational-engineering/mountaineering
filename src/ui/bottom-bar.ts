@@ -45,11 +45,7 @@ function formatRange(id: LayerId, range: { min: number; max: number }): string {
 }
 
 export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges = {}): string {
-  if (activeLayers.length === 0) return '';
-
-  // Show horizontal colorbar(s) for active color overlay(s) (up to 2 stacked compactly)
-  const shown = activeLayers.slice(0, 2);
-  return shown
+  return activeLayers
     .map((id) => {
       const spec = LAYER_LEGENDS[id];
 
