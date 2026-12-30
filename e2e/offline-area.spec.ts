@@ -1,4 +1,7 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { FakeInternet, SATELLITE_COLORS } from './fake-internet';
 
@@ -19,6 +22,7 @@ const LAYERS = {
 };
 
 let context: BrowserContext;
+let profile: string;
 let internet: FakeInternet;
 let page: Page;
 
@@ -61,13 +65,17 @@ async function satelliteLevel(near: number): Promise<number> {
 const isWater = ([r, , b]: number[]) => b > r + 25;
 
 test.beforeAll(async ({ browser, contextOptions, baseURL }, info) => {
-  context = await browser.newContext({ ...contextOptions, ...info.project.use, baseURL });
+  // A profile on disk, because a private window keeps the saved area in memory only
+  profile = mkdtempSync(join(tmpdir(), 'offline-area-'));
+  const options = { ...contextOptions, ...info.project.use, baseURL };
+  context = process.env.IN_MEMORY ? await browser.newContext(options) : await chromium.launchPersistentContext(profile, options);
   internet = new FakeInternet(context, (process.env.FAKE_FROM as 'files' | 'points') || (info.project.name === 'phone' ? 'files' : 'points'));
   await internet.start();
 });
 
 test.afterAll(async () => {
   await context?.close();
+  if (profile) rmSync(profile, { recursive: true, force: true });
 });
 
 test('downloads the area, and shows how far it is', async () => {
