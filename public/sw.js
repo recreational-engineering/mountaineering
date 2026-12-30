@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mt-offline-v5';
+const CACHE_NAME = 'mt-offline-v6';
 
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest'];
 
@@ -12,7 +12,6 @@ const CACHEABLE_HOSTS = [
   'tiles.mapterhorn.com',
   's3.amazonaws.com',
   'tile.waymarkedtrails.org',
-  'tiles.opensnowmap.org',
   'tiles.openfreemap.org',
   'api.open-meteo.com',
   'geocoding-api.open-meteo.com',

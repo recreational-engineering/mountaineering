@@ -20,7 +20,6 @@ export const ALLOWED_TILE_HOSTS = new Set([
   'tiles.mapterhorn.com',
   's3.amazonaws.com',
   'tile.waymarkedtrails.org',
-  'tiles.opensnowmap.org',
   'tiles.openfreemap.org',
 ]);
 

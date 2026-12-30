@@ -186,12 +186,14 @@ describe('computeTourOfflinePlan', () => {
     const demCount = winterPlan.tiles.filter((t) => t.kind === 'dem').length;
     const baseCount = winterPlan.tiles.filter((t) => t.kind === 'basemap').length;
     const swissCount = winterPlan.tiles.filter((t) => t.kind === 'swiss').length;
-    const overlayUrls = winterPlan.tiles.filter((t) => t.kind === 'overlay').map((t) => t.url);
 
     expect(demCount).toBeGreaterThan(baseCount);
     expect(swissCount).toBe(0);
-    expect(overlayUrls.length).toBeGreaterThan(0);
-    expect(overlayUrls.every((u) => u.includes('opensnowmap.org'))).toBe(true);
+    // Pistes and lifts come with the app, so nothing is downloaded for them
+    expect(winterPlan.tiles.some((t) => t.kind === 'overlay')).toBe(false);
+    expect(
+      winterPlan.tiles.filter((t) => t.kind === 'basemap').every((t) => t.url.startsWith('https://tiles.openfreemap.org/'))
+    ).toBe(true);
 
     const summerPlan = computeTourOfflinePlan({
       bbox: innsbruckTourBbox,
@@ -224,8 +226,9 @@ describe('computeTourOfflinePlan', () => {
 
     const swissTiles = plan.tiles.filter((t) => t.kind === 'swiss');
     expect(swissTiles.length).toBeGreaterThan(0);
-    expect(swissTiles.some((t) => t.url.includes('pixelkarte-farbe'))).toBe(true);
-    expect(swissTiles.some((t) => t.url.includes('swissimage'))).toBe(true);
+    expect(swissTiles.every((t) => t.url.includes('swissimage'))).toBe(true);
+    expect(plan.tiles.some((t) => t.url.includes('openfreemap.org'))).toBe(true);
+    expect(plan.tiles.some((t) => t.url.includes('World_Imagery'))).toBe(true);
   });
 });
 
