@@ -50,4 +50,9 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
     expect(html).toContain('Green ≠ safe');
     expect(html).not.toContain('View:');
   });
+
+  it('shows a legend for every active overlay, not just the first two', () => {
+    const html = buildLegendMarkup(['wind', 'temp', 'precip', 'slope']);
+    for (const id of ['wind', 'temp', 'precip', 'slope']) expect(html).toContain(`id="legend-${id}"`);
+  });
 });

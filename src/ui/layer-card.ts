@@ -204,7 +204,7 @@ export class LayerCard {
               <button type="button" class="seg-btn${this.basemap === 'satellite' ? ' active' : ''}" id="basemap-sat-btn">Satellite</button>
             </div>
             <div class="layer-item-row">
-              <label class="layer-item-label" for="scale-toggle">Scale</label>
+              <label class="layer-item-label" for="scale-toggle">Legend</label>
               <span class="switch">
                 <input type="checkbox" id="scale-toggle" ${this.showScale ? 'checked' : ''} />
                 <span class="switch-track"></span>
