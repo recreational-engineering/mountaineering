@@ -5,7 +5,6 @@ import {
   DEM_PRIMARY_TILES,
   OPENFREEMAP_TILES,
   SWISS_BOUNDS,
-  WAYMARKED_HIKING_TILES,
 } from '../config/alps';
 import { isDeviceOnline, isNativeApp } from '../platform/ios';
 import type {
@@ -28,14 +27,17 @@ import {
   putTileRecord,
   saveOfflinePack,
 } from './offline-store';
-import { SKI_TILES_MAX_ZOOM, SKI_TILES_MIN_ZOOM, prefetchSkiTiles } from './ski-tiles';
+import { BUNDLED_MAX_ZOOM, BUNDLED_MIN_ZOOM, prefetchBundledTiles } from './bundled-tiles';
 
 export const OFFLINE_CACHE_NAME = LEGACY_SW_CACHE_NAME;
 export const MAX_OFFLINE_TILES = 120;
 export const DEFAULT_PACK_MAX_TILES = 450;
 
-/** 2: Topo is drawn from vector tiles. Older packs hold map images that are no longer used. */
-export const OFFLINE_PACK_FORMAT = 2;
+/**
+ * 2: Topo is drawn from vector tiles. 3: Hiking routes are too.
+ * Older packs hold map images that are no longer used.
+ */
+export const OFFLINE_PACK_FORMAT = 3;
 
 export function offlinePackNeedsUpdate(pack: OfflineMapPack): boolean {
   return (pack.format ?? 1) < OFFLINE_PACK_FORMAT;
@@ -229,7 +231,7 @@ function getTileRangeWithOptionalHalo(
  * Computes a complete on-device offline download plan around a planned tour or viewport area:
  * - Selected basemap (or both Topo + Satellite when requested)
  * - Swisstopo SWISSIMAGE automatically with Satellite when bbox intersects Switzerland
- * - Hiking trails in summer (pistes and lifts are bundled with the app)
+ * - Pistes, lifts and hiking routes are bundled with the app and need no download
  * - Terrarium DEM tiles (with Mapterhorn -> AWS fallback) including a +1 cardinal halo so
  *   on-device Slope Angle & SLABS-1LR Web Worker rendering works seamlessly offline.
  */
@@ -326,18 +328,7 @@ export function computeTourOfflinePlan(opts: {
     return true;
   };
 
-  const addSeasonalOverlay = (z: number): boolean => {
-    // Pistes and lifts are bundled with the app
-    if (opts.season !== 'summer') return true;
-    for (const c of getTileRangeWithOptionalHalo(bbox, z, 0)) {
-      if (!pushTile({ url: formatTileUrl(WAYMARKED_HIKING_TILES[0], c), kind: 'overlay', ...c })) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  // Priority 1: Core zooms 11..13 (primary basemap, seasonal overlay, DEM + halo)
+  // Priority 1: Core zooms 11..13 (primary basemap, DEM + halo)
   const primaryBasemap = basemapList[0];
   let budgetOk = true;
   for (const z of [11, 12, 13]) {
@@ -346,10 +337,6 @@ export function computeTourOfflinePlan(opts: {
       break;
     }
     if (!addDemWithHalo(z)) {
-      budgetOk = false;
-      break;
-    }
-    if (!addSeasonalOverlay(z)) {
       budgetOk = false;
       break;
     }
@@ -429,8 +416,8 @@ export async function downloadOfflinePack(opts: {
   });
 
   if (online && !isNativeApp()) {
-    const zooms = [SKI_TILES_MIN_ZOOM, 9, 10, SKI_TILES_MAX_ZOOM];
-    await prefetchSkiTiles(computeTileListForBbox(plan.bbox, zooms, 2000));
+    const zooms = [BUNDLED_MIN_ZOOM, 9, 10, BUNDLED_MAX_ZOOM];
+    await prefetchBundledTiles(['ski', 'hiking'], computeTileListForBbox(plan.bbox, zooms, 2000));
   }
 
   const concurrency = 6;

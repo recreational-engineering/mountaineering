@@ -29,6 +29,7 @@ vi.mock('maplibre-gl', () => {
     getCanvas = () => ({ addEventListener: () => {} });
     addControl = () => {};
     hasImage = () => true;
+    setMissingStyleImageResolver = () => {};
     getLayer = () => undefined;
     addLayer = () => {};
     setTerrain = () => {};
@@ -49,11 +50,17 @@ vi.mock('maplibre-gl', () => {
 import { CloudOverlayManager } from '../data/cloud-overlay';
 import { contourLevels } from '../data/contour-protocol';
 import { DemTileCache } from '../data/dem';
-import { SKI_TILES_MAX_ZOOM, hasSkiTile, skiTileUrl } from '../data/ski-tiles';
+import {
+  BUNDLED_MAX_ZOOM,
+  bundledTileUrl,
+  hasBundledTile,
+  type BundledTileset,
+} from '../data/bundled-tiles';
 import { SurfaceWeatherStore } from '../data/surface-weather';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { WeatherProtocolManager } from '../data/weather-protocol';
 import { MapController } from '../map/map-controller';
+import { HIKING_LAYER_IDS } from '../map/hiking-layers';
 import { SKI_LAYER_IDS } from '../map/ski-layers';
 import { TOPO_LAYER_IDS } from '../map/topo-layers';
 
@@ -90,20 +97,22 @@ describe('labels and lines are live, never printed into an image', () => {
     expect(style().glyphs).toMatch(/\/fonts\/\{fontstack\}\/\{range\}\.pbf$/);
   });
 
-  it('has no image tiles with text on them in winter', () => {
-    createController('topo', 'winter');
+  it.each(['summer', 'winter'] as const)('has no image tiles with text on them in %s', (season) => {
+    createController('topo', season);
     const printed = style()
       .layers.filter((l) => l.type === 'raster' && l.layout?.visibility !== 'none')
       .map((l) => l.id);
     expect(printed).toEqual([]);
-    expect(JSON.stringify(style().sources)).not.toMatch(/opensnowmap|opentopomap|pixelkarte/);
+    expect(JSON.stringify(style().sources)).not.toMatch(/waymarkedtrails|opensnowmap|opentopomap|pixelkarte/);
   });
 
-  it('shows pistes and lifts in winter only, on both base maps', () => {
+  it('shows pistes in winter and hiking routes in summer, on both base maps', () => {
     const controller = createController('satellite', 'winter');
     for (const id of SKI_LAYER_IDS) expect(layer(id).layout?.visibility).toBe('visible');
+    for (const id of HIKING_LAYER_IDS) expect(layer(id).layout?.visibility).toBe('none');
     controller.setSeason('summer');
     for (const id of SKI_LAYER_IDS) expect(fake.layout[id]).toBe('none');
+    for (const id of HIKING_LAYER_IDS) expect(fake.layout[id]).toBe('visible');
   });
 
   it('hides every topo layer on Satellite', () => {
@@ -128,13 +137,13 @@ describe('labels and lines are live, never printed into an image', () => {
 });
 
 describe('bundled pistes, lifts and peaks', () => {
-  function featuresAt(lng: number, lat: number, layerName: string): VectorTileFeature[] {
-    const n = 2 ** SKI_TILES_MAX_ZOOM;
+  function featuresAt(lng: number, lat: number, layerName: string, set: BundledTileset = 'ski'): VectorTileFeature[] {
+    const n = 2 ** BUNDLED_MAX_ZOOM;
     const rad = (lat * Math.PI) / 180;
     const x = Math.floor(((lng + 180) / 360) * n);
     const y = Math.floor(((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n);
-    expect(hasSkiTile(SKI_TILES_MAX_ZOOM, x, y)).toBe(true);
-    const file = `public${skiTileUrl(SKI_TILES_MAX_ZOOM, x, y)}`;
+    expect(hasBundledTile(set, BUNDLED_MAX_ZOOM, x, y)).toBe(true);
+    const file = `public${bundledTileUrl(set, BUNDLED_MAX_ZOOM, x, y)}`;
     expect(existsSync(file)).toBe(true);
     const tile = new VectorTile(new PbfReader(gunzipSync(readFileSync(file))));
     const l = tile.layers[layerName];
@@ -167,5 +176,15 @@ describe('bundled pistes, lifts and peaks', () => {
     const valley = values(featuresAt(11.4, 47.25, 'peak'), 'name');
     expect(valley).not.toContain('Bergisel');
     expect(valley).not.toContain('Lanser Kopf');
+  });
+
+  it.each([
+    ['Karwendel', 11.42, 47.33],
+    ['Zermatt', 7.75, 46.02],
+    ['Chamonix', 6.87, 45.92],
+    ['Drei Zinnen', 12.3, 46.62],
+  ])('has hiking routes with names or numbers around %s', (_name, lng, lat) => {
+    const routes = featuresAt(lng, lat, 'route', 'hiking').concat(featuresAt(lng, lat, 'route_local', 'hiking'));
+    expect(routes.filter((f) => f.properties.label).length).toBeGreaterThan(5);
   });
 });

@@ -12,6 +12,7 @@
     "test": "vitest run",
     "data:eaws": "node scripts/build-eaws-regions.mjs",
     "data:ski": "node scripts/build-ski-map.mjs",
+    "data:hiking": "node --max-old-space-size=8000 scripts/build-hiking-map.mjs",
     "data:overlay-fixtures": "node scripts/record-overlay-fixtures.mjs",
     "ios:sync": "npm run build && npx cap sync ios",
     "ios:open": "npx cap open ios"

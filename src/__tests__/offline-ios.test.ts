@@ -178,7 +178,7 @@ describe('fetchTileNetworkFirst (Strict Network-First -> Cache Fallback)', () =>
 });
 
 describe('computeTourOfflinePlan', () => {
-  it('includes DEM +1 cardinal halo, seasonal overlay, and respects maxTiles cap', () => {
+  it('includes DEM +1 cardinal halo and respects maxTiles cap', () => {
     const innsbruckTourBbox: [number, number, number, number] = [11.38, 47.30, 11.42, 47.33];
 
     const winterPlan = computeTourOfflinePlan({
@@ -193,7 +193,7 @@ describe('computeTourOfflinePlan', () => {
 
     expect(demCount).toBeGreaterThan(baseCount);
     expect(swissCount).toBe(0);
-    // Pistes and lifts come with the app, so nothing is downloaded for them
+    // Pistes, lifts and hiking routes come with the app, so nothing is downloaded for them
     expect(winterPlan.tiles.some((t) => t.kind === 'overlay')).toBe(false);
     expect(
       winterPlan.tiles.filter((t) => t.kind === 'basemap').every((t) => t.url.startsWith('https://tiles.openfreemap.org/'))
@@ -205,9 +205,7 @@ describe('computeTourOfflinePlan', () => {
       season: 'summer',
       maxTiles: 450,
     });
-    expect(
-      summerPlan.tiles.filter((t) => t.kind === 'overlay').every((t) => t.url.includes('waymarkedtrails.org'))
-    ).toBe(true);
+    expect(summerPlan.tiles.some((t) => t.kind === 'overlay')).toBe(false);
 
     const capped = computeTourOfflinePlan({
       bbox: [6.0, 45.0, 15.0, 48.0],

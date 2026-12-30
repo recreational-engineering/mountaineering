@@ -11,7 +11,6 @@ const CACHEABLE_HOSTS = [
   'wmts.geo.admin.ch',
   'tiles.mapterhorn.com',
   's3.amazonaws.com',
-  'tile.waymarkedtrails.org',
   'tiles.openfreemap.org',
   'api.open-meteo.com',
   'geocoding-api.open-meteo.com',

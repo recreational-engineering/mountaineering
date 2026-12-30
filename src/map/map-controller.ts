@@ -20,7 +20,6 @@ import {
   OPENFREEMAP_TILES,
   SHEET_LAYOUT_QUERY,
   SWISS_BOUNDS,
-  WAYMARKED_HIKING_TILES,
 } from '../config/alps';
 import {
   CLOUD_TILE_MAX_ZOOM,
@@ -32,10 +31,10 @@ import { CONTOUR_MAX_ZOOM, CONTOUR_MIN_ZOOM, registerContourProtocol } from '../
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
 import {
-  SKI_TILES_MAX_ZOOM,
-  SKI_TILES_MIN_ZOOM,
-  registerSkiTileProtocol,
-} from '../data/ski-tiles';
+  BUNDLED_MAX_ZOOM,
+  BUNDLED_MIN_ZOOM,
+  registerBundledTileProtocol,
+} from '../data/bundled-tiles';
 import { SURFACE_MAX_ZOOM, SURFACE_TILE_SIZE } from '../data/surface-tile';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { WeatherProtocolManager } from '../data/weather-protocol';
@@ -51,6 +50,7 @@ import type {
   WeatherLayerId,
 } from '../types';
 import { Cloud3DLayer } from './cloud-3d-layer';
+import { HIKING_LABEL_LAYERS, HIKING_LAYER_IDS, HIKING_LINE_LAYERS } from './hiking-layers';
 import { PEAK_LABEL_LAYER, TOWN_LABEL_LAYER } from './place-labels';
 import { SKI_LABEL_LAYERS, SKI_LAYER_IDS, SKI_LINE_LAYERS } from './ski-layers';
 import {
@@ -198,7 +198,7 @@ export class MapController {
     weatherProtocol.register();
     cloudOverlay.register();
     registerCachedTileProtocol();
-    registerSkiTileProtocol();
+    registerBundledTileProtocol();
     registerContourProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
@@ -269,20 +269,21 @@ export class MapController {
         },
         ski: {
           type: 'vector',
-          tiles: ['ski://{z}/{x}/{y}'],
-          minzoom: SKI_TILES_MIN_ZOOM,
-          maxzoom: SKI_TILES_MAX_ZOOM,
+          tiles: ['bundled://ski/{z}/{x}/{y}'],
+          minzoom: BUNDLED_MIN_ZOOM,
+          maxzoom: BUNDLED_MAX_ZOOM,
           bounds: ALPS_GEO_BBOX,
           attribution:
             '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
         },
-        'summer-hiking': {
-          type: 'raster',
-          tiles: WAYMARKED_HIKING_TILES.map(toCachedTileUrl),
-          tileSize: 256,
-          maxzoom: 17,
+        hiking: {
+          type: 'vector',
+          tiles: ['bundled://hiking/{z}/{x}/{y}'],
+          minzoom: BUNDLED_MIN_ZOOM,
+          maxzoom: BUNDLED_MAX_ZOOM,
+          bounds: ALPS_GEO_BBOX,
           attribution:
-            '© <a href="https://hiking.waymarkedtrails.org/" target="_blank" rel="noopener">Waymarked Trails</a>',
+            '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
         },
         slope: {
           type: 'raster',
@@ -459,13 +460,7 @@ export class MapController {
           paint: { 'raster-opacity': 0.7, 'raster-resampling': 'linear', 'raster-fade-duration': 0 },
         },
         // Season-specific Alpine Cartography Overlays (shown on BOTH Topo & Satellite)
-        {
-          id: 'season-summer-hiking',
-          type: 'raster',
-          source: 'summer-hiking',
-          layout: { visibility: initial.season === 'summer' ? 'visible' : 'none' },
-          paint: { 'raster-opacity': 0.88 },
-        },
+        ...withVisibility(HIKING_LINE_LAYERS, initial.season === 'summer'),
         ...withVisibility(SKI_LINE_LAYERS, initial.season === 'winter'),
         // Tour Route Polyline (kept with draped layers before 3D clouds & symbols)
         {
@@ -485,6 +480,7 @@ export class MapController {
         // Labels. The map gives space to the last one first, so towns win over peaks.
         PEAK_LABEL_LAYER,
         ...withVisibility(TOPO_LABEL_LAYERS, initial.basemap === 'topo'),
+        ...withVisibility(HIKING_LABEL_LAYERS, initial.season === 'summer'),
         ...withVisibility(SKI_LABEL_LAYERS, initial.season === 'winter'),
         // Summer Alpine Huts with hut names
         {
@@ -598,22 +594,14 @@ export class MapController {
       'bottom-left'
     );
 
+    // Tiles can ask for an icon before the map has loaded, so icons are drawn on request
+    this.map.setMissingStyleImageResolver(async (id) => {
+      if (this.map.hasImage(id)) return;
+      if (id === 'wind-arrow') this.addIcon(id, createWindArrowCanvas());
+      else if (id === 'alpine-hut') this.addIcon(id, createHutIconCanvas());
+    });
+
     this.map.on('load', () => {
-      const addCanvasSprite = (name: string, canvas: HTMLCanvasElement) => {
-        if (this.map.hasImage(name)) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        this.map.addImage(name, {
-          width: canvas.width,
-          height: canvas.height,
-          data: new Uint8Array(img.data.buffer),
-        });
-      };
-
-      addCanvasSprite('wind-arrow', createWindArrowCanvas());
-      addCanvasSprite('alpine-hut', createHutIconCanvas());
-
       if (!this.map.getLayer(this.cloud3DLayer.id)) {
         this.map.addLayer(this.cloud3DLayer, 'alps-peak-labels');
       }
@@ -625,22 +613,6 @@ export class MapController {
       this.ready = true;
       for (const fn of this.readyQueue) fn();
       this.readyQueue = [];
-    });
-
-    this.map.on('styleimagemissing', (e) => {
-      const addSprite = (name: string, canvas: HTMLCanvasElement) => {
-        if (this.map.hasImage(name)) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        this.map.addImage(name, {
-          width: canvas.width,
-          height: canvas.height,
-          data: new Uint8Array(img.data.buffer),
-        });
-      };
-      if (e.id === 'wind-arrow') addSprite('wind-arrow', createWindArrowCanvas());
-      else if (e.id === 'alpine-hut') addSprite('alpine-hut', createHutIconCanvas());
     });
 
     this.map.on('click', (e) => {
@@ -671,6 +643,16 @@ export class MapController {
     });
   }
 
+  private addIcon(name: string, canvas: HTMLCanvasElement): void {
+    const img = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height);
+    if (!img) return;
+    this.map.addImage(name, {
+      width: canvas.width,
+      height: canvas.height,
+      data: new Uint8Array(img.data.buffer),
+    });
+  }
+
   private whenReady(fn: () => void): void {
     if (this.ready) fn();
     else this.readyQueue.push(fn);
@@ -696,7 +678,9 @@ export class MapController {
     this.season = season;
     this.whenReady(() => {
       const isSummer = this.season === 'summer';
-      this.map.setLayoutProperty('season-summer-hiking', 'visibility', isSummer ? 'visible' : 'none');
+      for (const layer of HIKING_LAYER_IDS) {
+        this.map.setLayoutProperty(layer, 'visibility', isSummer ? 'visible' : 'none');
+      }
       this.map.setLayoutProperty('season-summer-huts', 'visibility', isSummer ? 'visible' : 'none');
       for (const layer of SKI_LAYER_IDS) {
         this.map.setLayoutProperty(layer, 'visibility', isSummer ? 'none' : 'visible');

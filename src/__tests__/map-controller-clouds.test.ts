@@ -25,6 +25,7 @@ vi.mock('maplibre-gl', () => {
     getCanvas = () => ({ addEventListener: () => {} });
     addControl = () => {};
     hasImage = () => true;
+    setMissingStyleImageResolver = () => {};
     getLayer = () => undefined;
     addLayer = () => {};
     setTerrain = () => {};
