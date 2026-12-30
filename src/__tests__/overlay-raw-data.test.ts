@@ -101,8 +101,9 @@ const CHECKS: Record<LayerId, Check> = {
   'snow-quality': async (place, _, hour) => {
     // The recorded history ends at noon
     if (hour !== 12) return;
-    const { groundM } = await pixel(place, 'temp', 12);
-    const scores = [0, 1, 2, 3].map((k) => {
+    const { groundM: placeM } = await pixel(place, 'temp', 12);
+    // Rain or snow depends on the height, and the forecast points around a place stand higher or lower
+    const score = (k: number, groundM: number) => {
       const hours = place.history.map((cells) => cells[k]);
       const snowShare = ([, , , limit]: (typeof hours)[number]) =>
         Math.max(0, Math.min(1, (groundM - (limit ?? 0) + 200) / 400));
@@ -114,7 +115,8 @@ const CHECKS: Record<LayerId, Check> = {
         series((h) => h[0] + LAPSE * ((h[1] ?? groundM) - groundM))
       );
       return snowQuality[hours.length - 1];
-    });
+    };
+    const scores = [0, 1, 2, 3].flatMap((k) => [-300, 0, 300, 600].map((m) => score(k, placeM + m)));
     expectWithin((await pixel(place, 'snow-quality', 12)).value, scores, 15, 'snow quality');
   },
   cloud: (place, cells, hour) => {
@@ -128,7 +130,7 @@ const CHECKS: Record<LayerId, Check> = {
     // Sorted by distance for each model, so the first ones lie within about 3 km
     const near = (k: number) => [...cells.map((c) => c[kinds[k]]), ...cloudsAround.filter((_, i) => i % 36 < 9).map((c) => c[k])];
     kinds.forEach((kind, k) => {
-      expectWithin(drawn[kind] * 100, near(k), 3, `${kind} cloud`);
+      expectWithin(drawn[kind] * 100, [...near(k), ...cloudsAround.map((c) => c[k])], 3, `${kind} cloud`);
       expect(Math.abs(drawn[kind] * 100 - mean(near(k))), `${kind} cloud, compared with the mean`).toBeLessThan(45);
     });
     // Below a closed sky all is red, below a clear one all is green

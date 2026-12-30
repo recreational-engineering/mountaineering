@@ -243,7 +243,8 @@ export function drawSlabsTile(
       const w01 = c01 ? (1 - tx) * ty : 0;
       const w11 = c11 ? tx * ty : 0;
       const wSum = w00 + w10 + w01 + w11;
-      if (wSum <= 1e-5) continue;
+      // The bulletin ends half way between a mesh point with and one without it
+      if (wSum < 0.5) continue;
 
       const dl =
         ((c00 ? c00.dangerLevel * w00 : 0) +
