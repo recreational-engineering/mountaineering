@@ -41,6 +41,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Mountaineering saves the overlay videos you export to your photo library.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Mountaineering uses your on-device GPS to display your live position on offline alpine maps and planned tours without internet access.</string>
 	<key>UIApplicationSceneManifest</key>
