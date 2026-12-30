@@ -599,9 +599,15 @@ export class MapController {
       this.map.triggerRepaint();
     });
 
-    // MapLibre rebuilds its own layers after a lost context, but not custom ones
+    // After a lost context MapLibre brings back neither custom layers nor what lies on the 3D terrain
     this.map.on('webglcontextrestored', () => {
-      if (this.ready) this.map.once('style.load', () => this.addCloudLayers());
+      if (!this.ready) return;
+      this.map.once('style.load', () => {
+        this.addCloudLayers();
+        const terrain = this.map.getTerrain();
+        this.map.setTerrain(null);
+        this.map.setTerrain(terrain);
+      });
     });
 
     this.map.addControl(

@@ -34,6 +34,7 @@ vi.mock('maplibre-gl', () => {
       fake.layers.push([id, before]);
     };
     setTerrain = () => {};
+    getTerrain = () => null;
     triggerRepaint = () => {};
     setLayoutProperty = (id: string, _name: string, value: string) => {
       fake.layout[id] = value;
