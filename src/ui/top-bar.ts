@@ -1,5 +1,5 @@
 import { searchUnified } from '../data/geocoder';
-import type { AppMode, SavedTour, SearchSuggestion } from '../types';
+import type { AppMode, FavoriteLocation, SavedTour, SearchSuggestion } from '../types';
 import { escapeHtml } from '../utils/html';
 
 export interface TopBarCallbacks {
@@ -8,6 +8,10 @@ export interface TopBarCallbacks {
   onToggleVideo: () => void;
   onSelectSuggestion: (suggestion: SearchSuggestion) => void;
   getTours: () => SavedTour[];
+  getFavorites: () => FavoriteLocation[];
+  /** Moves the map to the device position, or rejects with the reason. */
+  onLocate: () => Promise<void>;
+  onSelectFavorite: (fav: FavoriteLocation) => void;
 }
 
 export class TopBar {
@@ -122,13 +126,14 @@ export class TopBar {
       callbacks.onToggleVideo();
     });
     this.searchBtn.addEventListener('click', () => {
-      const opening = this.searchPopover.classList.contains('hidden');
-      this.searchPopover.classList.toggle('hidden', !opening);
-      this.searchBtn.classList.toggle('active', opening);
-      if (opening) {
-        this.searchInput.focus();
-        void this.runSearch(this.searchInput.value, callbacks);
+      if (!this.searchPopover.classList.contains('hidden')) {
+        this.closeSearch();
+        return;
       }
+      this.searchPopover.classList.remove('hidden');
+      this.searchBtn.classList.add('active');
+      this.searchInput.focus();
+      this.renderFavorites(callbacks);
     });
 
     container.querySelector<HTMLButtonElement>('#unified-search-close')!.addEventListener('click', () => {
@@ -152,6 +157,10 @@ export class TopBar {
   private closeSearch(): void {
     this.searchPopover.classList.add('hidden');
     this.searchBtn.classList.remove('active');
+    // The next opening starts at the favorites, also when a search is still running
+    this.searchInput.value = '';
+    if (this.debounceTimer !== null) window.clearTimeout(this.debounceTimer);
+    this.reqId++;
   }
 
   syncMode(mode: AppMode, settingsOpen: boolean): void {
@@ -173,10 +182,7 @@ export class TopBar {
     const id = ++this.reqId;
     const trimmed = query.trim();
     if (!trimmed) {
-      // Show quick tour + landmark suggestions when empty
-      const quick = await searchUnified('a', callbacks.getTours());
-      if (id !== this.reqId) return;
-      this.renderResults(quick.slice(0, 6), callbacks);
+      this.renderFavorites(callbacks);
       return;
     }
 
@@ -196,27 +202,77 @@ export class TopBar {
       return;
     }
 
-    this.resultsEl.innerHTML = '';
-    for (const s of suggestions) {
-      const li = document.createElement('li');
-      li.setAttribute('role', 'option');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'search-result-btn';
+    this.resultsEl.replaceChildren(
+      ...suggestions.map((s) =>
+        this.buildRow(s.name, s.subtitle, false, () => callbacks.onSelectSuggestion(s))
+      )
+    );
+  }
 
-      btn.innerHTML = `
-        <div class="truncate">
-          <div class="search-result-name truncate">${escapeHtml(s.name)}</div>
-          <div class="search-result-sub truncate">${escapeHtml(s.subtitle)}</div>
-        </div>
-      `;
-      btn.addEventListener('click', () => {
-        this.searchInput.value = s.name;
-        this.closeSearch();
-        callbacks.onSelectSuggestion(s);
-      });
-      li.appendChild(btn);
-      this.resultsEl.appendChild(li);
-    }
+  private renderFavorites(callbacks: TopBarCallbacks): void {
+    this.resultsEl.replaceChildren(
+      this.buildLocateRow(callbacks),
+      ...callbacks
+        .getFavorites()
+        .map((fav) =>
+          this.buildRow(fav.name, fav.elevationM ? `${fav.elevationM} m` : '', true, () =>
+            callbacks.onSelectFavorite(fav)
+          )
+        )
+    );
+  }
+
+  private buildLocateRow(callbacks: TopBarCallbacks): HTMLLIElement {
+    const li = document.createElement('li');
+    li.setAttribute('role', 'option');
+    li.innerHTML = `
+      <button type="button" class="search-result-btn favorite" id="gps-locate-btn">
+        <span class="search-result-name">Current location</span>
+        <span class="search-result-sub truncate" role="status"></span>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="7"/>
+          <path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>
+        </svg>
+      </button>
+    `;
+    const btn = li.querySelector('button')!;
+    const status = li.querySelector<HTMLElement>('[role="status"]')!;
+    btn.addEventListener('click', () => {
+      btn.disabled = true;
+      status.textContent = 'Locating…';
+      callbacks
+        .onLocate()
+        .then(() => {
+          if (btn.isConnected) this.closeSearch();
+        })
+        .catch((err: unknown) => {
+          status.textContent = err instanceof Error ? err.message : 'Location unavailable';
+          btn.disabled = false;
+        });
+    });
+    return li;
+  }
+
+  private buildRow(
+    name: string,
+    detail: string,
+    favorite: boolean,
+    onSelect: () => void
+  ): HTMLLIElement {
+    const li = document.createElement('li');
+    li.setAttribute('role', 'option');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `search-result-btn${favorite ? ' favorite' : ''}`;
+    btn.innerHTML = `
+      <span class="search-result-name truncate">${escapeHtml(name)}</span>
+      ${detail ? `<span class="search-result-sub truncate">${escapeHtml(detail)}</span>` : ''}
+    `;
+    btn.addEventListener('click', () => {
+      this.closeSearch();
+      onSelect();
+    });
+    li.appendChild(btn);
+    return li;
   }
 }

@@ -364,6 +364,8 @@ export interface AppSettings {
   hillshade: boolean;
   snowlineMask: boolean;
   windArrows: boolean;
+  /** Color legends and the distance bar on the map. */
+  showScale: boolean;
 }
 
 export interface AppUrlState {

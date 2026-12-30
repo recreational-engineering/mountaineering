@@ -67,7 +67,6 @@ import type {
   WeatherLayerId,
 } from './types';
 import { BottomBar } from './ui/bottom-bar';
-import { FavoritesBar } from './ui/favorites-bar';
 import { InspectorCard } from './ui/inspector-card';
 import { LayerCard } from './ui/layer-card';
 import { SettingsPanel } from './ui/settings-panel';
@@ -94,7 +93,6 @@ function isWeatherLayer(id: LayerId): id is WeatherLayerId {
 
 function bootstrap(): void {
   const topMount = document.getElementById('top-bar-mount')!;
-  const favMount = document.getElementById('favorites-bar-mount')!;
   const mapEl = document.getElementById('map')!;
   const layerCardMount = document.getElementById('layer-card-mount')!;
   const sideDrawerMount = document.getElementById('side-drawer-mount')!;
@@ -103,7 +101,6 @@ function bootstrap(): void {
 
   setDemOnlineChecker(isDeviceOnline);
   void registerOfflineSw(import.meta.env.BASE_URL);
-  const gpsLocateBtn = document.getElementById('gps-locate-btn') as HTMLButtonElement | null;
 
   const urlState = readUrlState();
   const settings: AppSettings = loadSettings();
@@ -449,7 +446,6 @@ function bootstrap(): void {
       mapController.setTourWaypoints([]);
     }
     topBar.syncMode(mode, false);
-    favoritesBar.setVisible(true);
     settingsPanel.hide();
     tourPanel.hide();
     if (wasTour) {
@@ -514,7 +510,6 @@ function bootstrap(): void {
   const clearPin = () => {
     inspectSeq++;
     lastInspection = null;
-    favoritesBar.setActive('');
     mapController.setPin(null, null);
     inspectorCard.reset();
   };
@@ -760,7 +755,6 @@ function bootstrap(): void {
       mode = nextMode;
       settingsOpen = false;
       topBar.syncMode(mode, false);
-      favoritesBar.setVisible(mode === 'location');
       settingsPanel.hide();
 
       if (mode === 'tour') {
@@ -809,7 +803,6 @@ function bootstrap(): void {
           selectedTourId = tour.id;
           selectedTourProfile = [];
           topBar.syncMode('tour', false);
-          favoritesBar.setVisible(false);
           settingsPanel.hide();
           inspectorCard.hide();
           mapController.setTourWaypoints(tour.waypoints);
@@ -834,11 +827,9 @@ function bootstrap(): void {
         mode = 'location';
         settingsOpen = false;
         topBar.syncMode('location', false);
-        favoritesBar.setVisible(true);
         settingsPanel.hide();
         tourPanel.hide();
         mapController.setTourWaypoints([]);
-        favoritesBar.setActive('');
         mapController.flyTo(s.lng, s.lat, s.kind === 'city' ? 11.4 : 12.8);
         void inspectPinLocation(
           s.lng,
@@ -849,9 +840,13 @@ function bootstrap(): void {
       }
     },
     getTours: () => savedTours,
-  });
-
-  const favoritesBar = new FavoritesBar(favMount, {
+    getFavorites: () => favorites,
+    // CoreLocation on iOS, Geolocation API on web
+    onLocate: async () => {
+      const pos = await getCurrentGpsPosition();
+      mapController.setUserLocation(pos.lng, pos.lat, pos.accuracyM);
+      mapController.flyTo(pos.lng, pos.lat, Math.max(13, mapController.map.getZoom()));
+    },
     onSelectFavorite: (fav) => {
       mapController.flyTo(fav.lng, fav.lat, fav.zoom);
       void inspectPinLocation(
@@ -865,7 +860,14 @@ function bootstrap(): void {
     },
   });
 
-  const layerCard = new LayerCard(layerCardMount, {
+  const syncScale = () => mapEl.parentElement!.classList.toggle('show-scale', settings.showScale);
+  syncScale();
+  const layerCard = new LayerCard(layerCardMount, settings.showScale, {
+    onToggleScale: (visible) => {
+      settings.showScale = visible;
+      saveSettings(settings);
+      syncScale();
+    },
     onChangeBasemap: (id) => {
       basemap = id;
       mapController.setBasemap(id);
@@ -956,7 +958,6 @@ function bootstrap(): void {
         },
         favorites
       );
-      favoritesBar.render(favorites);
       inspectorCard.render(inspection, season);
     },
     isFavorited: (lng, lat) => isFavorite(lat, lng, favorites),
@@ -969,7 +970,6 @@ function bootstrap(): void {
       mapEl.classList.remove('cursor-plan');
       mapController.setTourWaypoints([]);
       topBar.syncMode('location', false);
-      favoritesBar.setVisible(true);
       tourPanel.hide();
       persistUrl();
     },
@@ -1212,25 +1212,6 @@ function bootstrap(): void {
     .getElementById('map-zoom-out-btn')!
     .addEventListener('click', () => mapController.map.zoomOut());
 
-  // On-device GPS button (CoreLocation on iOS, Geolocation API on web)
-  gpsLocateBtn?.addEventListener('click', () => {
-    void (async () => {
-      gpsLocateBtn.disabled = true;
-      gpsLocateBtn.classList.add('locating');
-      try {
-        const pos = await getCurrentGpsPosition();
-        mapController.setUserLocation(pos.lng, pos.lat, pos.accuracyM);
-        mapController.flyTo(pos.lng, pos.lat, Math.max(13, mapController.map.getZoom()));
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to get GPS fix';
-        gpsLocateBtn.title = `GPS error: ${msg}`;
-      } finally {
-        gpsLocateBtn.disabled = false;
-        gpsLocateBtn.classList.remove('locating');
-      }
-    })();
-  });
-
   const refreshLiveData = () => {
     void ensureWeatherLoaded(undefined, true);
     if (season === 'winter') {
@@ -1294,7 +1275,6 @@ function bootstrap(): void {
       document.body.classList.toggle('video-mode', phase !== 'off');
       const locked = phase !== 'off' && phase !== 'framing';
       mapController.setUserInteraction(!locked);
-      favMount.inert = locked;
       toolsNav.inert = locked;
       appEl.inert = phase === 'exporting' || phase === 'result';
     },
@@ -1371,8 +1351,6 @@ function bootstrap(): void {
   topBar.syncMode(mode, settingsOpen);
   topBar.syncConnectivity(isDeviceOnline());
   terrainProtocol.setOnlineStatus(isDeviceOnline());
-  favoritesBar.render(favorites);
-  favoritesBar.setVisible(mode === 'location');
   bottomBar.setSchedule([selectedDate], selectedDate, selectedHour);
   layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
