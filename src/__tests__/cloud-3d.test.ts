@@ -1,3 +1,4 @@
+import type { CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl';
 import { describe, expect, it } from 'vitest';
 import {
   buildCloudField,
@@ -7,7 +8,15 @@ import {
   layersOfColumn,
   type CloudColumn,
 } from '../data/cloud-field';
-import { buildTiles, cameraZ, isBoxInView, patternRange, sortTiles } from '../map/cloud-3d-layer';
+import {
+  buildTiles,
+  cameraZ,
+  Cloud3DLayer,
+  DEPTH_PUSH,
+  isBoxInView,
+  patternRange,
+  sortTiles,
+} from '../map/cloud-3d-layer';
 import {
   CLOUD_BOUNDS,
   lookUpRow,
@@ -252,5 +261,60 @@ describe('tiles of the cloud mesh, which only skip work that cannot be seen', ()
     // Looks straight down from (3, 4, 5): x and y of the clip space are the offsets, w the depth
     const matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, -3, -4, 4, 5];
     expect(cameraZ(matrix)).toBeCloseTo(5);
+  });
+});
+
+describe('depth of the cloud surface', () => {
+  it('leaves room for rounding between the two passes, which showed as flickering holes on phones', () => {
+    // Records the depth state of every draw. Constants answer with their own name.
+    const draws: Array<Record<string, unknown>> = [];
+    const state: Record<string, unknown> = {};
+    const calls: Record<string, (...args: unknown[]) => unknown> = {
+      getUniformLocation: (_program, name) => name,
+      getAttribLocation: () => 0,
+      getShaderParameter: () => true,
+      getProgramParameter: () => true,
+      uniform1f: (name, value) => (state[name as string] = value),
+      uniform1i: (name, value) => (state[name as string] = value),
+      depthFunc: (value) => (state.depthFunc = value),
+      depthMask: (value) => (state.depthMask = value),
+      colorMask: (value) => (state.inColor = value),
+      drawElementsInstanced: () => draws.push({ ...state }),
+    };
+    const gl = new Proxy({} as WebGL2RenderingContext, {
+      get: (_target, key: string) => (/^[A-Z]/.test(key) ? key : (calls[key] ?? (() => ({})))),
+    });
+    const map = {
+      getCanvas: () => ({ addEventListener: () => {} }),
+      triggerRepaint: () => {},
+      getTerrain: () => null,
+      getZoom: () => 9,
+      getCenter: () => ({ lng: 11, lat: 46.5 }),
+      getPitch: () => 60,
+    } as unknown as MapLibreMap;
+
+    const values = new Float32Array(FIELD_COLS * FIELD_ROWS * 4);
+    for (let i = 0; i < values.length; i += 4) values.set([(i / 4) % FIELD_COLS < FIELD_COLS / 2 ? 0.5 : 1, 1, 2, 0], i);
+    const layer = new Cloud3DLayer();
+    layer.onAdd(map);
+    layer.setVisible(true);
+    layer.setField({ low: values, mid: values } as Parameters<Cloud3DLayer['setField']>[0]);
+    // Looks straight down on the whole area
+    const mainMatrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, -0.5, -0.35, 1, 1];
+    layer.render(gl, { defaultProjectionData: { mainMatrix } } as unknown as CustomRenderMethodInput);
+
+    const depth = draws.filter((d) => !d.inColor);
+    const color = draws.filter((d) => d.inColor);
+    expect(depth.length).toBeGreaterThan(0);
+    expect(color.length).toBe(depth.length);
+    for (const d of draws) expect(d).toMatchObject({ depthFunc: 'LEQUAL', depthMask: true });
+    for (const d of depth) expect(d.u_push).toBe(DEPTH_PUSH);
+    for (const d of color) expect(d.u_push).toBe(0);
+    // Without the exact test, every pass has to find the gaps itself
+    const kinds = (list: typeof draws) => new Set(list.map((d) => d.u_mode));
+    expect(kinds(depth).size).toBe(2);
+    expect(kinds(color).size).toBe(2);
+    // Rounding reaches about 10 steps of a 24 bit depth buffer
+    expect(DEPTH_PUSH / 2).toBeGreaterThan(30 / 2 ** 24);
   });
 });
