@@ -1395,19 +1395,23 @@ function bootstrap(): void {
     if (layers['avalanche-detail'].visible && videoStepTime !== step.time) pushSlabsWorkerState();
     videoStepTime = step.time;
 
-    if (base) {
+    if (base || refined) {
       const fromIdx = weatherService.findHourIndex(step.date, step.hour);
       const toIdx = weatherService.findHourIndex(to.date, to.hour);
       const between = (grid: WeatherGrid) => interpolateGrid(grid, fromIdx, toIdx, t);
       const visible = GRID_LAYERS.filter((w) => w !== 'cloud' && layers[w].visible);
       if (visible.length > 0) {
-        const version = weatherProtocol.updateState(between(base), refined && between(refined), 0);
+        const version = weatherProtocol.updateState(
+          base && between(base),
+          refined && between(refined),
+          0
+        );
         mapController.refreshWeatherSources(version, visible);
         mapController.setSnowLabels(
           weatherService.getOverlayVectors(0, mapController.getViewportBbox(), between).snowLabels
         );
       }
-      if (layers.cloud.visible) {
+      if (base && layers.cloud.visible) {
         const { field, version } = cloudOverlay.show(getVideoClouds(base, fromIdx, toIdx, t));
         mapController.setCloudField(field, version);
       }
@@ -1456,7 +1460,8 @@ function bootstrap(): void {
         await Promise.allSettled([...refinedInFlight, ...surfaceInFlight]);
       }
       const cloudBase = weatherService.getBaseGrid();
-      if (layers.cloud.visible && cloudBase) {
+      if (layers.cloud.visible) {
+        if (!cloudBase) throw new Error('The cloud forecast could not be loaded. Please try again while online.');
         // Otherwise the first frames could be recorded before any cloud is shown
         await cloudGrid.ensure(cloudBase);
         renderClouds();
