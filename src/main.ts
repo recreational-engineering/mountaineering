@@ -55,6 +55,7 @@ import {
   isDeviceOnline,
   onConnectivityChange,
 } from './platform/ios';
+import { preventPageZoom } from './platform/page-zoom';
 import { filterToursByAttributes, rankToursByConditions } from './tour/ranking';
 import type {
   AppMode,
@@ -107,6 +108,7 @@ function isWeatherLayer(id: LayerId): id is WeatherLayerId {
 }
 
 function bootstrap(): void {
+  preventPageZoom(document);
   const topMount = document.getElementById('top-bar-mount')!;
   const mapEl = document.getElementById('map')!;
   const layerCardMount = document.getElementById('layer-card-mount')!;
