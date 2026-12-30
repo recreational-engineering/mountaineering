@@ -692,12 +692,13 @@ function bootstrap(): void {
       includeBothBasemaps: opts.includeBothBasemaps,
       onProgress: report,
       prefetchWeather: async () => {
-        const [grid, surface, clouds] = await Promise.all([
+        const [grid, surface] = await Promise.all([
           weatherService.prefetchAreaWeather(opts.bbox, opts.id),
           surfaceStore.prefetchPack(opts.bbox, opts.id).catch(() => false),
-          cloudStore.prefetchPack(opts.bbox, opts.id).catch(() => false),
         ]);
-        return grid && surface && clouds;
+        // Last, so that it takes no requests from the others. Without it, coarser clouds are shown.
+        await cloudStore.prefetchPack(opts.bbox, opts.id).catch(() => false);
+        return grid && surface;
       },
       prefetchAvalanche: async () => {
         if (season !== 'winter') return false;
