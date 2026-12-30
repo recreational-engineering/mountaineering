@@ -147,19 +147,30 @@ const CHECKS: Record<LayerId, Check> = {
     expect([...off].sort((a, b) => a - b)[Math.floor(off.length * 0.9)], 'slope at nearly every spot').toBeLessThan(3);
   },
   'avalanche-detail': async (place) => {
-    const { drawn, raw, danger } = await slopesAt('avalanche-detail', place);
-    const [level] = rawDanger(place);
-    if (level === 0) return void expect(Math.max(...drawn)).toBe(0);
-    // Nothing is rated on gentle ground, and steep ground gets the exposure of its danger level
+    const { drawn, raw, ground, danger } = await slopesAt('avalanche-detail', place);
+    const { morning, bounds } = rawBulletin(place);
+    if (morning === 0) return void expect(Math.max(...drawn)).toBe(0);
+    // Nothing is rated on gentle ground
     if (Math.max(...raw) < 20) expect(Math.max(...drawn)).toBe(0);
-    const steep = drawn.filter((_, i) => raw[i] > 35 && raw[i] < 60 && danger[i] > 0);
+    const steep = raw.map((_, i) => i).filter((i) => raw[i] > 35 && raw[i] < 60 && danger[i] > 0);
     if (steep.length < 40) return;
-    expect(steep.filter((v) => v > 0).length / steep.length, 'share of steep ground that is rated').toBeGreaterThan(0.95);
-    const { exposureScore: highest } = computeSlabs1LR({ msa40Deg: 40, elevationM: 3000, dangerLevel: Math.min(5, level + 0.4), dceM: 0, aof: 1 });
-    expect(mean(steep)).toBeLessThanOrEqual(highest + 0.05);
+    const scores = steep.map((i) => drawn[i]);
+    expect(scores.filter((v) => v > 0).length / scores.length, 'share of steep ground that is rated').toBeGreaterThan(0.95);
+    // Steep ground gets the exposure of its danger level, slope and height, on an aspect that the
+    // bulletin names at most and on another one at least. A level has steps of a third.
+    const exposure = (i: number, slope: number, level: number, aof: number) =>
+      bounds.map(
+        (dceM) =>
+          computeSlabs1LR({ msa40Deg: slope, elevationM: ground[i], dangerLevel: level, dceM: dceM(ground[i]), aof }).exposureScore
+      );
+    const steepest = Math.max(...raw);
+    const least = steep.map((i) => Math.min(...exposure(i, raw[i] - 3, Math.max(1, morning - 0.34), 0)));
+    const most = steep.map((i) => Math.max(...exposure(i, steepest, Math.min(5, morning + 0.34), 1)));
+    expect(mean(scores), 'least exposure').toBeGreaterThanOrEqual(mean(least) - 0.02);
+    expect(mean(scores), 'highest exposure').toBeLessThanOrEqual(mean(most) + 0.02);
   },
   'avalanche-official': (place) => {
-    const [level, region] = rawDanger(place);
+    const { level, region } = rawBulletin(place);
     const shown = session.avalanche.lookupAtPoint(place.lng, place.lat)!;
     expect(shown.regionId).toBe(region);
     expect(shown.maxLevel).toBe(level);
@@ -177,29 +188,51 @@ const REGIONS: Record<string, [group: string, region: string]> = {
 };
 const DANGER = ['no_rating', 'low', 'moderate', 'considerable', 'high', 'very_high'];
 
-/** Highest danger level that the untouched bulletin gives for the region of a place. */
-function rawDanger(place: Place): [level: number, region: string] {
+interface RawBounds {
+  elevation?: { lowerBound?: string; upperBound?: string };
+}
+interface RawBulletin {
+  regions: Array<{ regionID: string }>;
+  dangerRatings?: Array<RawBounds & { mainValue: string; validTimePeriod?: string }>;
+  avalancheProblems?: RawBounds[];
+}
+
+/** What the untouched bulletin says for the region of a place. */
+function rawBulletin(place: Place) {
   const [group, region] = REGIONS[place.name];
-  type Raw = { regions: Array<{ regionID: string }>; dangerRatings?: Array<{ mainValue: string }> };
-  const own = (bulletins[group] as Raw[]).filter((b) => b.regions.some((r) => r.regionID === region));
-  const last = own[own.length - 1];
-  return [Math.max(0, ...(last?.dangerRatings ?? []).map((r) => DANGER.indexOf(r.mainValue))), region];
+  const own = (bulletins[group] as RawBulletin[]).filter((b) => b.regions.some((r) => r.regionID === region));
+  const { dangerRatings = [], avalancheProblems = [] } = own[own.length - 1] ?? {};
+  const highest = (ratings: typeof dangerRatings) => Math.max(0, ...ratings.map((r) => DANGER.indexOf(r.mainValue)));
+  const metres = (bound: string) => (bound.toLowerCase() === 'treeline' ? 1900 : Number(bound));
+  const level = highest(dangerRatings);
+  /** Metres inside each height limit that the bulletin names for the highest danger, or else for its problems. */
+  const bounds: Array<(groundM: number) => number> = [];
+  const top = dangerRatings.filter((r) => highest([r]) === level && (r.elevation?.lowerBound || r.elevation?.upperBound));
+  for (const { elevation } of top.length ? top : avalancheProblems) {
+    const { lowerBound, upperBound } = elevation ?? {};
+    if (lowerBound) bounds.push((groundM) => groundM - metres(lowerBound));
+    if (upperBound) bounds.push((groundM) => metres(upperBound) - groundM);
+  }
+  if (bounds.length === 0) bounds.push(() => 0);
+  return { region, level, morning: highest(dangerRatings.filter((r) => r.validTimePeriod !== 'later')) || level, bounds };
 }
 
 /** What a layer draws at spots around a place, and the slope there. */
 async function slopesAt(id: 'slope' | 'avalanche-detail', place: Place) {
   const drawn = await readOverlay(id, session, place, 14, 12, 300);
-  const raw = await planeFits(place, 300);
+  const fits = await planeFits(place, 300);
+  const raw = fits.map((f) => f.slope);
   // Next to the edge of a terrain tile there is nothing to lay the plane through
   const known = raw.map((_, i) => i).filter((i) => !Number.isNaN(raw[i]));
   expect(known.length).toBeGreaterThan(raw.length * 0.9);
   const spots = spotsAround(place, 300);
   const danger = spots.map(([lng, lat]) => session.avalanche.lookupAtPoint(lng, lat)?.maxLevel ?? 0);
-  return { drawn: known.map((i) => drawn[i]), raw: known.map((i) => raw[i]), danger: known.map((i) => danger[i]) };
+  const [d, r, g, l] = [drawn, raw, fits.map((f) => f.height), danger].map((v) => known.map((i) => v[i]));
+  return { drawn: d, raw: r, ground: g, danger: l };
 }
 
-/** Slope at each spot from a plane laid through the 3 x 3 nearest terrain heights by least squares. */
-async function planeFits(place: Place, halfM: number): Promise<number[]> {
+/** Height and slope at each spot, the slope from a plane laid through the 3 x 3 nearest terrain heights by least squares. */
+async function planeFits(place: Place, halfM: number) {
   const z = 13;
   return Promise.all(
     spotsAround(place, halfM).map(async ([lng, lat]) => {
@@ -213,7 +246,8 @@ async function planeFits(place: Place, halfM: number): Promise<number[]> {
           south += (h * j) / 6;
         }
       }
-      return (Math.atan(Math.hypot(east, south) / metersPerPixelAtLat(lat, z, 512)) * 180) / Math.PI;
+      const slope = (Math.atan(Math.hypot(east, south) / metersPerPixelAtLat(lat, z, 512)) * 180) / Math.PI;
+      return { height: elevations[py * 512 + px], slope };
     })
   );
 }
