@@ -2,6 +2,9 @@ import { noteSliderMove } from './slider-activity';
 
 /** A finger that lands this close to the handle takes hold of it instead of moving it at once. */
 const TOUCH_GRAB_PX = 22;
+const MOUSE_GRAB_PX = 4;
+/** A tap this close to the centre of the handle counts as on it. */
+const TAP_ON_HANDLE_PX = 14;
 /** Sideways movement that tells a drag from the start of scrolling. */
 const DRAG_START_PX = 4;
 
@@ -77,7 +80,7 @@ export function attachTouchSlider(
     }
     const scale = scaleOf(input);
     const distance = e.clientX - thumbCenter(Number(input.value), scale);
-    const grabs = Math.abs(distance) <= (isMouse ? scale.thumbWidth / 2 : TOUCH_GRAB_PX);
+    const grabs = Math.abs(distance) <= (isMouse ? MOUSE_GRAB_PX : TOUCH_GRAB_PX);
     drag = {
       id: e.pointerId,
       startX: e.clientX,
@@ -108,7 +111,7 @@ export function attachTouchSlider(
     drag = null;
     // A tap next to the handle leads there. A press on the handle itself changes nothing.
     const isTap = !active && e.type === 'pointerup';
-    const beside = Math.abs(e.clientX - thumbCenter(Number(input.value), scale)) > scale.thumbWidth;
+    const beside = Math.abs(e.clientX - thumbCenter(Number(input.value), scale)) > TAP_ON_HANDLE_PX;
     if (isTap && beside) moveTo(e.clientX, scale);
     if (active || (isTap && beside)) input.dispatchEvent(new Event('change', { bubbles: true }));
   };
