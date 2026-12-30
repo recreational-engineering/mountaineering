@@ -44,6 +44,7 @@ import type {
   WeatherLayerId,
 } from '../types';
 import { Cloud3DLayer } from './cloud-3d-layer';
+import { CloudGroundLayer, type LoadDem } from './cloud-ground-layer';
 
 export interface MapControllerCallbacks {
   onMapClick: (lng: number, lat: number) => void;
@@ -149,6 +150,8 @@ export class MapController {
   private ready = false;
   private readyQueue: Array<() => void> = [];
   private readonly cloud3DLayer = new Cloud3DLayer();
+  private cloudGroundLayer: CloudGroundLayer | null = null;
+  private hasVideoGround = false;
   private desiredWeatherVersion = 1;
   private cloudVersion: number;
   private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
@@ -901,6 +904,42 @@ export class MapController {
     this.whenReady(() => this.syncWeatherSourceVersion('cloud'));
   }
 
+  /**
+   * For a video, the red and green ground is drawn on the graphics chip instead of being loaded as
+   * tiles for every frame. Both ways give the same picture.
+   */
+  beginVideoClouds(loadDem: LoadDem): void {
+    this.endVideoClouds();
+    const layer = new CloudGroundLayer(loadDem);
+    layer.setOpacity(this.map.getPaintProperty('layer-cloud', 'raster-opacity') as number);
+    this.map.addLayer(layer, 'layer-cloud');
+    this.map.setLayoutProperty('layer-cloud', 'visibility', 'none');
+    this.cloudGroundLayer = layer;
+  }
+
+  /** Resolves once the terrain below the clouds is there. After the first frame that is at once. */
+  async setVideoClouds(field: CloudField): Promise<void> {
+    const layer = this.cloudGroundLayer;
+    if (!layer) return;
+    this.cloud3DLayer.setField(field);
+    layer.setField(field);
+    if (this.hasVideoGround) return;
+    this.map.redraw();
+    for (let loading = layer.whenGroundLoaded(); loading; loading = layer.whenGroundLoaded()) {
+      await loading;
+      this.map.redraw();
+    }
+    this.hasVideoGround = true;
+  }
+
+  endVideoClouds(): void {
+    this.hasVideoGround = false;
+    if (!this.cloudGroundLayer) return;
+    this.map.removeLayer(this.cloudGroundLayer.id);
+    this.cloudGroundLayer = null;
+    this.map.setLayoutProperty('layer-cloud', 'visibility', 'visible');
+  }
+
   setSnowLabels(fc: GeoJsonFeatureCollection): void {
     this.setGeoJson('snow-labels', fc);
   }
@@ -1070,6 +1109,17 @@ export class MapController {
       this.map.setPixelRatio(previousRatio);
       this.map.resize();
     };
+  }
+
+  /** Draws the map as it is now, without waiting for tiles, and calls `draw` before the canvas is cleared. */
+  captureNow(draw: (canvas: HTMLCanvasElement, scale: number) => void): void {
+    const { map } = this;
+    const canvas = map.getCanvas();
+    map.redraw();
+    if (canvas.getContext('webgl2')?.isContextLost()) {
+      throw new Error('The browser stopped drawing the map. Please export again.');
+    }
+    draw(canvas, canvas.width / map.getContainer().clientWidth);
   }
 
   /**

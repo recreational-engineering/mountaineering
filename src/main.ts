@@ -1352,7 +1352,9 @@ function bootstrap(): void {
   });
   let videoGrids = currentGrids();
   let videoStepTime = '';
-  const showVideoMoment = async (moment: VideoMoment): Promise<string> => {
+  const showVideoMoment = async (
+    moment: VideoMoment
+  ): Promise<{ warning: string; settle: boolean }> => {
     const { from: step, to, t } = moment;
     const { base, refined, surface, clouds } = currentGrids();
     if (
@@ -1363,6 +1365,7 @@ function bootstrap(): void {
     ) {
       throw new Error('The forecast was updated while recording. Please export again.');
     }
+    const isFirst = videoStepTime === '';
     selectedDate = step.date;
     selectedHour = step.hour;
     const needsBulletin = layers['avalanche-detail'].visible || layers['avalanche-official'].visible;
@@ -1388,7 +1391,8 @@ function bootstrap(): void {
     renderSurfaceLayers(surfaceTime);
 
     // Avalanche danger is never interpolated: it changes when the bulletin does
-    if (layers['avalanche-detail'].visible && videoStepTime !== step.time) pushSlabsWorkerState();
+    const isNewHour = videoStepTime !== step.time;
+    if (layers['avalanche-detail'].visible && isNewHour) pushSlabsWorkerState();
     videoStepTime = step.time;
 
     if (base || refined) {
@@ -1413,22 +1417,21 @@ function bootstrap(): void {
           cloudStore.getField(base, to.time),
           t
         );
-        const { field, version } = cloudOverlay.show(clouds);
-        mapController.setCloudField(field, version);
+        await mapController.setVideoClouds(clouds);
       }
     }
 
-    const cached: string[] = [];
-    if (
-      (anyGridLayerVisible() && (base?.isCached || refined?.isCached)) ||
-      (visibleSurfaceLayers().length > 0 && surfaceStore.isServingExpired())
-    ) {
-      cached.push('forecast');
-    }
-    if (needsBulletin && layers['avalanche-official'].status === 'cached') {
-      cached.push('avalanche bulletin');
-    }
-    return cached.length > 0 ? `Saved ${cached.join(' and ')}, may be out of date` : '';
+    // Clouds change on the graphics chip. The other forecast layers are tiles that load for each frame.
+    const hasTiles =
+      visibleSurfaceLayers().length > 0 ||
+      GRID_LAYERS.some((w) => w !== 'cloud' && layers[w].visible);
+    return {
+      warning:
+        needsBulletin && layers['avalanche-official'].status === 'cached'
+          ? 'Saved avalanche bulletin, may be out of date'
+          : '',
+      settle: isFirst || hasTiles || (needsBulletin && isNewHour),
+    };
   };
 
   const toolsNav = topMount.querySelector<HTMLElement>('.top-tools')!;
@@ -1476,7 +1479,9 @@ function bootstrap(): void {
       const before = { date: selectedDate, hour: selectedHour };
       videoExporting = true;
       videoStepTime = '';
-      cloudOverlay.keepGround(true);
+      if (layers.cloud.visible) {
+        mapController.beginVideoClouds((z, x, y) => demCache.getTile(z, x, y));
+      }
       weatherProtocol.setKeepTerrain(true);
       try {
         return await renderVideo({
@@ -1491,7 +1496,7 @@ function bootstrap(): void {
         });
       } finally {
         videoExporting = false;
-        cloudOverlay.keepGround(false);
+        mapController.endVideoClouds();
         weatherProtocol.setKeepTerrain(false);
         void ensureSurfaceLoaded();
         void ensureCloudsLoaded();

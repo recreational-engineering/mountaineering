@@ -24,15 +24,11 @@ import {
   selectPatches,
   type CloudPatches,
 } from './cloud-3d-geometry';
+import { createProgram, glslFloat, glslNoiseMatrix, LATITUDE_GLSL } from './cloud-gl';
 import { buildNoiseMipmaps } from './cloud-noise';
 
-const f = (v: number) => v.toFixed(8);
-/** Rotation and scale from Mercator offsets to texture coordinates (column-major). */
-const noiseMatrix = ({ angle, perUnit }: (typeof NOISE_LAYERS)[number]) => {
-  const c = Math.cos(angle) * perUnit;
-  const s = Math.sin(angle) * perUnit;
-  return `mat2(${f(c)}, ${f(s)}, ${f(-s)}, ${f(c)})`;
-};
+const f = glslFloat;
+const noiseMatrix = glslNoiseMatrix;
 const S = CLOUD_SHAPE;
 const [WEST, SOUTH, EAST, NORTH] = ALPS_WEATHER_BBOX;
 
@@ -43,13 +39,7 @@ uniform sampler2D u_field;
 uniform vec2 u_offset;
 uniform bool u_edge_detail;
 uniform bool u_underside;
-
-const float PI = 3.14159265;
-
-float latitudeOf(float y) {
-  return atan(sinh(PI * (1.0 - 2.0 * (y + ${f(CLOUD_ORIGIN_Y)}))));
-}
-
+${LATITUDE_GLSL}
 // Noise value and its slope along x and y
 vec3 noiseAt(mat2 m, vec2 p) {
   vec2 uv = m * p + u_offset;
@@ -174,52 +164,6 @@ void main() {
   fragColor = vec4(color * alpha, alpha); // Premultiplied, as MapLibre expects
 }
 `;
-
-function compileShader(
-  gl: WebGL2RenderingContext,
-  type: number,
-  src: string
-): WebGLShader | null {
-  const shader = gl.createShader(type);
-  if (!shader) return null;
-  gl.shaderSource(shader, src);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    console.warn('[cloud-3d] shader compile error:', gl.getShaderInfoLog(shader));
-    gl.deleteShader(shader);
-    return null;
-  }
-  return shader;
-}
-
-function createProgram(
-  gl: WebGL2RenderingContext
-): WebGLProgram | null {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
-  if (!vs || !fs) {
-    if (vs) gl.deleteShader(vs);
-    if (fs) gl.deleteShader(fs);
-    return null;
-  }
-  const prog = gl.createProgram();
-  if (!prog) {
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    return null;
-  }
-  gl.attachShader(prog, vs);
-  gl.attachShader(prog, fs);
-  gl.linkProgram(prog);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    console.warn('[cloud-3d] program link error:', gl.getProgramInfoLog(prog));
-    gl.deleteProgram(prog);
-    return null;
-  }
-  return prog;
-}
 
 /**
  * Computes `M_rtc = M * Translate(originX, originY, 0)` in Float64 before narrowing
@@ -389,7 +333,7 @@ export class Cloud3DLayer implements CustomLayerInterface {
 
   private initGpu(gl: WebGL2RenderingContext): boolean {
     if (this.program && this.gpu) return true;
-    this.program ??= createProgram(gl);
+    this.program ??= createProgram(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC, 'cloud-3d');
     if (!this.program) return false;
     for (const name of UNIFORMS) this.uniforms[name] = gl.getUniformLocation(this.program, name);
     this.attributes = {

@@ -9,6 +9,8 @@ const CLOCK_H = 104;
 const LEGEND_H = 78;
 const BRAND_H = 92;
 const FOOT_LINE_H = 24;
+const PROGRESS_H = 8;
+const BACKGROUND = '#0f1114';
 const FONT = "Inter, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
 export interface GradientStop {
@@ -26,13 +28,11 @@ export function parseLegendGradient(css: string): GradientStop[] {
   return stops;
 }
 
-/** Safety and accuracy notes below the legend. Data credits are left out on request of the owner. */
+/** Safety notes below the legend. Data credits and the interpolation note are left out on request of the owner. */
 export function buildVideoNotes(layers: LayerId[]): string[] {
-  const notes = ['Interpolated between hourly forecasts. Planning aid only.'];
-  if (layers.some((id) => id === 'avalanche-detail' || id === 'avalanche-official')) {
-    notes.push('Latest avalanche bulletin available for each day. Green ≠ safe.');
-  }
-  return notes;
+  return layers.some((id) => id === 'avalanche-detail' || id === 'avalanche-official')
+    ? ['Latest avalanche bulletin available for each day. Green ≠ safe.']
+    : [];
 }
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
@@ -73,21 +73,30 @@ export interface SquareCrop {
 /** Draws the square map view with the date, time, legends and app name attached below it. */
 export class VideoComposer {
   readonly canvas: HTMLCanvasElement;
+  private readonly out: CanvasRenderingContext2D;
+  /** Everything below the map. Drawn once, except the clock, and copied into each frame. */
+  private readonly panel: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
+  private clockKey = '';
   private readonly legends: LayerLegendSpec[];
   private readonly footLines: string[];
 
   constructor(layers: LayerId[], notes: string[]) {
     this.canvas = document.createElement('canvas');
-    this.canvas.width = VIDEO_WIDTH;
-    this.ctx = this.canvas.getContext('2d', { alpha: false })!;
+    this.panel = document.createElement('canvas');
+    this.canvas.width = this.panel.width = VIDEO_WIDTH;
+    this.out = this.canvas.getContext('2d', { alpha: false })!;
+    this.ctx = this.panel.getContext('2d', { alpha: false })!;
     this.legends = layers.map((id) => LAYER_LEGENDS[id]);
     this.ctx.font = `500 17px ${FONT}`;
     this.footLines = notes.flatMap((c) => wrap(this.ctx, c, VIDEO_WIDTH - 2 * PAD));
-    const panelH =
-      CLOCK_H + this.legends.length * LEGEND_H + BRAND_H + this.footLines.length * FOOT_LINE_H + 24;
+    // Without notes, the space below the logo equals the side margin
+    const footH = this.footLines.length > 0 ? this.footLines.length * FOOT_LINE_H + 24 : 14;
+    const panelH = CLOCK_H + this.legends.length * LEGEND_H + BRAND_H + footH;
     // Video encoders need even dimensions
-    this.canvas.height = VIDEO_WIDTH + panelH + (panelH % 2);
+    this.panel.height = panelH + (panelH % 2);
+    this.canvas.height = VIDEO_WIDTH + this.panel.height;
+    this.drawPanel();
   }
 
   draw(
@@ -97,35 +106,26 @@ export class VideoComposer {
     progress01: number,
     warning = ''
   ): void {
-    const { ctx, canvas } = this;
+    this.drawClock(step, warning);
+    const { out } = this;
     const W = VIDEO_WIDTH;
-    ctx.fillStyle = '#0f1114';
-    ctx.fillRect(0, 0, W, canvas.height);
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(map, crop.x, crop.y, crop.size, crop.size, 0, 0, W, W);
+    out.fillStyle = BACKGROUND;
+    out.fillRect(0, 0, W, W);
+    out.imageSmoothingQuality = 'high';
+    out.drawImage(map, crop.x, crop.y, crop.size, crop.size, 0, 0, W, W);
+    out.drawImage(this.panel, 0, W);
+    out.fillStyle = '#2f343b';
+    out.fillRect(0, W, W, PROGRESS_H);
+    out.fillStyle = '#f4f5f7';
+    out.fillRect(0, W, Math.round(W * Math.max(0, Math.min(1, progress01))), PROGRESS_H);
+  }
 
-    ctx.fillStyle = '#2f343b';
-    ctx.fillRect(0, W, W, 8);
-    ctx.fillStyle = '#f4f5f7';
-    ctx.fillRect(0, W, Math.round(W * Math.max(0, Math.min(1, progress01))), 8);
-
-    const clock = formatVideoClock(step);
+  private drawPanel(): void {
+    const { ctx, panel } = this;
+    ctx.fillStyle = BACKGROUND;
+    ctx.fillRect(0, 0, VIDEO_WIDTH, panel.height);
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#f4f5f7';
-    ctx.textAlign = 'left';
-    ctx.font = `600 38px ${FONT}`;
-    ctx.fillText(clock.date, PAD, W + (warning ? 46 : 60), W - 2 * PAD - 200);
-    if (warning) {
-      ctx.fillStyle = '#fbbf24';
-      ctx.font = `600 21px ${FONT}`;
-      ctx.fillText(warning, PAD, W + 84, W - 2 * PAD - 200);
-      ctx.fillStyle = '#f4f5f7';
-    }
-    ctx.textAlign = 'right';
-    ctx.font = `700 56px ${FONT}`;
-    ctx.fillText(clock.time, W - PAD, W + 60);
-
-    let y = W + CLOCK_H;
+    let y = CLOCK_H;
     for (const spec of this.legends) {
       this.drawLegend(spec, y);
       y += LEGEND_H;
@@ -138,9 +138,34 @@ export class VideoComposer {
     ctx.fillStyle = '#8f97a2';
     y += FOOT_LINE_H / 2 + 6;
     for (const line of this.footLines) {
-      ctx.fillText(line, PAD, y, W - 2 * PAD);
+      ctx.fillText(line, PAD, y, VIDEO_WIDTH - 2 * PAD);
       y += FOOT_LINE_H;
     }
+  }
+
+  /** Text is slow to draw, so the clock is only redrawn when its reading changes. */
+  private drawClock(step: VideoStep, warning: string): void {
+    const key = `${step.time}|${warning}`;
+    if (key === this.clockKey) return;
+    this.clockKey = key;
+    const { ctx } = this;
+    const W = VIDEO_WIDTH;
+    ctx.fillStyle = BACKGROUND;
+    ctx.fillRect(0, 0, W, CLOCK_H);
+    const clock = formatVideoClock(step);
+    ctx.fillStyle = '#f4f5f7';
+    ctx.textAlign = 'left';
+    ctx.font = `600 38px ${FONT}`;
+    ctx.fillText(clock.date, PAD, warning ? 46 : 60, W - 2 * PAD - 200);
+    if (warning) {
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = `600 21px ${FONT}`;
+      ctx.fillText(warning, PAD, 84, W - 2 * PAD - 200);
+      ctx.fillStyle = '#f4f5f7';
+    }
+    ctx.textAlign = 'right';
+    ctx.font = `700 56px ${FONT}`;
+    ctx.fillText(clock.time, W - PAD, 60);
   }
 
   private drawBrand(y: number): void {

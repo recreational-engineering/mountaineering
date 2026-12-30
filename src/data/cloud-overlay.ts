@@ -148,15 +148,10 @@ interface TileGround {
   light: Float32Array;
 }
 
-/** Two megabytes each. */
-const MAX_KEPT_GROUND_TILES = 32;
-
 /** Serves the ground overlay as clouds:// tiles and holds the clouds that are shown. */
 export class CloudOverlayManager {
   private field: CloudField | null = null;
   private version = 0;
-  /** Ground altitude and light per tile, kept only while a video redraws the same view. */
-  private ground: Map<string, Promise<TileGround>> | null = null;
 
   constructor(private readonly demCache: DemTileCache) {}
 
@@ -164,33 +159,13 @@ export class CloudOverlayManager {
     return this.version;
   }
 
-  /** Turn on while the view stands still and only the clouds change, to skip repeated work. */
-  keepGround(on: boolean): void {
-    this.ground = on ? new Map() : null;
-  }
-
-  private async loadGround(z: number, x: number, y: number, signal?: AbortSignal): Promise<TileGround> {
+  private async loadGround(z: number, x: number, y: number, signal: AbortSignal): Promise<TileGround> {
     const up = Math.max(0, z - DEM_MAX_ZOOM);
     const dem = await this.demCache.getTile(z - up, x >> up, y >> up, signal);
     return {
       groundM: resampleDem(dem, dem.elevations, z, x, y, CLOUD_TILE_SIZE),
       light: resampleDem(dem, reliefLight(dem), z, x, y, CLOUD_TILE_SIZE),
     };
-  }
-
-  private getGround(z: number, x: number, y: number, signal: AbortSignal): Promise<TileGround> {
-    const store = this.ground;
-    if (!store) return this.loadGround(z, x, y, signal);
-    const key = `${z}/${x}/${y}`;
-    const kept = store.get(key);
-    if (kept) return kept;
-    // Shared by later frames, so one frame's abort signal must not end it
-    const load = this.loadGround(z, x, y);
-    if (store.size < MAX_KEPT_GROUND_TILES) {
-      store.set(key, load);
-      load.catch(() => store.delete(key));
-    }
-    return load;
   }
 
   /** A new version only for another field, so showing the same clouds again reloads no tile. */
@@ -228,7 +203,7 @@ export class CloudOverlayManager {
     let groundM: Float32Array | null = null;
     let light: Float32Array | null = null;
     try {
-      ({ groundM, light } = await this.getGround(z, x, y, signal));
+      ({ groundM, light } = await this.loadGround(z, x, y, signal));
     } catch (err) {
       if (signal.aborted) throw err;
       // No ground data: the overlay stays usable and treats every cloud as above the ground

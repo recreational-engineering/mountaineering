@@ -96,11 +96,13 @@ describe('video legend and notes', () => {
     }
   });
 
-  it('keeps the safety notes and leaves out data credits', () => {
-    const plain = buildVideoNotes(['wind']).join(' ');
-    expect(plain).toContain('Planning aid only');
-    expect(plain).not.toMatch(/©|OpenStreetMap|Open-Meteo/);
-    expect(plain).not.toContain('bulletin');
-    expect(buildVideoNotes(['avalanche-detail']).join(' ')).toContain('Green ≠ safe');
+  it('shows a note only with avalanche layers, and no data credits', () => {
+    expect(buildVideoNotes(['cloud', 'wind'])).toEqual([]);
+    for (const id of ['avalanche-detail', 'avalanche-official'] as LayerId[]) {
+      const notes = buildVideoNotes(['wind', id]);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain('Green ≠ safe');
+      expect(notes[0]).not.toMatch(/©|OpenStreetMap|Open-Meteo|Interpolated/);
+    }
   });
 });
