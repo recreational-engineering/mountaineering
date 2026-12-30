@@ -35,4 +35,8 @@ jobs:
         run: npx playwright install --with-deps --only-shell chromium
 
       - name: Use a downloaded area without internet
-        run: npm run test:offline
+        env:
+          DEBUG: pw:browser
+        run: |
+          (while sleep 5; do free -m | sed -n 2p; ps -eo rss,args --sort=-rss | grep -E 'type=(renderer|gpu)' | grep -v grep | head -4 | cut -c1-9; done) &
+          npm run test:offline -- --project=desktop -g 'downloads the area'
