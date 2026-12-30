@@ -92,3 +92,23 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  refresh-test-data:
+    if: github.event_name == 'schedule'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Get the last checked forecast
+        uses: actions/cache/restore@v4
+        with:
+          path: forecast
+          key: forecast-${{ hashFiles('scripts/build-forecast-files.py') }}-${{ github.run_id }}
+          restore-keys: forecast-${{ hashFiles('scripts/build-forecast-files.py') }}-
+
+      - name: Refresh the test data after a month without commits
+        run: bash scripts/refresh-test-data.sh
