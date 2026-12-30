@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { computeGridViewportRange, WeatherService } from '../data/weather-grid';
-import { DemTileCache } from '../data/dem';
-import { SurfaceWeatherStore } from '../data/surface-weather';
 import {
   renderWeatherTileRgba,
   WeatherProtocolManager,
@@ -197,7 +195,7 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
   });
 
   it('WeatherProtocolManager increments version only when grid or hour changes', () => {
-    const mgr = new WeatherProtocolManager(new SurfaceWeatherStore(), new DemTileCache());
+    const mgr = new WeatherProtocolManager();
     const grid = makeUniformGrid('base', ALPS_WEATHER_BBOX, { wind: 20 });
 
     const v1 = mgr.updateState(grid, null, 0);

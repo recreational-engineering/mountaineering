@@ -5,17 +5,23 @@ import {
   type Rgba,
 } from '../config/scales';
 import { metersPerPixelAtLat, tileYToLat, type DemTile } from './dem';
-import { LAPSE_C_PER_M, type SurfaceLayerId, type SurfaceWeatherStore } from './surface-weather';
+import {
+  DAY_STEPS,
+  LAPSE_C_PER_M,
+  type SurfaceLayerId,
+  type SurfaceWeatherStore,
+} from './surface-weather';
 
 export const SURFACE_TILE_SIZE = 256;
 /** At zoom 15 a 256 px tile resolves ~3 m, the detail of the 512 px zoom 14 terrain. */
 export const SURFACE_MAX_ZOOM = 15;
 const DEM_MAX_ZOOM = 14;
-/** Forecast points are ~1 km apart or more, so evaluating the field every ~250 m loses nothing. */
-const FIELD_SPACING_M = 250;
-const WIND_MESH_MAX_STEP = 4;
+/** Forecast points are ~1 km apart or more, so evaluating the field every ~125 m loses nothing. */
+const FIELD_SPACING_M = 125;
 /** Distance over which terrain is judged windward, sheltered, ridge or hollow. */
-const WIND_TERRAIN_SCALE_M = 150;
+export const WIND_TERRAIN_SCALE_M = 150;
+/** Every how many pixels the legend looks for the lowest and highest value. */
+const STATS_STEP = 4;
 /** Blocks per tile edge for the min/max shown in the legend. */
 export const STATS_BLOCKS = 8;
 
@@ -124,6 +130,11 @@ export async function loadTerrainWindow(
   throw lastError ?? new Error(`No terrain for ${z}/${x}/${y}`);
 }
 
+/** Distance in pixels to the terrain that a pixel is compared with. */
+export function windReachPixels(t: TerrainWindow): number {
+  return Math.min(t.halo, Math.max(1, Math.round(WIND_TERRAIN_SCALE_M / t.metersPerPixel)));
+}
+
 /**
  * Terrain weighting of wind speed after Liston & Elder (2006), "A Meteorological
  * Distribution System for High-Resolution Terrestrial Modeling (MicroMet)":
@@ -138,7 +149,7 @@ export function windTerrainFactor(
   windFromDeg: number
 ): number {
   const width = t.size + t.halo * 2;
-  const d = Math.min(t.halo, Math.max(1, Math.round(WIND_TERRAIN_SCALE_M / t.metersPerPixel)));
+  const d = windReachPixels(t);
   const cx = px + t.halo;
   const cy = py + t.halo;
   const e = (dx: number, dy: number) => t.elevations[(cy + dy * d) * width + cx + dx * d];
@@ -167,153 +178,188 @@ export function windTerrainFactor(
   return 1 + 0.58 * half(riseAlongWind / 2) + 0.42 * half(curvature * 2);
 }
 
-interface ColorTable {
+export interface ColorTable {
   min: number;
   scale: number;
   rgba: Uint8ClampedArray;
 }
 
-const TABLE_SIZE = 4096;
+export const COLOR_TABLE_SIZE = 4096;
 
 function buildTable(min: number, max: number, colorFn: (v: number) => Rgba): ColorTable {
-  const rgba = new Uint8ClampedArray(TABLE_SIZE * 4);
-  for (let i = 0; i < TABLE_SIZE; i++) {
-    rgba.set(colorFn(min + ((max - min) * i) / (TABLE_SIZE - 1)), i * 4);
+  const rgba = new Uint8ClampedArray(COLOR_TABLE_SIZE * 4);
+  for (let i = 0; i < COLOR_TABLE_SIZE; i++) {
+    rgba.set(colorFn(min + ((max - min) * i) / (COLOR_TABLE_SIZE - 1)), i * 4);
   }
-  return { min, scale: (TABLE_SIZE - 1) / (max - min), rgba };
+  return { min, scale: (COLOR_TABLE_SIZE - 1) / (max - min), rgba };
 }
 
-const COLOR_TABLES: Record<SurfaceLayerId, ColorTable> = {
+export const COLOR_TABLES: Record<SurfaceLayerId, ColorTable> = {
   temp: buildTable(-20, 30, groundTempToRgba),
   wind: buildTable(0, 100, windSpeedToRgba),
   precip: buildTable(0, 20, precipitationToRgba),
 };
 
-export interface SurfaceTile {
-  rgba: Uint8ClampedArray<ArrayBuffer>;
-  /** Shown value per pixel (degC, km/h or mm/h); NaN where there is no forecast. */
+/**
+ * The forecast of one tile for a whole day, on a mesh of points `fieldStep` pixels apart. All that is
+ * left to do for a moment of the day is to blend two steps and add the terrain, see `surfaceValueAt`.
+ */
+export interface SurfaceDay {
+  layer: SurfaceLayerId;
+  date: string;
+  size: number;
+  fieldStep: number;
+  /** Mesh points per edge. */
+  pts: number;
+  /** Per step, then row, then column. NaN where there is no forecast. */
   values: Float32Array;
+  /** East and north part of where the wind comes from, in the same order. Only for wind. */
+  windFrom: Float32Array | null;
+}
+
+export function buildSurfaceDay(params: {
+  layer: SurfaceLayerId;
+  z: number;
+  x: number;
+  y: number;
+  date: string;
+  store: Pick<SurfaceWeatherStore, 'daySampler'>;
+  size?: number;
+}): SurfaceDay {
+  const { layer, z, x, y, date, store, size = SURFACE_TILE_SIZE } = params;
+  const metersPerPixel = metersPerPixelAtLat(tileYToLat(y + 0.5, z), z, size);
+  const fieldStep = Math.max(
+    4,
+    Math.min(32, 2 ** Math.floor(Math.log2(FIELD_SPACING_M / metersPerPixel)))
+  );
+  const pts = Math.ceil(size / fieldStep) + 1;
+  const values = new Float32Array(pts * pts * DAY_STEPS);
+  const windFrom = layer === 'wind' ? new Float32Array(pts * pts * DAY_STEPS * 2) : null;
+  const sampler = store.daySampler(layer, date);
+  const n = 2 ** z;
+  for (let j = 0; j < pts; j++) {
+    const lat = tileYToLat(y + (j * fieldStep) / size, z);
+    for (let i = 0; i < pts; i++) {
+      const lng = ((x + (i * fieldStep) / size) / n) * 360 - 180;
+      const day = sampler.values(lng, lat);
+      const wind = windFrom && sampler.windFrom(lng, lat);
+      for (let h = 0; h < DAY_STEPS; h++) {
+        const at = (h * pts + j) * pts + i;
+        values[at] = day[h];
+        if (windFrom && wind) {
+          windFrom[at * 2] = wind[h * 2];
+          windFrom[at * 2 + 1] = wind[h * 2 + 1];
+        }
+      }
+    }
+  }
+  return { layer, date, size, fieldStep, pts, values, windFrom };
+}
+
+/** Position in a day (0 to 24 hours) of a time ("YYYY-MM-DDTHH:MM", with seconds or not). */
+export function hourOfDay(time: string): number {
+  return Number(time.slice(11, 13)) + Number(time.slice(14, 16)) / 60 + (Number(time.slice(17, 19)) || 0) / 3600;
+}
+
+/**
+ * Shown value (degC, km/h or mm/h) of a pixel at a moment of the day; NaN where there is no forecast.
+ * The shader in `surface-ground-layer.ts` uses the same formula. Keep the two alike.
+ */
+export function surfaceValueAt(
+  day: SurfaceDay,
+  terrain: TerrainWindow | null,
+  hour: number,
+  px: number,
+  py: number
+): number {
+  const { layer, fieldStep, pts, values, windFrom } = day;
+  const h0 = Math.floor(hour);
+  const t = hour - h0;
+  const fi = (px + 0.5) / fieldStep;
+  const fj = (py + 0.5) / fieldStep;
+  const i0 = Math.floor(fi);
+  const j0 = Math.floor(fj);
+  const tx = fi - i0;
+  const ty = fj - j0;
+  const read = (data: Float32Array, parts: number, part: number, h: number) => {
+    const a = (h * pts + j0) * pts + i0;
+    const v = (point: number) => data[point * parts + part];
+    return (v(a) * (1 - tx) + v(a + 1) * tx) * (1 - ty) + (v(a + pts) * (1 - tx) + v(a + pts + 1) * tx) * ty;
+  };
+  const blend = (data: Float32Array, parts = 1, part = 0) => {
+    const v = read(data, parts, part, h0);
+    return t === 0 ? v : v * (1 - t) + read(data, parts, part, h0 + 1) * t;
+  };
+
+  const v = blend(values);
+  if (layer === 'temp') {
+    if (!terrain) return NaN;
+    return v - LAPSE_C_PER_M * terrain.elevations[(py + terrain.halo) * (terrain.size + 2 * terrain.halo) + px + terrain.halo];
+  }
+  if (!windFrom || !terrain) return v;
+  const deg = (Math.atan2(blend(windFrom, 2, 0), blend(windFrom, 2, 1)) * 180) / Math.PI;
+  return Number.isNaN(deg) ? v : v * windTerrainFactor(terrain, px, py, deg);
+}
+
+export interface SurfaceRange {
   /** Min and max per block (STATS_BLOCKS x STATS_BLOCKS), row-major from the north-west. */
   blockMin: Float32Array;
   blockMax: Float32Array;
-  hasVisible: boolean;
 }
 
-/** Renders one Web Mercator tile from the forecast store and its terrain window. */
+/** The lowest and highest values in each part of a tile. */
+export function surfaceRange(
+  day: SurfaceDay,
+  terrain: TerrainWindow | null,
+  hour: number,
+  step = STATS_STEP
+): SurfaceRange {
+  const blockMin = new Float32Array(STATS_BLOCKS * STATS_BLOCKS).fill(Infinity);
+  const blockMax = new Float32Array(STATS_BLOCKS * STATS_BLOCKS).fill(-Infinity);
+  for (let py = 0; py < day.size; py += step) {
+    for (let px = 0; px < day.size; px += step) {
+      const v = surfaceValueAt(day, terrain, hour, px, py);
+      if (Number.isNaN(v)) continue;
+      const b =
+        Math.floor((py * STATS_BLOCKS) / day.size) * STATS_BLOCKS + Math.floor((px * STATS_BLOCKS) / day.size);
+      if (v < blockMin[b]) blockMin[b] = v;
+      if (v > blockMax[b]) blockMax[b] = v;
+    }
+  }
+  return { blockMin, blockMax };
+}
+
+export interface SurfaceTile {
+  rgba: Uint8ClampedArray<ArrayBuffer>;
+  /** Shown value per pixel; NaN where there is no forecast. */
+  values: Float32Array;
+}
+
+/** One Web Mercator tile the way the GPU draws it. The tests check accuracy and detail on it. */
 export function renderSurfaceTile(params: {
   layer: SurfaceLayerId;
   z: number;
   x: number;
   y: number;
   time: string;
-  store: Pick<SurfaceWeatherStore, 'sample' | 'sampleWindFromDeg'>;
+  store: Pick<SurfaceWeatherStore, 'daySampler'>;
   terrain: TerrainWindow | null;
-  size?: number;
 }): SurfaceTile {
-  const { layer, z, x, y, time, store, terrain, size = SURFACE_TILE_SIZE } = params;
-  const metersPerPixel = metersPerPixelAtLat(tileYToLat(y + 0.5, z), z, size);
-  const fieldStep = Math.max(
-    4,
-    Math.min(32, 2 ** Math.floor(Math.log2(FIELD_SPACING_M / metersPerPixel)))
-  );
-  const cells = Math.ceil(size / fieldStep);
-  const pts = cells + 1;
-  const field = new Float32Array(pts * pts);
-
-  const n = 2 ** z;
-  for (let j = 0; j < pts; j++) {
-    const lat = tileYToLat(y + (j * fieldStep) / size, z);
-    for (let i = 0; i < pts; i++) {
-      const lng = ((x + (i * fieldStep) / size) / n) * 360 - 180;
-      const s = store.sample(layer, lng, lat, time);
-      field[j * pts + i] = s ? s.value : NaN;
-    }
-  }
-
-  // Coarse zooms need every pixel; zoomed in, a few pixels are still far below 150 m
-  const windStep = terrain
-    ? Math.max(1, Math.min(WIND_MESH_MAX_STEP, Math.floor(75 / terrain.metersPerPixel)))
-    : 1;
-  let windFrom: Float32Array | null = null;
-  if (layer === 'wind' && terrain) {
-    windFrom = new Float32Array(pts * pts);
-    for (let j = 0; j < pts; j++) {
-      const lat = tileYToLat(y + (j * fieldStep) / size, z);
-      for (let i = 0; i < pts; i++) {
-        const lng = ((x + (i * fieldStep) / size) / n) * 360 - 180;
-        windFrom[j * pts + i] = store.sampleWindFromDeg(lng, lat, time) ?? NaN;
-      }
-    }
-  }
-
+  const { time, terrain, ...tile } = params;
+  const day = buildSurfaceDay({ ...tile, date: time.slice(0, 10) });
+  const hour = hourOfDay(time);
+  const { size } = day;
+  const table = COLOR_TABLES[params.layer];
   const rgba = new Uint8ClampedArray(size * size * 4);
   const values = new Float32Array(size * size);
-  const blockMin = new Float32Array(STATS_BLOCKS * STATS_BLOCKS).fill(Infinity);
-  const blockMax = new Float32Array(STATS_BLOCKS * STATS_BLOCKS).fill(-Infinity);
-  const table = COLOR_TABLES[layer];
-  let hasVisible = false;
-
-  // Wind weighting on its own mesh, interpolated between mesh points
-  let windMesh: Float32Array | null = null;
-  const meshPts = Math.floor((size - 1) / windStep) + 2;
-  if (windFrom && terrain) {
-    windMesh = new Float32Array(meshPts * meshPts);
-    for (let j = 0; j < meshPts; j++) {
-      const py = Math.min(size - 1, j * windStep);
-      for (let i = 0; i < meshPts; i++) {
-        const px = Math.min(size - 1, i * windStep);
-        const from =
-          windFrom[Math.round(py / fieldStep) * pts + Math.round(px / fieldStep)];
-        windMesh[j * meshPts + i] = Number.isNaN(from)
-          ? 1
-          : windTerrainFactor(terrain, px, py, from);
-      }
-    }
-  }
-
   for (let py = 0; py < size; py++) {
-    const fj = (py + 0.5) / fieldStep;
-    const j0 = Math.floor(fj);
-    const ty = fj - j0;
-    const blockRow = Math.floor((py * STATS_BLOCKS) / size) * STATS_BLOCKS;
     for (let px = 0; px < size; px++) {
-      const fi = (px + 0.5) / fieldStep;
-      const i0 = Math.floor(fi);
-      const tx = fi - i0;
-      const a = j0 * pts + i0;
-      let v =
-        (field[a] * (1 - tx) + field[a + 1] * tx) * (1 - ty) +
-        (field[a + pts] * (1 - tx) + field[a + pts + 1] * tx) * ty;
-
-      if (layer === 'temp') {
-        v = terrain ? v - LAPSE_C_PER_M * terrain.elevations[py * size + px] : NaN;
-      } else if (windMesh) {
-        const mi = Math.floor(px / windStep);
-        const mj = Math.floor(py / windStep);
-        const mx = px / windStep - mi;
-        const my = py / windStep - mj;
-        const m = mj * meshPts + mi;
-        v *=
-          (windMesh[m] * (1 - mx) + windMesh[m + 1] * mx) * (1 - my) +
-          (windMesh[m + meshPts] * (1 - mx) + windMesh[m + meshPts + 1] * mx) * my;
-      }
-
       const p = py * size + px;
-      values[p] = v;
+      const v = (values[p] = surfaceValueAt(day, terrain, hour, px, py));
       if (Number.isNaN(v)) continue;
-
-      const c = Math.max(0, Math.min(TABLE_SIZE - 1, Math.round((v - table.min) * table.scale))) * 4;
-      rgba[p * 4] = table.rgba[c];
-      rgba[p * 4 + 1] = table.rgba[c + 1];
-      rgba[p * 4 + 2] = table.rgba[c + 2];
-      rgba[p * 4 + 3] = table.rgba[c + 3];
-      hasVisible = true;
-
-      const b = blockRow + Math.floor((px * STATS_BLOCKS) / size);
-      if (v < blockMin[b]) blockMin[b] = v;
-      if (v > blockMax[b]) blockMax[b] = v;
+      const c = Math.max(0, Math.min(COLOR_TABLE_SIZE - 1, Math.round((v - table.min) * table.scale))) * 4;
+      rgba.set(table.rgba.subarray(c, c + 4), p * 4);
     }
   }
-
-  return { rgba, values, blockMin, blockMax, hasVisible };
+  return { rgba, values };
 }

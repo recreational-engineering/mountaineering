@@ -68,8 +68,12 @@ function createController(basemap: 'topo' | 'satellite', season: 'summer' | 'win
   const controller = new MapController(
     { querySelector: () => null } as unknown as HTMLElement,
     new TerrainProtocolManager(dem),
-    new WeatherProtocolManager(new SurfaceWeatherStore(), new DemTileCache()),
-    (z, x, y) => dem.getTile(z, x, y),
+    new WeatherProtocolManager(),
+    {
+      store: new SurfaceWeatherStore(),
+      loadDem: (z, x, y) => dem.getTile(z, x, y),
+      turn: () => Promise.resolve(),
+    },
     { lng: 11.4, lat: 47.27, zoom: 11, pitch: 44, bearing: 0, is3D: false, basemap, season, hillshade: true },
     { onMapClick: () => {}, onViewChange: () => {} }
   );

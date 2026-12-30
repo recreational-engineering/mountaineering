@@ -76,8 +76,12 @@ describe('MapController cloud layer', () => {
     controller = new MapController(
       { querySelector: () => null } as unknown as HTMLElement,
       new TerrainProtocolManager(demCache),
-      new WeatherProtocolManager(new SurfaceWeatherStore(), new DemTileCache()),
-      (z, x, y) => demCache.getTile(z, x, y),
+      new WeatherProtocolManager(),
+      {
+        store: new SurfaceWeatherStore(),
+        loadDem: (z, x, y) => demCache.getTile(z, x, y),
+        turn: () => Promise.resolve(),
+      },
       {
         lng: 11.4,
         lat: 47.27,
@@ -97,12 +101,15 @@ describe('MapController cloud layer', () => {
 
   it('lays the ground overlay below the slope layer and the 3D clouds below the labels', () => {
     expect(fake.layers).toEqual([
-      ['cloud-drape-split', 'layer-slope'],
+      ['overlay-drape-split', 'layer-slope'],
+      ['layer-temp', 'layer-slope'],
+      ['layer-precip', 'layer-slope'],
+      ['layer-wind', 'layer-slope'],
       ['layer-cloud', 'layer-slope'],
       ['layer-cloud-3d', 'alps-peak-labels'],
     ]);
     const ids = fake.style!.layers.map((l) => l.id);
-    expect(ids.indexOf('layer-slope')).toBe(ids.indexOf('layer-wind') + 1);
+    expect(ids.indexOf('layer-slope')).toBe(ids.indexOf('layer-snow-quality') + 1);
     expect(fake.layout['layer-cloud']).toBe('none');
   });
 
