@@ -232,6 +232,8 @@ export class MapController {
 
     const style: StyleSpecification = {
       version: 8,
+      // An opacity slider sets the value itself. Fading to each one would only draw more pictures
+      transition: { duration: 0, delay: 0 },
       name: 'MOUNTAINEERING Alps',
       glyphs: glyphsUrl(),
       sources: {

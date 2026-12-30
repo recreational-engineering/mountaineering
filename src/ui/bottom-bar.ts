@@ -6,11 +6,12 @@ import {
 import type { LayerId } from '../types';
 import { escapeHtml } from '../utils/html';
 import { formatSliderTime, HourScrubber, LAST_HOUR } from './hour-scrubber';
+import { attachTouchSlider } from './touch-slider';
 
 export interface BottomBarCallbacks {
   onDateChange: (dateStr: string) => void;
-  /** Always a full hour. `isDragging` tells that more changes may follow right away. */
-  onHourChange: (hour: number, isDragging: boolean) => void;
+  /** Always a full hour. More changes may follow right away while the slider is dragged. */
+  onHourChange: (hour: number) => void;
   /** Once per animation frame while `getPosition` moves between the hours. */
   onPositionChange: () => void;
 }
@@ -107,6 +108,7 @@ export class BottomBar {
   private dates: string[] = [];
   private dateIndex = 0;
   private continuous = false;
+  private shownDateLabel = '';
   private frame: number | null = null;
   private readonly scrubber = new HourScrubber(
     12,
@@ -127,7 +129,9 @@ export class BottomBar {
         <button type="button" class="date-arrow-btn" id="date-next-btn" aria-label="Next day" title="Next day">&#8250;</button>
       </div>
       <div class="time-slider-wrap">
-        <input type="range" id="time-hour-slider" class="time-slider" min="0" max="${LAST_HOUR}" step="1" value="12" aria-label="Time of day" />
+        <div class="slider-hit" id="time-hour-hit">
+          <input type="range" id="time-hour-slider" class="time-slider" min="0" max="${LAST_HOUR}" step="any" value="12" aria-label="Time of day" />
+        </div>
         <span class="time-display" id="time-hour-display">12:00</span>
       </div>
     `;
@@ -156,34 +160,31 @@ export class BottomBar {
 
     this.timeSlider.addEventListener('input', () => {
       const value = Number(this.timeSlider.value);
-      this.move(() => {
-        if (this.continuous) this.scrubber.drag(value, performance.now());
-        else this.scrubber.jumpTo(value);
-      });
+      this.move(() => this.scrubber.drag(value, performance.now()));
     });
     const release = () => {
       if (this.scrubber.isDragging) this.move(() => this.scrubber.release(performance.now()));
     };
-    // Not every browser sends all of these, and the pointer may be let go outside the slider
     this.timeSlider.addEventListener('change', release);
-    window.addEventListener('pointerup', release);
-    window.addEventListener('pointercancel', release);
     window.addEventListener('blur', release);
+    attachTouchSlider(bottomMount.querySelector<HTMLElement>('#time-hour-hit')!, this.timeSlider);
 
-    // Without fixed steps the browser would move by fractions of an hour
+    // The slider has no fixed steps, so the browser would move by fractions of an hour
     this.timeSlider.addEventListener('keydown', (e) => {
       const step = KEY_STEPS[e.key];
-      if (!this.continuous || !step || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (!step || e.altKey || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
       this.move(() => this.scrubber.glideTo(this.scrubber.hour + step, performance.now()));
     });
   }
 
-  /** With clouds on the map the slider moves freely between the hours, otherwise in full hours. */
+  /**
+   * The slider always follows the finger freely. With clouds on the map the time does too, otherwise
+   * it reads the full hour that the map shows.
+   */
   setContinuous(continuous: boolean): void {
     if (this.continuous === continuous) return;
     this.continuous = continuous;
-    this.timeSlider.step = continuous ? 'any' : '1';
     if (!continuous) this.settle();
   }
 
@@ -202,10 +203,8 @@ export class BottomBar {
     const before = this.scrubber.hour;
     change();
     this.syncControls();
-    if (this.scrubber.hour !== before) {
-      this.callbacks.onHourChange(this.scrubber.hour, this.scrubber.isDragging);
-    }
-    if (this.continuous) this.frame ??= requestAnimationFrame(this.onFrame);
+    if (this.scrubber.hour !== before) this.callbacks.onHourChange(this.scrubber.hour);
+    this.frame ??= requestAnimationFrame(this.onFrame);
   }
 
   private readonly onFrame = (): void => {
@@ -213,7 +212,7 @@ export class BottomBar {
     const before = this.scrubber.position;
     if (this.scrubber.tick(performance.now()) !== before) {
       this.syncControls();
-      this.callbacks.onPositionChange();
+      if (this.continuous) this.callbacks.onPositionChange();
     }
     if (this.scrubber.isGliding) this.frame ??= requestAnimationFrame(this.onFrame);
   };
@@ -230,12 +229,15 @@ export class BottomBar {
 
   private syncControls(): void {
     const cur = this.dates[this.dateIndex] ?? '';
-    this.dateLabelEl.textContent = formatDateLabel(cur);
+    if (this.shownDateLabel !== cur) {
+      this.shownDateLabel = cur;
+      this.dateLabelEl.textContent = formatDateLabel(cur);
+    }
     this.prevBtn.disabled = this.dateIndex <= 0;
     this.nextBtn.disabled = this.dateIndex >= this.dates.length - 1;
     // While dragging, the thumb belongs to the finger
     if (!this.scrubber.isDragging) this.timeSlider.value = String(this.scrubber.position);
-    const time = formatSliderTime(this.scrubber.target);
+    const time = formatSliderTime(this.continuous ? this.scrubber.target : this.scrubber.hour);
     this.timeLabelEl.textContent = time;
     this.timeSlider.setAttribute('aria-valuetext', time);
   }
