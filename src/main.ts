@@ -7,6 +7,7 @@ import {
   DEFAULT_VIEW,
   getDefaultSeason,
   getDefaultTomorrowNoon,
+  SWISS_BOUNDS,
   WINTER_ONLY_LAYERS,
 } from './config/alps';
 import { AvalancheService } from './data/avalanche';
@@ -72,7 +73,11 @@ import { LayerCard } from './ui/layer-card';
 import { SettingsPanel } from './ui/settings-panel';
 import { TopBar } from './ui/top-bar';
 import { TourPanel } from './ui/tour-panel';
+import { VideoPanel } from './ui/video-panel';
 import { readUrlState, writeUrlState } from './ui/url-state';
+import { buildVideoCredits } from './video/composer';
+import { renderVideo } from './video/render-video';
+import { toStepTime, type VideoStep } from './video/timeline';
 
 const WEATHER_LAYERS: WeatherLayerId[] = [
   'cloud',
@@ -263,11 +268,16 @@ function bootstrap(): void {
   };
 
   let refinedRequestSeq = 0;
+  const refinedInFlight = new Set<Promise<unknown>>();
+  // While a video renders, the weather grids must not change between its frames
+  let videoExporting = false;
+  let refreshAfterVideo = false;
 
   const maybeLoadRefinedWeather = async (
     bbox?: [number, number, number, number],
     zoom?: number
   ) => {
+    if (videoExporting) return;
     const targetBbox = bbox ?? mapController.getViewportBbox();
     const targetZoom = zoom ?? mapController.map.getZoom();
 
@@ -283,7 +293,9 @@ function bootstrap(): void {
     const seq = ++refinedRequestSeq;
     const prevRefined = weatherService.getRefinedGrid();
     try {
-      await weatherService.fetchRefinedGrid(targetBbox, targetZoom);
+      const request = weatherService.fetchRefinedGrid(targetBbox, targetZoom);
+      refinedInFlight.add(request);
+      await request.finally(() => refinedInFlight.delete(request));
       if (seq !== refinedRequestSeq) return;
       if (weatherService.getRefinedGrid() !== prevRefined) {
         renderWeatherLayers();
@@ -623,7 +635,6 @@ function bootstrap(): void {
       saveSettings(settings);
     }
 
-    topBar.syncSeason(season);
     mapController.setSeason(season);
 
     if (season === 'summer') {
@@ -696,6 +707,7 @@ function bootstrap(): void {
     },
     {
       onMapClick: (lng, lat) => {
+        if (document.body.classList.contains('video-mode')) return;
         if (mode === 'tour' && drawMode) {
           void (async () => {
             const dem = await demCache.samplePoint(lng, lat, 13).catch(() => ({
@@ -781,7 +793,7 @@ function bootstrap(): void {
         else if (lastInspection) inspectorCard.render(lastInspection, season);
       }
     },
-    onToggleSeason: () => applySeason(season === 'winter' ? 'summer' : 'winter', true),
+    onToggleVideo: () => videoPanel.toggle(),
     onSelectSuggestion: (s) => {
       if (s.kind === 'tour' && s.tourId) {
         const tour = savedTours.find((t) => t.id === s.tourId);
@@ -1191,6 +1203,13 @@ function bootstrap(): void {
     })();
   });
 
+  const refreshLiveData = () => {
+    void ensureWeatherLoaded(undefined, true);
+    if (season === 'winter') {
+      void ensureAvalancheLoaded(true);
+    }
+  };
+
   // Connectivity listener: strict live-first refresh on offline -> online transition
   let lastOnline = isDeviceOnline();
   onConnectivityChange((online) => {
@@ -1200,15 +1219,121 @@ function bootstrap(): void {
     terrainProtocol.setOnlineStatus(online);
     if (settingsOpen) void renderSettingsPanel();
     if (reconnected) {
-      void ensureWeatherLoaded(undefined, true);
-      if (season === 'winter') {
-        void ensureAvalancheLoaded(true);
-      }
+      if (videoExporting) refreshAfterVideo = true;
+      else refreshLiveData();
     }
   });
 
+  // Video of the overlays over time
+  let videoGrids = { base: weatherService.getBaseGrid(), refined: weatherService.getRefinedGrid() };
+  const showVideoStep = async (step: VideoStep): Promise<string> => {
+    const base = weatherService.getBaseGrid();
+    const refined = weatherService.getRefinedGrid();
+    if (base !== videoGrids.base || refined !== videoGrids.refined) {
+      throw new Error('The forecast was updated while recording. Please export again.');
+    }
+    selectedDate = step.date;
+    selectedHour = step.hour;
+    const needsBulletin = layers['avalanche-detail'].visible || layers['avalanche-official'].visible;
+    if (
+      needsBulletin &&
+      (loadedAvalancheDate !== step.date || layers['avalanche-official'].status === 'loading')
+    ) {
+      await ensureAvalancheLoaded(true);
+      if (loadedAvalancheDate !== step.date) {
+        throw new Error(`The avalanche bulletin for ${step.date} could not be loaded.`);
+      }
+    }
+    if (needsBulletin && layers['avalanche-official'].status === 'unavailable') {
+      throw new Error(`No avalanche bulletin is available for ${step.date}. Turn that layer off or pick other times.`);
+    }
+    renderWeatherLayers();
+    if (layers['avalanche-detail'].visible) pushSlabsWorkerState();
+
+    const cached: string[] = [];
+    if (anyWeatherVisible() && (base?.isCached || refined?.isCached)) cached.push('forecast');
+    if (needsBulletin && layers['avalanche-official'].status === 'cached') {
+      cached.push('avalanche bulletin');
+    }
+    return cached.length > 0 ? `Saved ${cached.join(' and ')}, may be out of date` : '';
+  };
+
+  const toolsNav = topMount.querySelector<HTMLElement>('.top-tools')!;
+  const appEl = document.getElementById('app')!;
+  const videoPanel = new VideoPanel(mapEl.parentElement!, mapEl, {
+    onPhaseChange: (phase) => {
+      topBar.syncVideo(phase !== 'off');
+      document.body.classList.toggle('video-mode', phase !== 'off');
+      const locked = phase !== 'off' && phase !== 'framing';
+      mapController.setUserInteraction(!locked);
+      favMount.inert = locked;
+      toolsNav.inert = locked;
+      appEl.inert = phase === 'exporting' || phase === 'result';
+    },
+    loadTimes: async () => {
+      if (weatherService.getTimes().length === 0) await ensureWeatherLoaded();
+      return weatherService.getTimes();
+    },
+    getSelectedTime: () => toStepTime(selectedDate, selectedHour),
+    getDates: () => weatherService.getAvailableDates(),
+    exportVideo: async (steps, square, onProgress, signal) => {
+      const active = getActiveLayerIds();
+      if (active.length === 0) throw new Error('Turn on at least one overlay in the layer card first.');
+
+      if (offlineProgress) throw new Error('Wait for the offline map download to finish first.');
+
+      // Finish loading the detailed forecast for this view, then keep it for the whole video
+      await maybeLoadRefinedWeather();
+      while (refinedInFlight.size > 0) await Promise.allSettled([...refinedInFlight]);
+      signal.throwIfAborted();
+      videoGrids = { base: weatherService.getBaseGrid(), refined: weatherService.getRefinedGrid() };
+      const { base, refined } = videoGrids;
+      // Both grids share one hour index, so times from different days would mislabel the video
+      if (base && refined && (base.times[0] !== refined.times[0] || base.times.length !== refined.times.length)) {
+        throw new Error('The forecast for this view is from another day. Reload the app while online.');
+      }
+
+      const before = { date: selectedDate, hour: selectedHour };
+      const [west, south, east, north] = mapController.getViewportBbox();
+      videoExporting = true;
+      try {
+        return await renderVideo({
+          map: mapController,
+          square,
+          steps,
+          layers: active,
+          credits: buildVideoCredits({
+            basemap,
+            season,
+            layers: active,
+            inSwitzerland:
+              west < SWISS_BOUNDS[2] &&
+              east > SWISS_BOUNDS[0] &&
+              south < SWISS_BOUNDS[3] &&
+              north > SWISS_BOUNDS[1],
+          }),
+          showStep: showVideoStep,
+          onProgress,
+          signal,
+        });
+      } finally {
+        videoExporting = false;
+        selectedDate = before.date;
+        selectedHour = before.hour;
+        bottomBar.setSchedule(weatherService.getAvailableDates(), selectedDate, selectedHour);
+        handleScheduleChange();
+        if (season === 'winter' && loadedAvalancheDate !== null && loadedAvalancheDate !== selectedDate) {
+          void ensureAvalancheLoaded(true);
+        }
+        if (refreshAfterVideo) {
+          refreshAfterVideo = false;
+          refreshLiveData();
+        }
+      }
+    },
+  });
+
   // Initial UI Sync
-  topBar.syncSeason(season);
   topBar.syncMode(mode, settingsOpen);
   topBar.syncConnectivity(isDeviceOnline());
   terrainProtocol.setOnlineStatus(isDeviceOnline());
