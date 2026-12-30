@@ -116,13 +116,13 @@ function isWeatherLayer(id: LayerId): id is WeatherLayerId {
 }
 
 function bootstrap(): void {
-  preventPageZoom(document);
   const topMount = document.getElementById('top-bar-mount')!;
   const mapEl = document.getElementById('map')!;
   const layerCardMount = document.getElementById('layer-card-mount')!;
   const sideDrawerMount = document.getElementById('side-drawer-mount')!;
   const legendMount = document.getElementById('legend-bar-mount')!;
   const bottomMount = document.getElementById('bottom-bar-mount')!;
+  preventPageZoom([mapEl, bottomMount]);
 
   setDemOnlineChecker(isDeviceOnline);
   void registerOfflineSw(import.meta.env.BASE_URL);

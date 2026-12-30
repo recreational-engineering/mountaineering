@@ -13,6 +13,7 @@ import type {
   TourWaypoint,
 } from '../types';
 import { escapeHtml } from '../utils/html';
+import { PROGRESS_MARKUP, replacePanel, showProgress } from './panel-markup';
 
 export interface TourPanelCallbacks {
   onClose: () => void;
@@ -91,6 +92,8 @@ export class TourPanel {
   private readonly callbacks: TourPanelCallbacks;
   private draftName = '';
   private draftAttrs = new Set<TourAttribute>(['hike']);
+
+  private builtHtml = '';
 
   constructor(container: HTMLElement, callbacks: TourPanelCallbacks) {
     this.container = container;
@@ -181,10 +184,6 @@ export class TourPanel {
         ? (() => {
             const t = selectedEntry.tour;
             const stats = computeTourStats(t.waypoints, selectedProfile);
-            const pct =
-              isDownloadingSelected && offlineProgress.total > 0
-                ? Math.round((offlineProgress.done / offlineProgress.total) * 100)
-                : 0;
             return `
               <div class="panel-section">
                 <div class="row">
@@ -207,11 +206,8 @@ export class TourPanel {
                   ${!t.isSeed ? `<button type="button" class="btn danger" id="tour-delete-btn">Delete</button>` : ''}
                 </div>
                 ${
-                  isDownloadingSelected && offlineProgress
-                    ? `<div class="offline-progress-wrap">
-                        <div class="offline-progress-track"><div class="offline-progress-bar" style="width:${pct}%"></div></div>
-                        <div class="note">${escapeHtml(offlineProgress.message)}</div>
-                      </div>`
+                  isDownloadingSelected
+                    ? PROGRESS_MARKUP
                     : offlineStatus
                       ? `<div class="note ok">${escapeHtml(offlineStatus)}</div>`
                       : ''
@@ -221,7 +217,7 @@ export class TourPanel {
           })()
         : '';
 
-    this.container.innerHTML = `
+    const html = `
       <aside class="glass-card drawer-panel" id="tour-panel" aria-label="Tour candidates">
         <div class="panel-header">
           <h2 class="panel-title">Tours</h2>
@@ -279,6 +275,13 @@ export class TourPanel {
         </div>
       </aside>
     `;
+
+    // Download progress arrives many times a second. New markup would end a scroll each time.
+    const isBuilt = html === this.builtHtml && this.container.querySelector('#tour-panel') !== null;
+    if (!isBuilt) replacePanel(this.container, html);
+    this.builtHtml = html;
+    showProgress(this.container, offlineProgress);
+    if (isBuilt) return;
 
     this.container
       .querySelector<HTMLButtonElement>('#tour-panel-close')!
