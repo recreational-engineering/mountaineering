@@ -74,7 +74,7 @@ export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges 
               <span>${escapeHtml(spec.highLabel)}</span>
             </div>
           </div>
-          ${note ? `<span class="colorbar-range">${escapeHtml(note)}</span>` : ''}
+          ${note ? `<span class="colorbar-range${id === 'avalanche-detail' ? ' warn' : ''}">${escapeHtml(note)}</span>` : ''}
         </div>
       `;
     })
