@@ -1,5 +1,6 @@
 import { ALWAYS_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
 import type { BasemapId, LayerId, LayerState, SeasonMode } from '../types';
+import type { UserLocationState } from '../platform/user-location';
 import { escapeHtml } from '../utils/html';
 import { afterPaint } from './slider-activity';
 import { attachTouchSlider } from './touch-slider';
@@ -10,6 +11,7 @@ export interface LayerCardCallbacks {
   onChangeOpacity: (id: LayerId, opacity: number) => void;
   onToggleSnowlineMask: (enabled: boolean) => void;
   onToggleScale: (visible: boolean) => void;
+  onToggleLocation: (visible: boolean) => void;
   onResetNorth: () => void;
 }
 
@@ -54,6 +56,7 @@ export class LayerCard {
   /** What the markup on the page was built for. */
   private builtFor = '';
   private bearing = 0;
+  private location: UserLocationState = { on: false, message: '' };
 
   constructor(container: HTMLElement, showScale: boolean, callbacks: LayerCardCallbacks) {
     this.showScale = showScale;
@@ -74,6 +77,14 @@ export class LayerCard {
     // New markup would end a drag, lose a tap and scroll the panel back to the top
     if (this.builtFor !== this.markupKey()) this.render();
     else if (this.expanded) this.update();
+  }
+
+  setLocation(state: UserLocationState): void {
+    this.location = state;
+    const toggle = this.container.querySelector<HTMLInputElement>('#location-toggle');
+    if (!toggle) return;
+    toggle.checked = state.on;
+    this.container.querySelector('#location-note')!.textContent = state.message;
   }
 
   /** Turns the compass beside the collapsed button. */
@@ -232,6 +243,14 @@ export class LayerCard {
                 <span class="switch-track"></span>
               </span>
             </div>
+            <div class="layer-item-row">
+              <label class="layer-item-label" for="location-toggle">Current location</label>
+              <span class="switch">
+                <input type="checkbox" id="location-toggle" ${this.location.on ? 'checked' : ''} />
+                <span class="switch-track"></span>
+              </span>
+            </div>
+            <p class="note location-note" id="location-note" role="status">${escapeHtml(this.location.message)}</p>
           </div>
           ${renderGroup('Weather', ALWAYS_LAYERS)}
           ${this.season === 'winter' ? renderGroup('Winter', WINTER_ONLY_LAYERS) : ''}
@@ -259,6 +278,10 @@ export class LayerCard {
       this.showScale = scaleCb.checked;
       this.callbacks.onToggleScale(scaleCb.checked);
     });
+
+    // No delay here: browsers tie the permission question to the tap
+    const locationCb = this.container.querySelector<HTMLInputElement>('#location-toggle')!;
+    locationCb.addEventListener('change', () => this.callbacks.onToggleLocation(locationCb.checked));
 
     const maskCb = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
     maskCb?.addEventListener('change', () => this.callbacks.onToggleSnowlineMask(maskCb.checked));

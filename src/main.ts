@@ -60,12 +60,12 @@ import { gridValueAt, WeatherProtocolManager } from './data/weather-protocol';
 import { MapController } from './map/map-controller';
 import {
   exportGpxFile,
-  getCurrentGpsPosition,
   getRuntimePlatform,
   initNativePlatform,
   isDeviceOnline,
   onConnectivityChange,
 } from './platform/ios';
+import { UserLocation } from './platform/user-location';
 import { preventPageZoom } from './platform/page-zoom';
 import { filterToursByAttributes, rankToursByConditions } from './tour/ranking';
 import type {
@@ -1092,10 +1092,8 @@ function bootstrap(): void {
     },
     getTours: () => savedTours,
     getFavorites: () => favorites,
-    // CoreLocation on iOS, Geolocation API on web
     onLocate: async () => {
-      const pos = await getCurrentGpsPosition();
-      mapController.setUserLocation(pos.lng, pos.lat, pos.accuracyM);
+      const pos = await userLocation.locate();
       mapController.flyTo(pos.lng, pos.lat, Math.max(13, mapController.map.getZoom()));
     },
     onSelectFavorite: (fav) => {
@@ -1123,6 +1121,10 @@ function bootstrap(): void {
     bottomBar.setContinuous(layers.cloud.visible || visibleSurfaceLayers().length > 0);
 
   const layerCard = new LayerCard(layerCardMount, settings.showScale, {
+    onToggleLocation: (visible) => {
+      if (visible) void userLocation.locate().catch(() => undefined);
+      else userLocation.switchOff();
+    },
     onResetNorth: () => mapController.map.easeTo({ bearing: 0 }),
     onToggleScale: (visible) => {
       settings.showScale = visible;
@@ -1663,6 +1665,16 @@ function bootstrap(): void {
       }
     },
   });
+
+  const userLocation = new UserLocation({
+    onPosition: (pos) => mapController.setUserLocation(pos),
+    onState: (state) => layerCard.setLocation(state),
+    onRemember: (on) => {
+      settings.showLocation = on;
+      saveSettings(settings);
+    },
+  });
+  if (settings.showLocation) void userLocation.locate().catch(() => undefined);
 
   // Initial UI Sync
   topBar.syncMode(mode, settingsOpen);
