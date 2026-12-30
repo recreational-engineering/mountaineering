@@ -10,6 +10,7 @@ export interface LayerCardCallbacks {
   onChangeOpacity: (id: LayerId, opacity: number) => void;
   onToggleSnowlineMask: (enabled: boolean) => void;
   onToggleScale: (visible: boolean) => void;
+  onResetNorth: () => void;
 }
 
 const LAYER_LABELS: Record<LayerId, string> = {
@@ -52,6 +53,7 @@ export class LayerCard {
   private layers: Record<LayerId, LayerState> | null = null;
   /** What the markup on the page was built for. */
   private builtFor = '';
+  private bearing = 0;
 
   constructor(container: HTMLElement, showScale: boolean, callbacks: LayerCardCallbacks) {
     this.showScale = showScale;
@@ -72,6 +74,13 @@ export class LayerCard {
     // New markup would end a drag, lose a tap and scroll the panel back to the top
     if (this.builtFor !== this.markupKey()) this.render();
     else if (this.expanded) this.update();
+  }
+
+  /** Turns the compass beside the collapsed button. */
+  setBearing(bearing: number): void {
+    this.bearing = bearing;
+    const compass = this.container.querySelector<SVGElement>('#map-compass-btn svg');
+    if (compass) compass.style.transform = `rotate(${-bearing}deg)`;
   }
 
   private markupKey(): string {
@@ -124,15 +133,24 @@ export class LayerCard {
 
     if (!this.expanded) {
       this.container.innerHTML = `
-        <button type="button" class="layer-card-compact-btn" id="layer-card-toggle" aria-expanded="false">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polygon points="12 2 2 7 12 12 22 7 12 2"/>
-            <polyline points="2 17 12 22 22 17"/>
-            <polyline points="2 12 12 17 22 12"/>
-          </svg>
-          <span>Layers</span>
-          ${activeCount > 0 ? `<span class="layer-card-count">${activeCount}</span>` : ''}
-        </button>
+        <div class="layer-card-compact">
+          <button type="button" class="layer-card-compact-btn" id="layer-card-toggle" aria-expanded="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"/>
+              <polyline points="2 17 12 22 22 17"/>
+              <polyline points="2 12 12 17 22 12"/>
+            </svg>
+            <span>Layers</span>
+            ${activeCount > 0 ? `<span class="layer-card-count">${activeCount}</span>` : ''}
+          </button>
+          <button type="button" class="layer-card-compass" id="map-compass-btn" aria-label="Reset to north" title="Reset to north">
+            <svg viewBox="0 0 26 26" fill="none" aria-hidden="true">
+              <circle cx="13" cy="13" r="11" stroke="currentColor" stroke-width="1.5" stroke-dasharray="1.5 4.26" />
+              <path d="M13 1 15.5 5h-5Z" fill="#ff6b6b" />
+              <text x="13" y="17" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor">N</text>
+            </svg>
+          </button>
+        </div>
       `;
       this.container
         .querySelector<HTMLButtonElement>('#layer-card-toggle')!
@@ -140,6 +158,10 @@ export class LayerCard {
           this.expanded = true;
           this.render();
         });
+      this.container
+        .querySelector<HTMLButtonElement>('#map-compass-btn')!
+        .addEventListener('click', () => this.callbacks.onResetNorth());
+      this.setBearing(this.bearing);
       return;
     }
 
