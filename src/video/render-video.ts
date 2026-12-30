@@ -11,8 +11,8 @@ export interface RenderVideoOptions {
   steps: VideoStep[];
   layers: LayerId[];
   credits: string[];
-  /** Puts the overlays on the given forecast step. */
-  showStep: (step: VideoStep) => Promise<void>;
+  /** Puts the overlays on the given forecast step. Returns a warning to show with it, or ''. */
+  showStep: (step: VideoStep) => Promise<string>;
   onProgress: (done: number, total: number) => void;
   signal: AbortSignal;
 }
@@ -30,13 +30,14 @@ export async function renderVideo(opts: RenderVideoOptions): Promise<EncodedVide
   try {
     for (let i = 0; i < steps.length; i++) {
       signal.throwIfAborted();
-      await opts.showStep(steps[i]);
+      const warning = await opts.showStep(steps[i]);
       await map.captureWhenSettled(opts.layers, signal, (canvas, scale) => {
         composer.draw(
           canvas,
           { x: square.x * scale, y: square.y * scale, size: square.size * scale },
           steps[i],
-          steps.length > 1 ? i / (steps.length - 1) : 1
+          steps.length > 1 ? i / (steps.length - 1) : 1,
+          warning
         );
       });
       await encoder.hold(hold);

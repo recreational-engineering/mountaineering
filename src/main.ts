@@ -1201,7 +1201,13 @@ function bootstrap(): void {
   });
 
   // Video of the overlays over time
-  const showVideoStep = async (step: VideoStep) => {
+  let videoGrids = { base: weatherService.getBaseGrid(), refined: weatherService.getRefinedGrid() };
+  const showVideoStep = async (step: VideoStep): Promise<string> => {
+    const base = weatherService.getBaseGrid();
+    const refined = weatherService.getRefinedGrid();
+    if (base !== videoGrids.base || refined !== videoGrids.refined) {
+      throw new Error('The forecast was updated while recording. Please export again.');
+    }
     selectedDate = step.date;
     selectedHour = step.hour;
     const needsBulletin = layers['avalanche-detail'].visible || layers['avalanche-official'].visible;
@@ -1219,6 +1225,13 @@ function bootstrap(): void {
     }
     renderWeatherLayers();
     if (layers['avalanche-detail'].visible) pushSlabsWorkerState();
+
+    const cached: string[] = [];
+    if (anyWeatherVisible() && (base?.isCached || refined?.isCached)) cached.push('forecast');
+    if (needsBulletin && layers['avalanche-official'].status === 'cached') {
+      cached.push('avalanche bulletin');
+    }
+    return cached.length > 0 ? `Saved ${cached.join(' and ')}, may be out of date` : '';
   };
 
   const toolsNav = topMount.querySelector<HTMLElement>('.top-tools')!;
@@ -1243,10 +1256,18 @@ function bootstrap(): void {
       const active = getActiveLayerIds();
       if (active.length === 0) throw new Error('Turn on at least one overlay in the layer card first.');
 
+      if (offlineProgress) throw new Error('Wait for the offline map download to finish first.');
+
       // Finish loading the detailed forecast for this view, then keep it for the whole video
       await maybeLoadRefinedWeather();
       while (refinedInFlight.size > 0) await Promise.allSettled([...refinedInFlight]);
       signal.throwIfAborted();
+      videoGrids = { base: weatherService.getBaseGrid(), refined: weatherService.getRefinedGrid() };
+      const { base, refined } = videoGrids;
+      // Both grids share one hour index, so times from different days would mislabel the video
+      if (base && refined && (base.times[0] !== refined.times[0] || base.times.length !== refined.times.length)) {
+        throw new Error('The forecast for this view is from another day. Reload the app while online.');
+      }
 
       const before = { date: selectedDate, hour: selectedHour };
       const [west, south, east, north] = mapController.getViewportBbox();
@@ -1275,6 +1296,7 @@ function bootstrap(): void {
         videoExporting = false;
         selectedDate = before.date;
         selectedHour = before.hour;
+        bottomBar.setSchedule(weatherService.getAvailableDates(), selectedDate, selectedHour);
         handleScheduleChange();
         if (season === 'winter' && loadedAvalancheDate !== null && loadedAvalancheDate !== selectedDate) {
           void ensureAvalancheLoaded(true);

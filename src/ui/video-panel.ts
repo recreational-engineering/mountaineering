@@ -40,6 +40,8 @@ export class VideoPanel {
   private times: string[] = [];
   private range = { startDate: '', startHour: 0, endDate: '', endHour: 0 };
   private abort: AbortController | null = null;
+  /** The latest export including its clean-up. A new export waits for it. */
+  private running: Promise<unknown> = Promise.resolve();
   private videoUrl: string | null = null;
 
   constructor(
@@ -71,6 +73,7 @@ export class VideoPanel {
 
   close(): void {
     this.abort?.abort();
+    this.abort = null;
     this.setPhase('off');
   }
 
@@ -234,10 +237,13 @@ export class VideoPanel {
     cancelBtn.focus();
 
     try {
-      const video = await this.callbacks.exportVideo(
+      await this.running;
+      abort.signal.throwIfAborted();
+      const job = this.callbacks.exportVideo(
         steps,
         square,
         (done, total) => {
+          if (this.abort !== abort) return;
           const bar = this.modal.querySelector<HTMLProgressElement>('#video-progress');
           const text = this.modal.querySelector<HTMLElement>('#video-progress-text');
           if (bar) bar.value = done;
@@ -245,10 +251,13 @@ export class VideoPanel {
         },
         abort.signal
       );
-      if (abort.signal.aborted) throw abort.signal.reason;
+      this.running = job.catch(() => undefined);
+      const video = await job;
+      abort.signal.throwIfAborted();
       this.showResult(video, steps);
     } catch (err) {
-      if (this.phase !== 'exporting') return;
+      // Closed in the meantime, and possibly started again
+      if (this.abort !== abort) return;
       this.setPhase('range');
       this.renderRange(abort.signal.aborted ? '' : errorText(err));
     } finally {

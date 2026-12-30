@@ -105,7 +105,13 @@ export class VideoComposer {
     this.canvas.height = VIDEO_WIDTH + panelH + (panelH % 2);
   }
 
-  draw(map: HTMLCanvasElement, crop: SquareCrop, step: VideoStep, progress01: number): void {
+  draw(
+    map: HTMLCanvasElement,
+    crop: SquareCrop,
+    step: VideoStep,
+    progress01: number,
+    warning = ''
+  ): void {
     const { ctx, canvas } = this;
     const W = VIDEO_WIDTH;
     ctx.fillStyle = '#f8fafc';
@@ -123,7 +129,13 @@ export class VideoComposer {
     ctx.fillStyle = '#0f172a';
     ctx.textAlign = 'left';
     ctx.font = `600 38px ${FONT}`;
-    ctx.fillText(clock.date, PAD, W + 60, W - 2 * PAD - 200);
+    ctx.fillText(clock.date, PAD, W + (warning ? 46 : 60), W - 2 * PAD - 200);
+    if (warning) {
+      ctx.fillStyle = '#b45309';
+      ctx.font = `600 21px ${FONT}`;
+      ctx.fillText(warning, PAD, W + 84, W - 2 * PAD - 200);
+      ctx.fillStyle = '#0f172a';
+    }
     ctx.textAlign = 'right';
     ctx.font = `700 56px ${FONT}`;
     ctx.fillText(clock.time, W - PAD, W + 60);
