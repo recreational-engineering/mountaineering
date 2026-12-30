@@ -23,10 +23,7 @@ import {
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
-import {
-  WeatherProtocolManager,
-  type WeatherProtocolVersions,
-} from '../data/weather-protocol';
+import { WeatherProtocolManager } from '../data/weather-protocol';
 import { isDeviceOnline } from '../platform/ios';
 import type {
   BasemapId,
@@ -36,8 +33,10 @@ import type {
   LayerId,
   SeasonMode,
   TourWaypoint,
+  WeatherGrid,
   WeatherLayerId,
 } from '../types';
+import { Cloud3DLayer } from './cloud-3d-layer';
 
 export interface MapControllerCallbacks {
   onMapClick: (lng: number, lat: number) => void;
@@ -135,10 +134,8 @@ export class MapController {
   private settleTimer: number | null = null;
   private ready = false;
   private readyQueue: Array<() => void> = [];
-  private desiredWeatherVersions: WeatherProtocolVersions = {
-    weatherVersion: 1,
-    cloudVersion: 1,
-  };
+  private readonly cloud3DLayer = new Cloud3DLayer();
+  private desiredWeatherVersion = 1;
   private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
   private slabsVersion = 1;
   private appliedSlabsVersion = 1;
@@ -166,17 +163,13 @@ export class MapController {
     registerCachedTileProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
-    this.desiredWeatherVersions = {
-      weatherVersion: weatherProtocol.getVersionForLayer('wind'),
-      cloudVersion: weatherProtocol.getVersionForLayer('cloud'),
-    };
+    this.desiredWeatherVersion = weatherProtocol.getVersion();
     this.slabsVersion = terrainProtocol.getSlabsVersion();
     this.appliedSlabsVersion = this.slabsVersion;
 
-    const weatherV = this.desiredWeatherVersions.weatherVersion;
-    const cloudV = this.desiredWeatherVersions.cloudVersion;
+    const weatherV = this.desiredWeatherVersion;
     this.appliedWeatherVersions = {
-      cloud: cloudV,
+      cloud: weatherV,
       wind: weatherV,
       temp: weatherV,
       precip: weatherV,
@@ -278,7 +271,7 @@ export class MapController {
         },
         'weather-cloud': {
           type: 'raster',
-          tiles: [`weather://v${cloudV}/cloud/{z}/{x}/{y}`],
+          tiles: [`weather://v${weatherV}/cloud/{z}/{x}/{y}`],
           tileSize: 512,
           maxzoom: 13,
           bounds: ALPS_WEATHER_BBOX,
@@ -457,6 +450,21 @@ export class MapController {
           layout: { visibility: initial.season === 'winter' ? 'visible' : 'none' },
           paint: { 'raster-opacity': 0.9 },
         },
+        // Tour Route Polyline (kept with draped layers before 3D clouds & symbols)
+        {
+          id: 'tour-line-casing',
+          type: 'line',
+          source: 'tour-line',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.92 },
+        },
+        {
+          id: 'tour-line-core',
+          type: 'line',
+          source: 'tour-line',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#0369a1', 'line-width': 3.5, 'line-dasharray': [2, 1.2] },
+        },
         // Peak Names when zooming in (both seasons, both basemaps)
         {
           id: 'alps-peak-labels',
@@ -542,21 +550,6 @@ export class MapController {
             'icon-allow-overlap': true,
           },
         },
-        // Tour Route Polyline
-        {
-          id: 'tour-line-casing',
-          type: 'line',
-          source: 'tour-line',
-          layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.92 },
-        },
-        {
-          id: 'tour-line-core',
-          type: 'line',
-          source: 'tour-line',
-          layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: { 'line-color': '#0369a1', 'line-width': 3.5, 'line-dasharray': [2, 1.2] },
-        },
       ],
     };
 
@@ -622,6 +615,10 @@ export class MapController {
 
       addCanvasSprite('wind-arrow', createWindArrowCanvas());
       addCanvasSprite('alpine-hut', createHutIconCanvas());
+
+      if (!this.map.getLayer(this.cloud3DLayer.id)) {
+        this.map.addLayer(this.cloud3DLayer, 'alps-peak-labels');
+      }
 
       if (this.is3D) {
         this.map.setTerrain({ source: 'dem', exaggeration: 1.15 });
@@ -730,6 +727,7 @@ export class MapController {
         this.map.setTerrain(null);
         this.map.easeTo({ pitch: 0, duration: 400 });
       }
+      this.map.triggerRepaint();
     });
   }
 
@@ -758,10 +756,7 @@ export class MapController {
   }
 
   private syncWeatherSourceVersion(layer: WeatherLayerId): void {
-    const targetVersion =
-      layer === 'cloud'
-        ? this.desiredWeatherVersions.cloudVersion
-        : this.desiredWeatherVersions.weatherVersion;
+    const targetVersion = this.desiredWeatherVersion;
     if (this.appliedWeatherVersions[layer] === targetVersion) return;
     if (
       this.reloadRasterSource(`weather-${layer}`, [
@@ -780,6 +775,9 @@ export class MapController {
   }
 
   setLayerVisibility(id: LayerId, visible: boolean, showWindArrows = true): void {
+    if (id === 'cloud') {
+      this.cloud3DLayer.setVisible(visible);
+    }
     this.whenReady(() => {
       const vis = visible ? 'visible' : 'none';
       switch (id) {
@@ -811,6 +809,7 @@ export class MapController {
           break;
         case 'cloud':
           this.map.setLayoutProperty('layer-cloud', 'visibility', vis);
+          this.cloud3DLayer.setVisible(visible);
           break;
         case 'wind':
           this.map.setLayoutProperty('layer-wind', 'visibility', vis);
@@ -836,6 +835,9 @@ export class MapController {
 
   setLayerOpacity(id: LayerId, opacity: number): void {
     const clamped = Math.max(0, Math.min(1, opacity));
+    if (id === 'cloud') {
+      this.cloud3DLayer.setOpacity(clamped);
+    }
     this.whenReady(() => {
       if (id === 'avalanche-official') {
         this.map.setPaintProperty('layer-avalanche-official-fill', 'fill-opacity', clamped * 0.72);
@@ -864,15 +866,23 @@ export class MapController {
   }
 
   refreshWeatherSources(
-    versions: WeatherProtocolVersions,
+    version: number,
     visibleLayers: WeatherLayerId[]
   ): void {
-    this.desiredWeatherVersions = versions;
+    this.desiredWeatherVersion = version;
     this.whenReady(() => {
       for (const layer of visibleLayers) {
         this.syncWeatherSourceVersion(layer);
       }
     });
+  }
+
+  setCloud3DData(
+    baseGrid: WeatherGrid | null,
+    refinedGrid: WeatherGrid | null,
+    hourIdx: number
+  ): void {
+    this.cloud3DLayer.setWeatherData(baseGrid, refinedGrid, hourIdx);
   }
 
   setWeatherVectors(vectors: {

@@ -231,8 +231,8 @@ export function buildExpandedInspectorHtml(
   const windCard = weather ? aspectDegToCardinal(weather.windDirectionDeg) : '—';
 
   const cloudOffsetHtml =
-    weather && weather.cloudAltitudeM !== null && weather.cloudOffsetFromPinM !== null
-      ? `<div class="kv-row"><span>Cloud alt</span><span>${Math.round(weather.cloudAltitudeM)} m (${weather.cloudOffsetFromPinM >= 0 ? '+' : ''}${Math.round(weather.cloudOffsetFromPinM)} m)</span></div>`
+    weather && weather.cloudAltitudeM !== null
+      ? `<div class="kv-row"><span>Cloud alt</span><span>${Math.round(weather.cloudAltitudeM)} m</span></div>`
       : '';
 
   return `

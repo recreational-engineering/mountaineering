@@ -39,7 +39,15 @@ function interpolateStops(value: number, stops: ColorStop[]): Rgba {
   return last.color;
 }
 
-// 1. Cloud Cover — Mode A (No Pin): grey where clouds exist at any altitude
+// 1. Cloud Cover — Unified Single Mode:
+// - Green draped overlay: no clouds at any height
+// - Translucent grey 3D cloud models (rendered separately): clouds between ground and 4000 m
+// - Red draped overlay: clouds above 4000 m
+export const CLOUD_CLEAR_GREEN_RGBA: Rgba = [34, 197, 94, 118]; // #22c55e clear sky
+export const CLOUD_CLEAR_GREEN_HEX = '#22c55e';
+export const CLOUD_3D_GREY_HEX = '#94a3b8';
+export const CLOUD_HIGH_RED_HEX = '#ef4444';
+
 const CLOUD_GREY_STOPS: ColorStop[] = [
   { value: 0, color: [226, 232, 240, 0] },
   { value: 12, color: [203, 213, 225, 35] },
@@ -56,47 +64,45 @@ export function cloudTotalToRgba(pct: number): Rgba {
 export const cloudCoverToRgba = cloudTotalToRgba;
 
 /**
- * Cloud Cover — Mode B (Pin Placed):
- * - No cloud (< 10% cover or no cloud altitude) -> separate BLUE entry at the lowest end
- * - Clouds below pin ground altitude -> GREEN
- * - Clouds near pin ground altitude (middle, 0 m) -> ORANGE
- * - Clouds above pin ground altitude -> RED
- * Global fixed range: -2000 m .. +2000 m.
+ * Unified 2D draped cloud overlay color:
+ * - High clouds (> 4000 m ASL) >= 8% -> RED overlay
+ * - No clouds at any height (<= 5%, feathered to 12%) -> GREEN overlay
+ * - Clouds only between ground and 4000 m -> transparent (rendered as 3D grey cloud models)
  */
-export const CLOUD_PIN_NO_CLOUD_RGBA: Rgba = [59, 130, 246, 140]; // #3b82f6 clear-sky blue
-export const CLOUD_PIN_NO_CLOUD_HEX = '#3b82f6';
+export function cloudOverlayToRgba(
+  totalPct: number,
+  highAbove4000Pct: number,
+  lowMidBelow4000Pct: number
+): Rgba {
+  const total = Number.isFinite(totalPct) ? Math.max(0, Math.min(100, totalPct)) : 0;
+  const high = Number.isFinite(highAbove4000Pct) ? Math.max(0, Math.min(100, highAbove4000Pct)) : 0;
+  const lowMid = Number.isFinite(lowMidBelow4000Pct)
+    ? Math.max(0, Math.min(100, lowMidBelow4000Pct))
+    : 0;
 
-const CLOUD_PIN_OFFSET_STOPS: ColorStop[] = [
-  { value: -2000, color: [21, 128, 61, 225] }, // #15803d green (well below pin)
-  { value: -1000, color: [34, 197, 94, 215] }, // #22c55e green (below pin)
-  { value: -350, color: [163, 210, 62, 212] }, // green -> orange transition
-  { value: 0, color: [249, 115, 22, 225] }, // #f97316 orange (middle / pin alt)
-  { value: 350, color: [244, 92, 45, 225] }, // orange -> red transition
-  { value: 1000, color: [239, 68, 68, 225] }, // #ef4444 red (above pin)
-  { value: 2000, color: [185, 28, 28, 235] }, // #b91c1c deep red (well above pin)
-];
-
-export function cloudPinOffsetToRgba(offsetM: number | null, cloudPct: number): Rgba {
-  if (!Number.isFinite(cloudPct) || cloudPct <= 5) {
-    return CLOUD_PIN_NO_CLOUD_RGBA;
-  }
-  if (cloudPct < 10) {
-    const t = (cloudPct - 5) / 5;
-    const alpha = Math.round(CLOUD_PIN_NO_CLOUD_RGBA[3] * (1 - 0.82 * t));
-    return [CLOUD_PIN_NO_CLOUD_RGBA[0], CLOUD_PIN_NO_CLOUD_RGBA[1], CLOUD_PIN_NO_CLOUD_RGBA[2], alpha];
-  }
-  if (offsetM === null || !Number.isFinite(offsetM)) {
-    return [CLOUD_PIN_NO_CLOUD_RGBA[0], CLOUD_PIN_NO_CLOUD_RGBA[1], CLOUD_PIN_NO_CLOUD_RGBA[2], 25];
-  }
-  const [r, g, b, baseAlpha] = interpolateStops(offsetM, CLOUD_PIN_OFFSET_STOPS);
-  if (cloudPct < 22) {
-    const t = (cloudPct - 10) / 12;
-    const targetAlpha = Math.round(baseAlpha * 0.62);
-    const alpha = Math.round(25 + (targetAlpha - 25) * t);
+  if (high >= 8) {
+    const colorT = Math.min(1, Math.max(0, (high - 40) / 60));
+    const r = Math.round(239 + (220 - 239) * colorT);
+    const g = Math.round(68 + (38 - 68) * colorT);
+    const b = Math.round(68 + (38 - 68) * colorT);
+    const alpha =
+      high < 25
+        ? Math.round(((high - 8) / 17) * 95)
+        : Math.round(95 + ((high - 25) / 75) * 90);
     return [r, g, b, alpha];
   }
-  const density = 0.62 + 0.38 * Math.min(1, (cloudPct - 22) / 78);
-  return [r, g, b, Math.round(baseAlpha * density)];
+
+  const effectiveCloud = Math.max(total, high, lowMid);
+  if (effectiveCloud <= 5) {
+    return CLOUD_CLEAR_GREEN_RGBA;
+  }
+  if (effectiveCloud < 12) {
+    const t = (effectiveCloud - 5) / 7;
+    const alpha = Math.round(CLOUD_CLEAR_GREEN_RGBA[3] * (1 - t));
+    return [CLOUD_CLEAR_GREEN_RGBA[0], CLOUD_CLEAR_GREEN_RGBA[1], CLOUD_CLEAR_GREEN_RGBA[2], alpha];
+  }
+
+  return [0, 0, 0, 0];
 }
 
 // 2. Wind Strength — green (weak) -> yellow -> orange -> red (strong)
@@ -283,11 +289,11 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
   cloud: {
     id: 'cloud',
     title: 'Cloud Cover',
-    unit: '%',
-    gradientCss: 'linear-gradient(90deg, rgba(226,232,240,0.25) 0%, #94a3b8 50%, #334155 100%)',
-    lowLabel: '0%',
-    midLabel: '50%',
-    highLabel: '100%',
+    unit: '',
+    gradientCss: 'linear-gradient(90deg, #22c55e 0% 33%, #94a3b8 33% 67%, #ef4444 67% 100%)',
+    lowLabel: 'No clouds',
+    midLabel: '3D < 4 km',
+    highLabel: '> 4000 m',
   },
   wind: {
     id: 'wind',
@@ -370,6 +376,3 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     highLabel: '100 Fresh',
   },
 };
-
-export const CLOUD_PIN_LEGEND_GRADIENT =
-  'linear-gradient(90deg, #15803d 0%, #22c55e 25%, #f97316 50%, #ef4444 75%, #b91c1c 100%)';

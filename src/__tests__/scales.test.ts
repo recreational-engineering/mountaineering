@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cloudPinOffsetToRgba,
+  cloudOverlayToRgba,
   cloudTotalToRgba,
   dangerStringToLevel,
   groundTempToRgba,
@@ -54,41 +54,31 @@ describe('Spec color scales & thresholds', () => {
     expect(heavy[0]).toBeGreaterThan(heavy[1]);
   });
 
-  it('cloud cover pin-relative mode uses blue (no cloud), green below, orange in middle, red above', () => {
+  it('unified cloud overlay maps clear=green, <4000m clouds=transparent (3D grey), and >4000m clouds=red', () => {
     expect(cloudTotalToRgba(0)[3]).toBe(0);
     expect(cloudTotalToRgba(100)[3]).toBeGreaterThan(200);
 
-    // Clear sky / no cloud (<= 5%) -> pure blue entry
-    const clearSky = cloudPinOffsetToRgba(null, 0);
-    const lowCover = cloudPinOffsetToRgba(-500, 4);
-    expect(clearSky[3]).toBeGreaterThan(100);
-    expect(clearSky[2]).toBeGreaterThan(clearSky[0]); // blue dominant
-    expect(clearSky[2]).toBeGreaterThan(clearSky[1]);
-    expect(lowCover).toEqual(clearSky);
+    // No clouds at any height -> green overlay
+    const clear = cloudOverlayToRgba(0, 0, 0);
+    expect(clear[3]).toBeGreaterThan(80);
+    expect(clear[1]).toBeGreaterThan(clear[0]); // green dominant
+    expect(clear[1]).toBeGreaterThan(clear[2]);
 
-    // Smooth feathering at the 10% clear-to-cloudy boundary (no harsh solid-blue -> solid-red cliff)
-    const blueEdge = cloudPinOffsetToRgba(null, 9.9);
-    const cloudEdge = cloudPinOffsetToRgba(1500, 10.1);
-    expect(blueEdge[2]).toBeGreaterThan(blueEdge[0]);
-    expect(blueEdge[3]).toBeLessThanOrEqual(40);
-    expect(cloudEdge[0]).toBeGreaterThan(cloudEdge[2]);
-    expect(cloudEdge[3]).toBeLessThanOrEqual(40);
+    // Soft feathering between 5% and 12%
+    const edge = cloudOverlayToRgba(9, 0, 9);
+    expect(edge[1]).toBeGreaterThan(edge[0]);
+    expect(edge[3]).toBeGreaterThan(0);
+    expect(edge[3]).toBeLessThan(clear[3]);
 
-    // Below pin height -> green
-    const below = cloudPinOffsetToRgba(-1500, 80);
-    expect(below[1]).toBeGreaterThan(below[0]);
-    expect(below[1]).toBeGreaterThan(below[2]);
+    // Clouds only below 4000 m -> transparent on draped raster (rendered as 3D grey clouds)
+    const lowMidOnly = cloudOverlayToRgba(80, 0, 80);
+    expect(lowMidOnly[3]).toBe(0);
 
-    // Middle / at pin height (0 m) -> orange
-    const mid = cloudPinOffsetToRgba(0, 80);
-    expect(mid[0]).toBeGreaterThan(mid[1]);
-    expect(mid[1]).toBeGreaterThan(mid[2]);
-    expect(mid[1]).toBeGreaterThanOrEqual(90);
-
-    // Above pin height -> red
-    const above = cloudPinOffsetToRgba(1500, 80);
-    expect(above[0]).toBeGreaterThan(above[1] + 80);
-    expect(above[0]).toBeGreaterThan(above[2] + 80);
+    // Clouds above 4000 m -> red overlay
+    const high = cloudOverlayToRgba(85, 80, 0);
+    expect(high[3]).toBeGreaterThan(120);
+    expect(high[0]).toBeGreaterThan(high[1] + 100); // red dominant
+    expect(high[0]).toBeGreaterThan(high[2] + 100);
   });
 
   it('SLABS exposure keeps low-angle terrain transparent and DL5 uniform red (no green)', () => {

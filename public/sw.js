@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mt-offline-v4';
+const CACHE_NAME = 'mt-offline-v5';
 
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest'];
 

@@ -149,7 +149,6 @@ function bootstrap(): void {
 
   let favorites: FavoriteLocation[] = loadFavorites();
   let savedTours: SavedTour[] = loadSavedTours();
-  let activePin: PinLocation | null = null;
   let lastInspection: PointInspection | null = null;
   let tourFilters: TourAttribute[] = [];
   let selectedTourId: string | null = null;
@@ -215,7 +214,7 @@ function bootstrap(): void {
   };
 
   const syncLegends = () => {
-    bottomBar.renderLegends(getActiveLayerIds(), activePin ? activePin.elevationM : null);
+    bottomBar.renderLegends(getActiveLayerIds());
   };
 
   const pushSlabsWorkerState = () => {
@@ -235,11 +234,11 @@ function bootstrap(): void {
     const refinedGrid = weatherService.getRefinedGrid();
     if (!baseGrid && !refinedGrid) return;
     const hourIdx = getCurrentHourIdx();
-    const pinAlt = activePin ? activePin.elevationM : null;
 
-    const versions = weatherProtocol.updateState(baseGrid, refinedGrid, hourIdx, pinAlt);
+    const version = weatherProtocol.updateState(baseGrid, refinedGrid, hourIdx);
     const visibleWeather = WEATHER_LAYERS.filter((w) => layers[w].visible);
-    mapController.refreshWeatherSources(versions, visibleWeather);
+    mapController.refreshWeatherSources(version, visibleWeather);
+    mapController.setCloud3DData(baseGrid, refinedGrid, hourIdx);
     mapController.setWeatherVectors(
       weatherService.getOverlayVectors(hourIdx, mapController.getViewportBbox())
     );
@@ -445,14 +444,6 @@ function bootstrap(): void {
 
     if (seq !== inspectSeq || mode !== 'location' || settingsOpen) return;
 
-    activePin = { lng, lat, elevationM: dem.elevation, name: placeName, category };
-    // Automatically switch Cloud Cover to Pin-Relative Altitude Mode (updates only cloudVersion)
-    if (weatherService.getBaseGrid() || weatherService.getRefinedGrid()) {
-      renderWeatherLayers();
-    } else {
-      syncLegends();
-    }
-
     const hourIdx = getCurrentHourIdx();
     const gridWeather = weatherService.sampleFromGrid(lng, lat, hourIdx, dem.elevation);
     const avy = avalancheService.lookupAtPoint(lng, lat);
@@ -491,16 +482,10 @@ function bootstrap(): void {
 
   const clearPin = () => {
     inspectSeq++;
-    activePin = null;
     lastInspection = null;
     favoritesBar.setActive('');
     mapController.setPin(null, null);
     inspectorCard.reset();
-    if (weatherService.getBaseGrid() || weatherService.getRefinedGrid()) {
-      renderWeatherLayers();
-    } else {
-      syncLegends();
-    }
   };
 
   const renderTourPanel = () => {

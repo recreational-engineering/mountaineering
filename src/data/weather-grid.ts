@@ -1,7 +1,6 @@
 import { ALPS_WEATHER_BBOX, formatLocalDate } from '../config/alps';
 import {
-  cloudPinOffsetToRgba,
-  cloudTotalToRgba,
+  cloudOverlayToRgba,
   groundTempToRgba,
   precipitationToRgba,
   snowHeightToRgba,
@@ -361,6 +360,234 @@ function estimateCloudAltitudeCore(
   return 3000;
 }
 
+export const CLOUD_3D_MAX_ALT_M = 4000;
+
+export interface CloudDeckBand {
+  baseM: number; // meters ASL (250 .. 3750)
+  topM: number; // meters ASL (baseM + 250 .. 4000)
+  coveragePct: number; // 0 .. 100
+  convectiveRatio: number; // 0 .. 1 (thickness / 2200)
+}
+
+export interface PointCloudProfile {
+  totalPct: number;
+  highCloudAbove4000Pct: number;
+  lowMidCloudBelow4000Pct: number;
+  decksBelow4000: CloudDeckBand[];
+}
+
+const LEVEL_HALF_THICKNESS_M = [320, 380, 420, 460, 420, 500] as const;
+
+function buildCloudProfileFromLevels(
+  totalRaw: number,
+  lowRaw: number,
+  midRaw: number,
+  highRaw: number,
+  levelClouds: readonly number[],
+  levelHeights: readonly number[],
+  elevationM: number
+): PointCloudProfile {
+  const clampPct = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0);
+  const totalPct = clampPct(totalRaw);
+  const lowPct = clampPct(lowRaw);
+  const midPct = clampPct(midRaw);
+  const highPct = clampPct(highRaw);
+
+  let highCloudAbove4000Pct = highPct;
+  const rawBands: Array<{ baseM: number; topM: number; coveragePct: number }> = [];
+
+  for (let i = 0; i < 6; i++) {
+    const c = clampPct(levelClouds[i] ?? 0);
+    const rawH = levelHeights[i] ?? 0;
+    const h = Number.isFinite(rawH) && rawH > 0 ? rawH : STD_ATMOS_HEIGHTS_M[i];
+
+    if (h > CLOUD_3D_MAX_ALT_M) {
+      if (c > highCloudAbove4000Pct) highCloudAbove4000Pct = c;
+    } else if (c >= 12) {
+      const half = LEVEL_HALF_THICKNESS_M[i];
+      const baseM = Math.max(250, h - half);
+      const topM = Math.min(CLOUD_3D_MAX_ALT_M, h + half);
+      rawBands.push({ baseM, topM, coveragePct: c });
+    }
+  }
+
+  if (totalPct < 10) {
+    highCloudAbove4000Pct = Math.min(highCloudAbove4000Pct, totalPct);
+  }
+
+  // Filter out wholly underground pressure-level bands if at least one above-ground band exists
+  let filteredBands = rawBands;
+  if (Number.isFinite(elevationM) && elevationM > 0 && rawBands.length > 0) {
+    const aboveGround = rawBands.filter((b) => b.topM > elevationM - 100);
+    if (aboveGround.length > 0) {
+      filteredBands = rawBands.filter((b) => b.topM >= elevationM - 150);
+    }
+  }
+
+  // Fallback to low / mid / total when no pressure-level bands < 4000 m are >= 12%
+  if (filteredBands.length === 0) {
+    if (lowPct >= 12) {
+      const lowBase = Math.max(450, Math.min(1200, Number.isFinite(elevationM) && elevationM > 0 ? elevationM : 900));
+      filteredBands.push({ baseM: lowBase, topM: 2100, coveragePct: lowPct });
+    }
+    if (midPct >= 12) {
+      filteredBands.push({ baseM: 2100, topM: 3850, coveragePct: midPct });
+    }
+    if (filteredBands.length === 0 && totalPct >= 12 && highCloudAbove4000Pct < 12) {
+      filteredBands.push({ baseM: 1800, topM: 3200, coveragePct: totalPct });
+    }
+  }
+
+  // Sort by baseM and merge overlapping or nearby intervals (gap <= 450 m)
+  filteredBands.sort((a, b) => a.baseM - b.baseM);
+  const merged: Array<{ baseM: number; topM: number; coveragePct: number }> = [];
+  for (const band of filteredBands) {
+    const prev = merged[merged.length - 1];
+    if (prev && band.baseM <= prev.topM + 450) {
+      prev.baseM = Math.min(prev.baseM, band.baseM);
+      prev.topM = Math.max(prev.topM, band.topM);
+      prev.coveragePct = Math.max(prev.coveragePct, band.coveragePct);
+    } else {
+      merged.push({ ...band });
+    }
+  }
+
+  const decksBelow4000: CloudDeckBand[] = merged.map((b) => {
+    const topM = Math.min(CLOUD_3D_MAX_ALT_M, Math.max(500, b.topM));
+    const baseM = Math.max(250, Math.min(b.baseM, topM - 250));
+    const thickness = Math.max(250, topM - baseM);
+    return {
+      baseM,
+      topM,
+      coveragePct: b.coveragePct,
+      convectiveRatio: Math.min(1, thickness / 2200),
+    };
+  });
+
+  const lowMidCloudBelow4000Pct = decksBelow4000.reduce((m, d) => Math.max(m, d.coveragePct), 0);
+
+  return {
+    totalPct,
+    highCloudAbove4000Pct,
+    lowMidCloudBelow4000Pct,
+    decksBelow4000,
+  };
+}
+
+/**
+ * Classifies a grid point's vertical cloud profile into:
+ * - High clouds above 4000 m ASL (draped red overlay)
+ * - Cohesive vertical cloud decks between ground and 4000 m ASL (3D translucent grey cloud models)
+ * - Clear sky (draped green overlay when no clouds exist at any height)
+ */
+export function analyzePointCloudProfile(
+  pt: WeatherGridPoint,
+  hourIdx: number
+): PointCloudProfile {
+  const maxLen = Math.max(pt.times.length, pt.cloudTotal.length);
+  if (maxLen === 0) {
+    return {
+      totalPct: 0,
+      highCloudAbove4000Pct: 0,
+      lowMidCloudBelow4000Pct: 0,
+      decksBelow4000: [],
+    };
+  }
+  const idx = Math.min(Math.max(0, hourIdx), maxLen - 1);
+
+  return buildCloudProfileFromLevels(
+    pt.cloudTotal[idx] ?? 0,
+    pt.cloudLow[idx] ?? 0,
+    pt.cloudMid[idx] ?? 0,
+    pt.cloudHigh[idx] ?? 0,
+    [
+      pt.cloud925[idx] ?? 0,
+      pt.cloud850[idx] ?? 0,
+      pt.cloud750[idx] ?? 0,
+      pt.cloud700[idx] ?? 0,
+      pt.cloud600[idx] ?? 0,
+      pt.cloud500[idx] ?? 0,
+    ],
+    [
+      pt.gh925[idx] ?? 0,
+      pt.gh850[idx] ?? 0,
+      pt.gh750[idx] ?? 0,
+      pt.gh700[idx] ?? 0,
+      pt.gh600[idx] ?? 0,
+      pt.gh500[idx] ?? 0,
+    ],
+    pt.elevation
+  );
+}
+
+/**
+ * Bilinearly interpolates all vertical cloud fields at an arbitrary (lng, lat)
+ * inside `grid` and analyzes the resulting cloud profile.
+ */
+export function sampleCloudProfileAt(
+  grid: WeatherGrid,
+  hourIdx: number,
+  lng: number,
+  lat: number
+): PointCloudProfile {
+  const [west, south, east, north] = grid.bbox;
+  const u = east === west ? 0 : Math.max(0, Math.min(1, (lng - west) / (east - west)));
+  const v = north === south ? 0 : Math.max(0, Math.min(1, (lat - south) / (north - south)));
+
+  const x = u * (grid.cols - 1);
+  const y = v * (grid.rows - 1);
+  const c0 = Math.floor(x);
+  const r0 = Math.floor(y);
+  const c1 = Math.min(grid.cols - 1, c0 + 1);
+  const r1 = Math.min(grid.rows - 1, r0 + 1);
+  const fx = x - c0;
+  const fy = y - r0;
+
+  const p00 = grid.points[r0 * grid.cols + c0];
+  const p10 = grid.points[r0 * grid.cols + c1];
+  const p01 = grid.points[r1 * grid.cols + c0];
+  const p11 = grid.points[r1 * grid.cols + c1];
+  const w00 = (1 - fx) * (1 - fy);
+  const w10 = fx * (1 - fy);
+  const w01 = (1 - fx) * fy;
+  const w11 = fx * fy;
+
+  const bilerpArr = (getArr: (pt: WeatherGridPoint) => Float32Array): number => {
+    const read = (pt: WeatherGridPoint) => {
+      const arr = getArr(pt);
+      return arr.length === 0 ? 0 : arr[clampIdx(hourIdx, arr.length)];
+    };
+    return read(p00) * w00 + read(p10) * w10 + read(p01) * w01 + read(p11) * w11;
+  };
+
+  const elevationM =
+    p00.elevation * w00 + p10.elevation * w10 + p01.elevation * w01 + p11.elevation * w11;
+
+  return buildCloudProfileFromLevels(
+    bilerpArr((p) => p.cloudTotal),
+    bilerpArr((p) => p.cloudLow),
+    bilerpArr((p) => p.cloudMid),
+    bilerpArr((p) => p.cloudHigh),
+    [
+      bilerpArr((p) => p.cloud925),
+      bilerpArr((p) => p.cloud850),
+      bilerpArr((p) => p.cloud750),
+      bilerpArr((p) => p.cloud700),
+      bilerpArr((p) => p.cloud600),
+      bilerpArr((p) => p.cloud500),
+    ],
+    [
+      bilerpArr((p) => p.gh925),
+      bilerpArr((p) => p.gh850),
+      bilerpArr((p) => p.gh750),
+      bilerpArr((p) => p.gh700),
+      bilerpArr((p) => p.gh600),
+      bilerpArr((p) => p.gh500),
+    ],
+    elevationM
+  );
+}
+
 /**
  * Estimates dominant cloud altitude (meters ASL) from Open-Meteo pressure-level cloud layers
  * (925, 850, 750, 700, 600, 500 hPa) and their geopotential heights.
@@ -653,10 +880,9 @@ function renderGridToDataUrl(
   return canvas.toDataURL('image/png');
 }
 
-function renderPinCloudToDataUrl(
+function renderCloudOverlayToDataUrl(
   grid: WeatherGrid,
   hourIdx: number,
-  pinGroundAltM: number,
   width = 220,
   height = 140
 ): string {
@@ -671,15 +897,15 @@ function renderPinCloudToDataUrl(
   const data = img.data;
 
   const count = grid.cols * grid.rows;
-  const cloudPctGrid = new Float32Array(count);
-  const cloudAltGrid = new Float32Array(count);
+  const totalGrid = new Float32Array(count);
+  const highGrid = new Float32Array(count);
+  const lowMidGrid = new Float32Array(count);
 
   for (let i = 0; i < grid.points.length; i++) {
-    const pt = grid.points[i];
-    const idx = clampIdx(hourIdx, pt.cloudTotal.length);
-    cloudPctGrid[i] = pt.cloudTotal[idx] ?? 0;
-    const alt = estimateCloudAltitudeForInterpolation(pt, hourIdx);
-    cloudAltGrid[i] = alt === null ? Number.NaN : alt;
+    const profile = analyzePointCloudProfile(grid.points[i], hourIdx);
+    totalGrid[i] = profile.totalPct;
+    highGrid[i] = profile.highCloudAbove4000Pct;
+    lowMidGrid[i] = profile.lowMidCloudBelow4000Pct;
   }
 
   for (let py = 0; py < height; py++) {
@@ -706,47 +932,23 @@ function renderPinCloudToDataUrl(
       const w01 = (1 - fx) * fy;
       const w11 = fx * fy;
 
-      const cloudPct =
-        cloudPctGrid[i00] * w00 +
-        cloudPctGrid[i10] * w10 +
-        cloudPctGrid[i01] * w01 +
-        cloudPctGrid[i11] * w11;
+      const total =
+        totalGrid[i00] * w00 +
+        totalGrid[i10] * w10 +
+        totalGrid[i01] * w01 +
+        totalGrid[i11] * w11;
+      const high =
+        highGrid[i00] * w00 +
+        highGrid[i10] * w10 +
+        highGrid[i01] * w01 +
+        highGrid[i11] * w11;
+      const lowMid =
+        lowMidGrid[i00] * w00 +
+        lowMidGrid[i10] * w10 +
+        lowMidGrid[i01] * w01 +
+        lowMidGrid[i11] * w11;
 
-      let offsetM: number | null = null;
-      if (cloudPct >= 5) {
-        let wSum = 0;
-        let altSum = 0;
-        const c00 = Math.max(0, cloudPctGrid[i00] - 5);
-        const c10 = Math.max(0, cloudPctGrid[i10] - 5);
-        const c01 = Math.max(0, cloudPctGrid[i01] - 5);
-        const c11 = Math.max(0, cloudPctGrid[i11] - 5);
-        if (Number.isFinite(cloudAltGrid[i00]) && c00 > 0) {
-          const cw = w00 * c00;
-          wSum += cw;
-          altSum += cloudAltGrid[i00] * cw;
-        }
-        if (Number.isFinite(cloudAltGrid[i10]) && c10 > 0) {
-          const cw = w10 * c10;
-          wSum += cw;
-          altSum += cloudAltGrid[i10] * cw;
-        }
-        if (Number.isFinite(cloudAltGrid[i01]) && c01 > 0) {
-          const cw = w01 * c01;
-          wSum += cw;
-          altSum += cloudAltGrid[i01] * cw;
-        }
-        if (Number.isFinite(cloudAltGrid[i11]) && c11 > 0) {
-          const cw = w11 * c11;
-          wSum += cw;
-          altSum += cloudAltGrid[i11] * cw;
-        }
-
-        if (wSum > 0) {
-          offsetM = altSum / wSum - pinGroundAltM;
-        }
-      }
-      const rgba: Rgba = cloudPinOffsetToRgba(offsetM, cloudPct);
-
+      const rgba: Rgba = cloudOverlayToRgba(total, high, lowMid);
       const offset = (py * width + px) * 4;
       data[offset] = rgba[0];
       data[offset + 1] = rgba[1];
@@ -1442,7 +1644,6 @@ export class WeatherService {
   renderLayer(
     layer: WeatherLayerId,
     hourIdx: number,
-    pinGroundAltM: number | null,
     gridOverride?: WeatherGrid | null
   ): RenderedWeatherOverlay | null {
     const grid = gridOverride ?? this.getActiveGrid();
@@ -1451,10 +1652,7 @@ export class WeatherService {
     let dataUrl = '';
     switch (layer) {
       case 'cloud':
-        dataUrl =
-          pinGroundAltM === null
-            ? renderGridToDataUrl(grid, hourIdx, (p) => p.cloudTotal, cloudTotalToRgba)
-            : renderPinCloudToDataUrl(grid, hourIdx, pinGroundAltM);
+        dataUrl = renderCloudOverlayToDataUrl(grid, hourIdx);
         break;
       case 'wind':
         dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.windSpeedKmh, windSpeedToRgba);

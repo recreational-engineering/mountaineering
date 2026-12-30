@@ -1,6 +1,6 @@
 import {
-  CLOUD_PIN_LEGEND_GRADIENT,
-  CLOUD_PIN_NO_CLOUD_HEX,
+  CLOUD_CLEAR_GREEN_HEX,
+  CLOUD_HIGH_RED_HEX,
   LAYER_LEGENDS,
 } from '../config/scales';
 import type { LayerId } from '../types';
@@ -18,10 +18,7 @@ function formatDateLabel(dateStr: string): string {
   return dt.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
-export function buildLegendMarkup(
-  activeLayers: LayerId[],
-  pinGroundAltM: number | null
-): string {
+export function buildLegendMarkup(activeLayers: LayerId[]): string {
   if (activeLayers.length === 0) return '';
 
   // Show horizontal colorbar(s) for active color overlay(s) (up to 2 stacked compactly)
@@ -29,25 +26,23 @@ export function buildLegendMarkup(
   return shown
     .map((id) => {
       const spec = LAYER_LEGENDS[id];
-      const isCloudPin = id === 'cloud' && pinGroundAltM !== null;
 
-      if (isCloudPin) {
-        const title = `Clouds vs Pin (${Math.round(pinGroundAltM)} m)`;
+      if (id === 'cloud') {
         return `
           <div class="colorbar-pill" id="legend-${id}">
-            <span class="colorbar-title">${escapeHtml(title)}</span>
-            <div class="colorbar-pin-cloud-wrap">
-              <div class="colorbar-discrete-entry" title="No cloud (&lt;10% cover)">
-                <div class="colorbar-discrete-swatch" style="background:${CLOUD_PIN_NO_CLOUD_HEX}"></div>
-                <div class="colorbar-labels"><span>No cloud</span></div>
+            <span class="colorbar-title">${escapeHtml(spec.title)}</span>
+            <div class="colorbar-cloud-modes">
+              <div class="colorbar-discrete-entry" title="No clouds at any height">
+                <div class="colorbar-discrete-swatch" style="background:${CLOUD_CLEAR_GREEN_HEX}"></div>
+                <div class="colorbar-labels"><span>No clouds</span></div>
               </div>
-              <div class="colorbar-track-wrap colorbar-pin-gradient-wrap">
-                <div class="colorbar-gradient" style="background:${CLOUD_PIN_LEGEND_GRADIENT}"></div>
-                <div class="colorbar-labels">
-                  <span>-2000 m</span>
-                  <span>Pin (0 m)</span>
-                  <span>+2000 m</span>
-                </div>
+              <div class="colorbar-discrete-entry" title="3D translucent grey cloud models between ground and 4000 m">
+                <div class="colorbar-discrete-swatch" style="background:linear-gradient(180deg, #dde3ea 0%, #7d8794 100%)"></div>
+                <div class="colorbar-labels"><span>3D &lt; 4 km</span></div>
+              </div>
+              <div class="colorbar-discrete-entry" title="High clouds above 4000 m">
+                <div class="colorbar-discrete-swatch" style="background:${CLOUD_HIGH_RED_HEX}"></div>
+                <div class="colorbar-labels"><span>&gt; 4000 m</span></div>
               </div>
             </div>
           </div>
@@ -152,7 +147,7 @@ export class BottomBar {
     this.timeLabelEl.textContent = `${String(this.hour).padStart(2, '0')}:00`;
   }
 
-  renderLegends(activeLayers: LayerId[], pinGroundAltM: number | null): void {
-    this.legendMount.innerHTML = buildLegendMarkup(activeLayers, pinGroundAltM);
+  renderLegends(activeLayers: LayerId[]): void {
+    this.legendMount.innerHTML = buildLegendMarkup(activeLayers);
   }
 }

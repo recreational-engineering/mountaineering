@@ -96,8 +96,9 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
   it('renders visible RGBA pixels for all 6 weather layers inside the Alps', () => {
     const baseGrid = makeUniformGrid('base', ALPS_WEATHER_BBOX, {
       cloudTotal: 85,
-      cloud850: 85,
-      gh850: 1500,
+      cloud850: 0,
+      cloud600: 85,
+      gh600: 4250,
       wind: 42,
       temp: -4,
       precip: 3.5,
@@ -122,7 +123,6 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
         baseGrid,
         refinedGrid: null,
         hourIdx: 0,
-        pinGroundAltM: null,
       });
       expect(res.hasVisible).toBe(true);
       expect(res.rgba.length).toBe(32 * 32 * 4);
@@ -134,10 +134,15 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
     }
   });
 
-  it('switches cloud cover from grey (no pin) to green below pin / red above pin', () => {
+  it('renders unified cloud overlay: green when clear, transparent when only < 4000 m, and red when > 4000 m', () => {
+    const clearGrid = makeUniformGrid('clear', ALPS_WEATHER_BBOX, {
+      cloudTotal: 0,
+      cloud850: 0,
+      cloud600: 0,
+    });
     const lowCloudGrid = makeUniformGrid('low', ALPS_WEATHER_BBOX, {
-      cloudTotal: 90,
-      cloud850: 90,
+      cloudTotal: 85,
+      cloud850: 85,
       gh850: 1500,
       cloud600: 0,
     });
@@ -145,44 +150,48 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
       cloudTotal: 90,
       cloud850: 0,
       cloud600: 90,
-      gh600: 4200,
+      gh600: 4250,
     });
 
-    const grey = renderWeatherTileRgba({
+    const clearRes = renderWeatherTileRgba({
+      layer: 'cloud',
+      ...INNSBRUCK_TILE,
+      tileSize: 16,
+      baseGrid: clearGrid,
+      refinedGrid: null,
+      hourIdx: 0,
+    });
+    const lowRes = renderWeatherTileRgba({
       layer: 'cloud',
       ...INNSBRUCK_TILE,
       tileSize: 16,
       baseGrid: lowCloudGrid,
       refinedGrid: null,
       hourIdx: 0,
-      pinGroundAltM: null,
     });
-    const below = renderWeatherTileRgba({
-      layer: 'cloud',
-      ...INNSBRUCK_TILE,
-      tileSize: 16,
-      baseGrid: lowCloudGrid,
-      refinedGrid: null,
-      hourIdx: 0,
-      pinGroundAltM: 2800,
-    });
-    const above = renderWeatherTileRgba({
+    const highRes = renderWeatherTileRgba({
       layer: 'cloud',
       ...INNSBRUCK_TILE,
       tileSize: 16,
       baseGrid: highCloudGrid,
       refinedGrid: null,
       hourIdx: 0,
-      pinGroundAltM: 2800,
     });
 
     const mid = (8 * 16 + 8) * 4;
-    // No pin -> neutral grey (R, G, B close to each other)
-    expect(Math.abs(grey.rgba[mid] - grey.rgba[mid + 1])).toBeLessThan(25);
-    // Clouds at 1500 m below 2800 m pin -> green dominant
-    expect(below.rgba[mid + 1]).toBeGreaterThan(below.rgba[mid] + 30);
-    // Clouds at 4200 m above 2800 m pin -> red dominant
-    expect(above.rgba[mid]).toBeGreaterThan(above.rgba[mid + 1] + 30);
+    // Clear sky at all heights -> green overlay
+    expect(clearRes.hasVisible).toBe(true);
+    expect(clearRes.rgba[mid + 1]).toBeGreaterThan(clearRes.rgba[mid] + 50);
+    expect(clearRes.rgba[mid + 1]).toBeGreaterThan(clearRes.rgba[mid + 2] + 50);
+
+    // Clouds only below 4000 m -> transparent draped tile (shown as 3D grey clouds)
+    expect(lowRes.hasVisible).toBe(false);
+    expect(lowRes.rgba[mid + 3]).toBe(0);
+
+    // Clouds above 4000 m -> red overlay
+    expect(highRes.hasVisible).toBe(true);
+    expect(highRes.rgba[mid]).toBeGreaterThan(highRes.rgba[mid + 1] + 100);
+    expect(highRes.rgba[mid]).toBeGreaterThan(highRes.rgba[mid + 2] + 100);
   });
 
   it('falls back seamlessly from refinedGrid to baseGrid outside refinedGrid bbox', () => {
@@ -197,7 +206,6 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
       baseGrid,
       refinedGrid,
       hourIdx: 0,
-      pinGroundAltM: null,
     });
 
     expect(res.hasVisible).toBe(true);
@@ -218,7 +226,6 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
       baseGrid,
       refinedGrid: null,
       hourIdx: 0,
-      pinGroundAltM: null,
     });
     expect(res.hasVisible).toBe(false);
   });
@@ -250,89 +257,25 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
     expect(computeGridViewportRange(baseGrid, 'wind', 0, [6.0, 44.5, 15.5, 48.0], null)?.min).toBeCloseTo(22, 0);
   });
 
-  it('renders orange at pin altitude and blue for clear sky when pin is placed (transparent without pin)', () => {
-    const midCloudGrid = makeUniformGrid('mid', ALPS_WEATHER_BBOX, {
-      cloudTotal: 85,
-      cloud850: 85,
-      gh850: 2500,
-    });
-    const clearGrid = makeUniformGrid('clear', ALPS_WEATHER_BBOX, {
-      cloudTotal: 0,
-      cloud850: 0,
-      cloud600: 0,
-    });
-
-    const atPin = renderWeatherTileRgba({
-      layer: 'cloud',
-      ...INNSBRUCK_TILE,
-      tileSize: 16,
-      baseGrid: midCloudGrid,
-      refinedGrid: null,
-      hourIdx: 0,
-      pinGroundAltM: 2500,
-    });
-    const clearWithPin = renderWeatherTileRgba({
-      layer: 'cloud',
-      ...INNSBRUCK_TILE,
-      tileSize: 16,
-      baseGrid: clearGrid,
-      refinedGrid: null,
-      hourIdx: 0,
-      pinGroundAltM: 2500,
-    });
-    const clearNoPin = renderWeatherTileRgba({
-      layer: 'cloud',
-      ...INNSBRUCK_TILE,
-      tileSize: 16,
-      baseGrid: clearGrid,
-      refinedGrid: null,
-      hourIdx: 0,
-      pinGroundAltM: null,
-    });
-
-    const mid = (8 * 16 + 8) * 4;
-    // Cloud at pin height -> orange (R > G > B, G >= 90)
-    expect(atPin.rgba[mid]).toBeGreaterThan(atPin.rgba[mid + 1]);
-    expect(atPin.rgba[mid + 1]).toBeGreaterThan(atPin.rgba[mid + 2]);
-    expect(atPin.rgba[mid + 1]).toBeGreaterThanOrEqual(90);
-
-    // Clear sky with pin -> blue (B > R, B > G, A > 0)
-    expect(clearWithPin.hasVisible).toBe(true);
-    expect(clearWithPin.rgba[mid + 3]).toBeGreaterThan(0);
-    expect(clearWithPin.rgba[mid + 2]).toBeGreaterThan(clearWithPin.rgba[mid]);
-    expect(clearWithPin.rgba[mid + 2]).toBeGreaterThan(clearWithPin.rgba[mid + 1]);
-
-    // Clear sky without pin -> stays transparent
-    expect(clearNoPin.hasVisible).toBe(false);
-  });
-
-  it('WeatherProtocolManager only increments cloudVersion when only pinGroundAltM changes and skips unchanged updates', () => {
+  it('WeatherProtocolManager increments version only when grid or hour changes', () => {
     const mgr = new WeatherProtocolManager();
     const grid = makeUniformGrid('base', ALPS_WEATHER_BBOX, { wind: 20 });
 
-    const v1 = mgr.updateState(grid, null, 0, null);
-    expect(v1.weatherVersion).toBe(2);
-    expect(v1.cloudVersion).toBe(2);
+    const v1 = mgr.updateState(grid, null, 0);
+    expect(v1).toBe(2);
 
-    // Unchanged state -> neither version increments
-    const vSame = mgr.updateState(grid, null, 0, null);
-    expect(vSame).toEqual(v1);
+    // Unchanged state -> version does not increment
+    const vSame = mgr.updateState(grid, null, 0);
+    expect(vSame).toBe(v1);
 
-    // Only pin changes -> only cloudVersion increments
-    const vPin = mgr.updateState(grid, null, 0, 2600);
-    expect(vPin.weatherVersion).toBe(v1.weatherVersion);
-    expect(vPin.cloudVersion).toBe(v1.cloudVersion + 1);
-    expect(mgr.getVersionForLayer('wind')).toBe(vPin.weatherVersion);
-    expect(mgr.getVersionForLayer('cloud')).toBe(vPin.cloudVersion);
-
-    // Hour changes -> both increment
-    const vHour = mgr.updateState(grid, null, 1, 2600);
-    expect(vHour.weatherVersion).toBe(vPin.weatherVersion + 1);
-    expect(vHour.cloudVersion).toBe(vPin.cloudVersion + 1);
+    // Hour changes -> version increments
+    const vHour = mgr.updateState(grid, null, 1);
+    expect(vHour).toBe(v1 + 1);
+    expect(mgr.getVersion()).toBe(vHour);
   });
 
-  it('smoothly feathers clear-sky blue to cloudy red across a gradient grid without harsh edge jumps', () => {
-    // 4x4 grid over Innsbruck: west side clear (0% cloud), east side high cloud (90% at 4200 m)
+  it('smoothly feathers clear-sky green to high-cloud red across a gradient grid', () => {
+    // 4x4 grid over Innsbruck: west side clear (0% cloud), east side high cloud (90% at 4250 m)
     const bbox: [number, number, number, number] = [10.0, 46.5, 12.5, 48.0];
     const cols = 4;
     const rows = 4;
@@ -346,7 +289,7 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
           makeGridPoint(lng, lat, {
             cloudTotal: cloudy ? 90 : 0,
             cloud600: cloudy ? 90 : 0,
-            gh600: 4200,
+            gh600: 4250,
           })
         );
       }
@@ -369,24 +312,21 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
       baseGrid: gradGrid,
       refinedGrid: null,
       hourIdx: 0,
-      pinGroundAltM: 2500,
     });
 
     expect(res.hasVisible).toBe(true);
-    // Scan horizontal centerline from west (clear blue) to east (cloudy red):
-    // There must be low-alpha feathered pixels (alpha <= 60) between the blue and red zones
     const row = 32;
-    let sawBlue = false;
+    let sawGreen = false;
     let sawFeathered = false;
     let sawRed = false;
     for (let px = 0; px < 64; px++) {
       const p = (row * 64 + px) * 4;
-      const [r, _g, b, a] = [res.rgba[p], res.rgba[p + 1], res.rgba[p + 2], res.rgba[p + 3]];
-      if (b > r + 40 && a >= 100) sawBlue = true;
+      const [r, g, b, a] = [res.rgba[p], res.rgba[p + 1], res.rgba[p + 2], res.rgba[p + 3]];
+      if (g > r + 40 && a >= 80) sawGreen = true;
       if (a > 0 && a <= 60) sawFeathered = true;
-      if (r > b + 40 && a >= 100) sawRed = true;
+      if (r > b + 40 && r > g + 40 && a >= 80) sawRed = true;
     }
-    expect(sawBlue).toBe(true);
+    expect(sawGreen).toBe(true);
     expect(sawFeathered).toBe(true);
     expect(sawRed).toBe(true);
   });
