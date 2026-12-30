@@ -7,6 +7,7 @@ import type {
   SeasonMode,
 } from '../types';
 import { escapeHtml } from '../utils/html';
+import { afterPaint } from './slider-activity';
 
 export interface SettingsPanelCallbacks {
   onClose: () => void;
@@ -97,10 +98,10 @@ export class SettingsPanel {
 
           <div class="panel-section">
             <p class="section-label">Map</p>
-            <label class="check-row">
-              <span>3D terrain</span>
-              <input type="checkbox" id="settings-3d-cb" ${settings.is3D ? 'checked' : ''} />
-            </label>
+            <div class="segmented" role="group" aria-label="Map view">
+              <button type="button" class="seg-btn${settings.is3D ? '' : ' active'}" id="settings-2d-btn" aria-pressed="${!settings.is3D}">2D</button>
+              <button type="button" class="seg-btn${settings.is3D ? ' active' : ''}" id="settings-3d-btn" aria-pressed="${settings.is3D}">3D</button>
+            </div>
             <label class="check-row">
               <span>Hillshade</span>
               <input type="checkbox" id="settings-hillshade-cb" ${settings.hillshade ? 'checked' : ''} />
@@ -170,11 +171,19 @@ export class SettingsPanel {
       .querySelector<HTMLButtonElement>('#settings-summer-btn')!
       .addEventListener('click', () => this.callbacks.onChangeSeason('summer'));
 
-    this.container
-      .querySelector<HTMLInputElement>('#settings-3d-cb')!
-      .addEventListener('change', (e) =>
-        this.callbacks.onToggle3D((e.target as HTMLInputElement).checked)
-      );
+    const viewBtns = [false, true].map((is3D) => ({
+      is3D,
+      el: this.container.querySelector<HTMLButtonElement>(`#settings-${is3D ? 3 : 2}d-btn`)!,
+    }));
+    for (const { is3D, el } of viewBtns) {
+      el.addEventListener('click', () => {
+        for (const btn of viewBtns) {
+          btn.el.classList.toggle('active', btn.is3D === is3D);
+          btn.el.setAttribute('aria-pressed', String(btn.is3D === is3D));
+        }
+        afterPaint(() => this.callbacks.onToggle3D(is3D));
+      });
+    }
     this.container
       .querySelector<HTMLInputElement>('#settings-hillshade-cb')!
       .addEventListener('change', (e) =>

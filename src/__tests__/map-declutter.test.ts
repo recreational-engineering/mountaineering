@@ -20,4 +20,9 @@ describe('map stays free of extras until they are asked for', () => {
     expect(indexHtml).not.toContain('favorites-bar');
     expect(indexHtml).not.toContain('gps-locate-btn');
   });
+
+  it('has no 3D button or separate compass on the map', () => {
+    expect(indexHtml).not.toContain('map-3d-btn');
+    expect(indexHtml).not.toContain('map-compass-btn');
+  });
 });
