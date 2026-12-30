@@ -12,7 +12,6 @@ import {
 import { AvalancheService } from './data/avalanche';
 import { mixCloudFields } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
-import { CloudOverlayManager } from './data/cloud-overlay';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
 import {
@@ -76,6 +75,7 @@ import type {
   WeatherLayerId,
 } from './types';
 import { BottomBar, type LegendRanges } from './ui/bottom-bar';
+import { hoursNearestFirst } from './ui/hour-scrubber';
 import { InspectorCard } from './ui/inspector-card';
 import { LayerCard } from './ui/layer-card';
 import { SettingsPanel } from './ui/settings-panel';
@@ -83,6 +83,7 @@ import { TopBar } from './ui/top-bar';
 import { TourPanel } from './ui/tour-panel';
 import { VideoPanel } from './ui/video-panel';
 import { readUrlState, writeUrlState } from './ui/url-state';
+import { runInIdleTime } from './utils/idle-jobs';
 import { buildVideoNotes } from './video/composer';
 import { interpolateGrid } from './video/interpolate';
 import { renderVideo } from './video/render-video';
@@ -204,7 +205,6 @@ function bootstrap(): void {
   const surfaceStore = new SurfaceWeatherStore();
   const weatherProtocol = new WeatherProtocolManager(surfaceStore, demCache);
   const cloudStore = new CloudForecastStore();
-  const cloudOverlay = new CloudOverlayManager(demCache);
   let scheduleRefreshTimer: number | null = null;
   let persistUrlTimer: number | null = null;
 
@@ -319,12 +319,41 @@ function bootstrap(): void {
   let cloudRetryTimer: number | null = null;
   const cloudsInFlight = new Set<Promise<unknown>>();
 
-  // Depends on the forecast and the selected hour only, so moving the map never changes the clouds
+  const cloudsAtHour = (base: WeatherGrid, hour: number) =>
+    cloudStore.getField(base, `${selectedDate}T${String(hour).padStart(2, '0')}:00`);
+
+  let preparedClouds = { base: null as WeatherGrid | null, version: 0, date: '' };
+  let stopPreparingClouds = () => {};
+
+  /** Builds the clouds of the whole day ahead of time, because each hour takes a moment. */
+  const prepareCloudDay = (base: WeatherGrid) => {
+    const version = cloudStore.getVersion();
+    const { base: b, version: v, date } = preparedClouds;
+    if (b === base && v === version && date === selectedDate) return;
+    stopPreparingClouds();
+    preparedClouds = { base, version, date: selectedDate };
+    stopPreparingClouds = runInIdleTime(
+      hoursNearestFirst(selectedHour).map((hour) => () => {
+        const isCurrent = cloudStore.getVersion() === version && preparedClouds.date === selectedDate;
+        if (isCurrent && layers.cloud.visible) cloudsAtHour(base, hour);
+        // Showing the clouds again starts over with what is current then
+        else preparedClouds.date = '';
+      }),
+      () => videoExporting || mapController.map.isMoving()
+    );
+  };
+
+  // Depends on the forecast and the time slider only, so moving the map never changes the clouds
   const renderClouds = () => {
     const base = weatherService.getBaseGrid();
-    if (!base || !cloudsReady || !layers.cloud.visible) return;
-    const { field, version } = cloudOverlay.show(cloudStore.getField(base, getSurfaceTime()));
-    mapController.setCloudField(field, version);
+    if (!base || !cloudsReady || !layers.cloud.visible || videoExporting) return;
+    const position = bottomBar.getPosition();
+    const from = Math.floor(position);
+    const clouds = cloudsAtHour(base, from);
+    mapController.setCloudField(
+      position === from ? clouds : mixCloudFields(clouds, cloudsAtHour(base, from + 1), position - from)
+    );
+    prepareCloudDay(base);
   };
 
   /** Loads finer cloud forecast points around the map centre and redraws only if some arrived. */
@@ -758,6 +787,8 @@ function bootstrap(): void {
   };
 
   const handleScheduleChange = () => {
+    if (scheduleRefreshTimer !== null) window.clearTimeout(scheduleRefreshTimer);
+    scheduleRefreshTimer = null;
     if (anyWeatherVisible()) {
       renderWeatherLayers();
     } else {
@@ -788,7 +819,7 @@ function bootstrap(): void {
     mapEl,
     terrainProtocol,
     weatherProtocol,
-    cloudOverlay,
+    (z, x, y) => demCache.getTile(z, x, y),
     {
       lng: urlState.lng ?? DEFAULT_VIEW.lng,
       lat: urlState.lat ?? DEFAULT_VIEW.lat,
@@ -981,6 +1012,7 @@ function bootstrap(): void {
     onToggleLayer: (id, visible) => {
       layers[id].visible = visible;
       mapController.setLayerVisibility(id, visible, settings.windArrows);
+      bottomBar.setContinuous(layers.cloud.visible);
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
       if (visible && isSurfaceLayer(id)) {
@@ -1040,14 +1072,14 @@ function bootstrap(): void {
         void ensureAvalancheLoaded(true);
       }
     },
-    onHourChange: (hour) => {
+    onHourChange: (hour, isDragging) => {
       selectedHour = hour;
+      // While dragging, the rest of the map follows in a slower rhythm than the clouds
+      if (isDragging && scheduleRefreshTimer !== null) return;
       if (scheduleRefreshTimer !== null) window.clearTimeout(scheduleRefreshTimer);
-      scheduleRefreshTimer = window.setTimeout(() => {
-        scheduleRefreshTimer = null;
-        handleScheduleChange();
-      }, 75);
+      scheduleRefreshTimer = window.setTimeout(handleScheduleChange, isDragging ? 250 : 75);
     },
+    onPositionChange: () => renderClouds(),
   });
 
   const inspectorCard = new InspectorCard(sideDrawerMount, {
@@ -1417,7 +1449,8 @@ function bootstrap(): void {
           cloudStore.getField(base, to.time),
           t
         );
-        await mapController.setVideoClouds(clouds);
+        mapController.setCloudField(clouds);
+        if (isFirst) await mapController.loadCloudGround();
       }
     }
 
@@ -1476,12 +1509,12 @@ function bootstrap(): void {
         throw new Error('The forecast for this view is from another day. Reload the app while online.');
       }
 
+      // Ends a slider movement that is still going on
+      bottomBar.settle();
+      if (scheduleRefreshTimer !== null) handleScheduleChange();
       const before = { date: selectedDate, hour: selectedHour };
       videoExporting = true;
       videoStepTime = '';
-      if (layers.cloud.visible) {
-        mapController.beginVideoClouds((z, x, y) => demCache.getTile(z, x, y));
-      }
       weatherProtocol.setKeepTerrain(true);
       try {
         return await renderVideo({
@@ -1496,7 +1529,6 @@ function bootstrap(): void {
         });
       } finally {
         videoExporting = false;
-        mapController.endVideoClouds();
         weatherProtocol.setKeepTerrain(false);
         void ensureSurfaceLoaded();
         void ensureCloudsLoaded();
@@ -1520,6 +1552,7 @@ function bootstrap(): void {
   topBar.syncConnectivity(isDeviceOnline());
   terrainProtocol.setOnlineStatus(isDeviceOnline());
   bottomBar.setSchedule([selectedDate], selectedDate, selectedHour);
+  bottomBar.setContinuous(layers.cloud.visible);
   layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
   for (const id of Object.keys(layers) as LayerId[]) {

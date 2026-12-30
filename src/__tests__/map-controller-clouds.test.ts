@@ -9,7 +9,8 @@ interface StyleLayer {
 const fake = vi.hoisted(() => ({
   style: null as null | { layers: StyleLayer[]; sources: Record<string, { tiles?: string[] }> },
   handlers: {} as Record<string, () => void>,
-  setTiles: null as null | ((id: string, tiles: string[]) => void),
+  once: {} as Record<string, () => void>,
+  layers: [] as Array<[id: string, before: string]>,
   layout: {} as Record<string, string>,
 }));
 
@@ -22,14 +23,19 @@ vi.mock('maplibre-gl', () => {
     on(event: string, handler: () => void) {
       fake.handlers[event] = handler;
     }
+    once(event: string, handler: () => void) {
+      fake.once[event] = handler;
+    }
     getCanvas = () => ({ addEventListener: () => {} });
     addControl = () => {};
     hasImage = () => true;
     getLayer = () => undefined;
-    addLayer = () => {};
+    addLayer = ({ id }: { id: string }, before: string) => {
+      fake.layers.push([id, before]);
+    };
     setTerrain = () => {};
+    getTerrain = () => null;
     triggerRepaint = () => {};
-    getSource = (id: string) => ({ setTiles: (tiles: string[]) => fake.setTiles?.(id, tiles) });
     setLayoutProperty = (id: string, _name: string, value: string) => {
       fake.layout[id] = value;
     };
@@ -43,38 +49,34 @@ vi.mock('maplibre-gl', () => {
   };
 });
 
-import { ALPS_WEATHER_BBOX } from '../config/alps';
-import { CloudForecastStore } from '../data/cloud-forecast';
-import { CloudOverlayManager } from '../data/cloud-overlay';
 import { DemTileCache } from '../data/dem';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { SurfaceWeatherStore } from '../data/surface-weather';
 import { WeatherProtocolManager } from '../data/weather-protocol';
+import { CloudGroundLayer } from '../map/cloud-ground-layer';
 import { MapController } from '../map/map-controller';
-import { makeGrid } from './cloud-fixtures';
+import { cloudsOf } from './cloud-fixtures';
 
 describe('MapController cloud layer', () => {
-  const cloudTiles: string[][] = [];
   let controller: MapController;
-  let overlay: CloudOverlayManager;
+  let shown: ReturnType<typeof vi.spyOn>;
+  const clouds = cloudsOf({ cloudLow: 50 });
 
   beforeEach(() => {
-    cloudTiles.length = 0;
+    fake.layers = [];
     fake.layout = {};
-    fake.setTiles = (id, tiles) => {
-      if (id === 'weather-cloud') cloudTiles.push(tiles);
-    };
+    fake.once = {};
     // Swallows every drawing call of the icon sprites
     const context = new Proxy({}, { get: () => () => ({ addColorStop: () => {} }), set: () => true });
     const canvas = { getContext: () => context };
     vi.stubGlobal('document', { createElement: () => canvas });
+    shown = vi.spyOn(CloudGroundLayer.prototype, 'setField');
     const demCache = new DemTileCache();
-    overlay = new CloudOverlayManager(demCache);
     controller = new MapController(
       { querySelector: () => null } as unknown as HTMLElement,
       new TerrainProtocolManager(demCache),
       new WeatherProtocolManager(new SurfaceWeatherStore(), new DemTileCache()),
-      overlay,
+      (z, x, y) => demCache.getTile(z, x, y),
       {
         lng: 11.4,
         lat: 47.27,
@@ -89,23 +91,43 @@ describe('MapController cloud layer', () => {
       { onMapClick: () => {}, onViewChange: () => {} }
     );
     fake.handlers.load();
+    shown.mockClear();
   });
 
-  it('reloads the ground overlay when the hour changes, never when only the map moved', () => {
-    const grid = makeGrid('g', ALPS_WEATHER_BBOX, { cloudTotal: 50, cloudLow: 50, cloud850: 50 });
-    const store = new CloudForecastStore();
-    const show = (hour: number, weatherVersion: number) => {
-      // What a settled pan does: other weather layers get a new version, clouds are shown again
-      controller.refreshWeatherSources(weatherVersion, ['cloud']);
-      const { field, version } = overlay.show(store.getField(grid, `2026-12-30T${hour}:00`));
-      controller.setCloudField(field, version);
-    };
-    show(12, 2);
-    expect(cloudTiles).toEqual([['clouds://v1/{z}/{x}/{y}']]);
-    show(12, 3);
-    show(12, 4);
-    expect(cloudTiles).toHaveLength(1);
-    show(13, 5);
-    expect(cloudTiles).toHaveLength(2);
+  it('lays the ground overlay below the slope layer and the 3D clouds below the labels', () => {
+    expect(fake.layers).toEqual([
+      ['layer-cloud', 'layer-slope'],
+      ['layer-cloud-3d', 'alps-peak-labels'],
+    ]);
+    const ids = fake.style!.layers.map((l) => l.id);
+    expect(ids.indexOf('layer-slope')).toBe(ids.indexOf('layer-wind') + 1);
+    expect(fake.layout['layer-cloud']).toBe('none');
+  });
+
+  it('gives the ground its clouds only while the layer is visible', () => {
+    controller.setCloudField(clouds);
+    expect(shown).not.toHaveBeenCalled();
+
+    controller.setLayerVisibility('cloud', true);
+    expect(shown).toHaveBeenLastCalledWith(clouds);
+    expect(fake.layout['layer-cloud']).toBe('visible');
+
+    controller.setLayerVisibility('cloud', false);
+    expect(shown).toHaveBeenLastCalledWith(null);
+    expect(fake.layout['layer-cloud']).toBe('none');
+  });
+
+  it('adds both cloud layers again after a lost WebGL context', () => {
+    controller.setLayerVisibility('cloud', true);
+    controller.setCloudField(clouds);
+    const added = fake.layers;
+    fake.layers = [];
+    fake.layout = {};
+    fake.handlers.webglcontextrestored();
+    expect(fake.layers).toEqual([]);
+    fake.once['style.load']();
+    expect(fake.layers).toEqual(added);
+    expect(fake.layout['layer-cloud']).toBe('visible');
+    expect(shown).toHaveBeenLastCalledWith(clouds);
   });
 });

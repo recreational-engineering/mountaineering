@@ -1,7 +1,14 @@
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import { describe, expect, it, vi } from 'vitest';
 import type { DemTile } from '../data/dem';
-import { CloudGroundLayer, groundTileOf, hasForecast, rectInTile } from '../map/cloud-ground-layer';
+import {
+  CloudGroundLayer,
+  findStandIns,
+  groundTileOf,
+  hasForecast,
+  partOfTile,
+  rectInTile,
+} from '../map/cloud-ground-layer';
 import { cloudsOf, tileAt } from './cloud-fixtures';
 
 /** A WebGL context that accepts every call and counts them by name. */
@@ -68,13 +75,32 @@ describe('cloud ground on the GPU', () => {
     expect(hasForecast(tileAt(2, 47.27, 9))).toBe(false);
   });
 
-  it('draws each tile once per field and again when its terrain arrives', async () => {
+  it('fills the place of a loading tile with drawn tiles, never two on top of each other', () => {
+    const id = { z: 11, x: 1089, y: 717 };
+    const parent = { id: { z: 10, x: 544, y: 358 } };
+    const children = [{ id: { z: 12, x: 2178, y: 1434 } }, { id: { z: 12, x: 2179, y: 1435 } }];
+    const grandchild = { id: { z: 13, x: 4356, y: 2868 } }; // Inside the first child
+    const other = { id: { z: 11, x: 1088, y: 717 } };
+
+    expect(partOfTile(id, parent.id)).toEqual([0.5, 0.5, 0.5]);
+    expect(partOfTile(parent.id, id)).toBeNull();
+    // Zoomed in: the matching quarter of the tile around it
+    expect(findStandIns(id, [other, parent, ...children])).toEqual([
+      { tile: parent, area: id, part: [0.5, 0.5, 0.5] },
+    ]);
+    // Zoomed out: the tiles inside it
+    const inside = findStandIns(id, [other, grandchild, ...children]);
+    expect(inside.map((s) => s.tile).sort((a, b) => a.id.x - b.id.x)).toEqual(children);
+    expect(findStandIns(id, [other])).toEqual([]);
+  });
+
+  it('draws each tile once its terrain is there and again for every new field', async () => {
     const getDem = vi.fn(flatDem);
     const { layer, gl, calls } = setup(getDem);
     layer.setField(cloudsOf({ cloudLow: 50 }));
     const before = layer.terrainTileRevision;
     layer.prerender(gl);
-    expect(calls.drawArrays).toBe(2);
+    expect(calls.drawArrays).toBeUndefined();
     // The zoom 15 tile and its parent share one DEM tile
     expect(getDem).toHaveBeenCalledTimes(1);
 
@@ -84,29 +110,43 @@ describe('cloud ground on the GPU', () => {
     expect(layer.terrainTileRevision).toBeGreaterThan(before);
     layer.prerender(gl);
     expect(layer.whenGroundLoaded()).toBeNull();
-    expect(calls.drawArrays).toBe(4);
+    expect(calls.drawArrays).toBe(2);
 
     const uploads = calls.texImage2D;
     const revision = layer.terrainTileRevision;
     layer.prerender(gl);
-    expect(calls.drawArrays).toBe(4);
+    expect(calls.drawArrays).toBe(2);
     expect(calls.texImage2D).toBe(uploads);
     expect(layer.terrainTileRevision).toBe(revision);
 
     layer.setField(cloudsOf({ cloudLow: 60 }));
     layer.prerender(gl);
-    expect(calls.drawArrays).toBe(6);
+    expect(calls.drawArrays).toBe(4);
     expect(calls.texImage2D).toBe(uploads + 2);
     expect(getDem).toHaveBeenCalledTimes(1);
   });
 
-  it('does not wait forever for terrain that cannot be loaded', async () => {
-    const { layer, gl } = setup(() => Promise.reject(new Error('offline')));
+  it('draws without terrain that cannot be loaded, and asks for it again later', async () => {
+    vi.useFakeTimers();
+    const getDem = vi.fn((): Promise<DemTile> => Promise.reject(new Error('offline')));
+    const { layer, gl, calls } = setup(getDem);
     layer.setField(cloudsOf({ cloudLow: 50 }));
     layer.prerender(gl);
     await layer.whenGroundLoaded();
     layer.prerender(gl);
     expect(layer.whenGroundLoaded()).toBeNull();
+    expect(calls.drawArrays).toBe(2);
+    expect(getDem).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(11_000);
+    getDem.mockImplementation(() => flatDem(14, 0, 0));
+    layer.prerender(gl);
+    expect(calls.drawArrays).toBe(2);
+    await layer.whenGroundLoaded();
+    layer.prerender(gl);
+    expect(getDem).toHaveBeenCalledTimes(2);
+    expect(calls.drawArrays).toBe(4);
+    vi.useRealTimers();
   });
 
   it('frees every texture, buffer and program it created', async () => {

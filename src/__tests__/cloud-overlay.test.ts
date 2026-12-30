@@ -2,12 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { CLOUD_ABOVE_RED_RGBA, CLOUD_CLEAR_GREEN_RGBA } from '../config/scales';
 import { OVERCAST_MIN, SCATTERED_MAX } from '../data/cloud-field';
 import {
-  CloudOverlayManager,
   reliefLight,
   renderCloudTileRgba,
   resampleDem,
 } from '../data/cloud-overlay';
-import { DemTileCache } from '../data/dem';
 import { cloudsOf, coveredShare, isRed, tileAt } from './cloud-fixtures';
 
 const STRATUS = { elevation: 900, cloudTotal: 45, cloudLow: 45, cloud850: 45, gh850: 1500 };
@@ -123,13 +121,6 @@ describe('overlay stays the same while the time is frozen', () => {
   const field = cloudsOf((lng, lat) => {
     const cover = 40 + 40 * Math.sin(lng * 3 + lat);
     return { ...STRATUS, cloudLow: cover, cloud850: cover };
-  });
-
-  it('keeps its version for the same clouds, and gets a new one for others', () => {
-    const manager = new CloudOverlayManager(new DemTileCache());
-    const { version } = manager.show(field);
-    for (let i = 0; i < 5; i++) expect(manager.show(field).version).toBe(version);
-    expect(manager.show(cloudsOf(STRATUS)).version).toBe(version + 1);
   });
 
   it('shows the same ground state at every zoom level', () => {
