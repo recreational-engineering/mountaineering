@@ -31,6 +31,8 @@ const REFRESH_AFTER_MS = 60 * 60 * 1000;
 const EXPIRE_AFTER_MS = 3 * 60 * 60 * 1000;
 const KV_KEY = 'weather:cloud:v2';
 const NO_VALUE = 255;
+/** A whole day (1.3 MB per hour), so that the time slider moves through it without rebuilding. */
+const MAX_KEPT_FIELDS = 26;
 
 /** Pressure levels with their altitude in the standard atmosphere. */
 const LEVELS = [
@@ -159,12 +161,11 @@ export class CloudForecastStore {
     }
     const { fields } = this.cache;
     const hour = time.slice(0, 13);
-    let field = fields.get(hour);
-    if (!field) {
-      field = this.build(base, hour);
-      if (fields.size >= 4) fields.delete(fields.keys().next().value!);
-      fields.set(hour, field);
-    }
+    const field = fields.get(hour) ?? this.build(base, hour);
+    // Most recently used last
+    fields.delete(hour);
+    fields.set(hour, field);
+    if (fields.size > MAX_KEPT_FIELDS) fields.delete(fields.keys().next().value!);
     return field;
   }
 

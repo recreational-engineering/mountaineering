@@ -47,7 +47,6 @@ vi.mock('maplibre-gl', () => {
   };
 });
 
-import { CloudOverlayManager } from '../data/cloud-overlay';
 import { contourLevels } from '../data/contour-protocol';
 import { DemTileCache } from '../data/dem';
 import {
@@ -70,7 +69,7 @@ function createController(basemap: 'topo' | 'satellite', season: 'summer' | 'win
     { querySelector: () => null } as unknown as HTMLElement,
     new TerrainProtocolManager(dem),
     new WeatherProtocolManager(new SurfaceWeatherStore(), new DemTileCache()),
-    new CloudOverlayManager(dem),
+    (z, x, y) => dem.getTile(z, x, y),
     { lng: 11.4, lat: 47.27, zoom: 11, pitch: 44, bearing: 0, is3D: false, basemap, season, hillshade: true },
     { onMapClick: () => {}, onViewChange: () => {} }
   );

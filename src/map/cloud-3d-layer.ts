@@ -19,102 +19,77 @@ import {
   NOISE_LAYERS,
   NOISE_NORM,
   NOISE_OFFSETS,
+  normalShare,
   PATCH_CELLS,
   PATCH_STRIDE_FLOATS,
   selectPatches,
   type CloudPatches,
 } from './cloud-3d-geometry';
-import { buildNoiseMipmaps } from './cloud-noise';
+import { createProgram, glslFloat, glslNoiseMatrix, LATITUDE_GLSL } from './cloud-gl';
+import { buildNoiseMipmaps, getNoiseValues, NOISE_SIZE } from './cloud-noise';
 
-const f = (v: number) => v.toFixed(8);
-/** Rotation and scale from Mercator offsets to texture coordinates (column-major). */
-const noiseMatrix = ({ angle, perUnit }: (typeof NOISE_LAYERS)[number]) => {
-  const c = Math.cos(angle) * perUnit;
-  const s = Math.sin(angle) * perUnit;
-  return `mat2(${f(c)}, ${f(s)}, ${f(-s)}, ${f(c)})`;
-};
+const f = glslFloat;
+const noiseMatrix = glslNoiseMatrix;
 const S = CLOUD_SHAPE;
 const [WEST, SOUTH, EAST, NORTH] = ALPS_WEATHER_BBOX;
 
+/** No value of the noise is further from 0. */
+const MAX_NOISE = 4.7;
+
+/** Noise texels per Mercator unit as a level of detail. */
+const lodOf = (layer: number) => Math.log2(NOISE_LAYERS[layer].perUnit * NOISE_SIZE);
+
+/** Quads per side of a tile, the smallest part of the mesh that is drawn or left out. Even. */
+const TILE_CELLS = 2;
+
+/** What one draw does with the pixels of the surface. */
+const MODE = { solidDepth: 0, edgeDepth: 1, color: 2 } as const;
+
 /** The same formula as `lookUpRow`, which decides the color of the ground. Keep the two alike. */
 const CLOUD_GLSL = `
-uniform sampler2D u_noise;
+uniform sampler2D u_noise_value;
 uniform sampler2D u_field;
 uniform vec2 u_offset;
 uniform bool u_edge_detail;
 uniform bool u_underside;
+const mat2 M0 = ${noiseMatrix(NOISE_LAYERS[0])};
+const mat2 M1 = ${noiseMatrix(NOISE_LAYERS[1])};
+const mat2 M2 = ${noiseMatrix(NOISE_LAYERS[2])};
 
-const float PI = 3.14159265;
-
-float latitudeOf(float y) {
-  return atan(sinh(PI * (1.0 - 2.0 * (y + ${f(CLOUD_ORIGIN_Y)}))));
+// The value alone, which is what decides where a cloud is. Always in full detail, like on the ground.
+float noiseValueAt(mat2 m, vec2 p) {
+  return textureLod(u_noise_value, m * p + u_offset, 0.0).x;
 }
 
-// Noise value and its slope along x and y
-vec3 noiseAt(mat2 m, vec2 p) {
-  vec2 uv = m * p + u_offset;
-  // The value is always read in full detail like on the ground. Only the light on the clouds gets
-  // smoother with distance.
-  return vec3(textureLod(u_noise, uv, 0.0).x, texture(u_noise, uv).yz * m);
+float patternOf(float broad, float single, float edge) {
+  return (${f(NOISE_LAYERS[0].weight)} * broad + ${f(NOISE_LAYERS[1].weight)} * single +
+    ${f(NOISE_LAYERS[2].weight)} * edge) * (u_edge_detail ? ${f(1 / NOISE_NORM.all)} : ${f(1 / NOISE_NORM.withoutEdge)});
 }
 
-struct Cloud {
-  float inside;    // Above 0 within the cloud, counted from its edge
-  float altitudeKm;
-  vec2 slope;      // Of the altitude, in km per Mercator unit
-  float cover;
-  float rise;
-  vec2 puffs;      // Slope of small puffs, for the light only
-};
+float shareOf(float n) {
+  return 1.0 / (1.0 + exp(-n * (1.5976 + 0.07056 * n * n)));
+}
 
-Cloud cloudAt(vec2 p) {
-  float lat = degrees(latitudeOf(p.y));
-  float lng = (p.x + ${f(CLOUD_ORIGIN_X)}) * 360.0 - 180.0;
-  vec2 cell = vec2((lng - ${f(WEST)}) / ${f(EAST - WEST)}, (lat - ${f(SOUTH)}) / ${f(NORTH - SOUTH)});
-  vec2 grid = vec2(${f(FIELD_COLS)}, ${f(FIELD_ROWS)});
-  vec4 forecast = texture(u_field, (cell * (grid - 1.0) + 0.5) / grid);
-  float cover = forecast.x;
+// Above 0 within the cloud, counted from its edge
+float insideOf(float cover, float share) {
+  return cover > 0.0 ? share - (1.0 - cover) : -1.0;
+}
 
-  vec3 broad = noiseAt(${noiseMatrix(NOISE_LAYERS[0])}, p);
-  vec3 single = noiseAt(${noiseMatrix(NOISE_LAYERS[1])}, p);
-  vec3 edge = u_edge_detail ? noiseAt(${noiseMatrix(NOISE_LAYERS[2])}, p) : vec3(0.0);
-  vec3 n = (${f(NOISE_LAYERS[0].weight)} * broad + ${f(NOISE_LAYERS[1].weight)} * single +
-    ${f(NOISE_LAYERS[2].weight)} * edge) / (u_edge_detail ? ${f(NOISE_NORM.all)} : ${f(NOISE_NORM.withoutEdge)});
-  float share = 1.0 / (1.0 + exp(-n.x * (1.5976 + 0.07056 * n.x * n.x)));
-  vec2 shareSlope = share * (1.0 - share) * (1.5976 + 0.21168 * n.x * n.x) * n.yz;
+float closedOf(float cover) {
+  return clamp((cover - ${f(S.closedFrom)}) * ${f(1 / (1 - S.closedFrom))}, 0.0, 1.0);
+}
 
-  Cloud c;
-  c.cover = cover;
-  c.puffs = vec2(0.0);
-  c.inside = cover > 0.0 ? share - (1.0 - cover) : -1.0;
-  if (any(lessThan(cell, vec2(0.0))) || any(greaterThan(cell, vec2(1.0)))) c.inside = -1.0;
-  float closed = clamp((cover - ${f(S.closedFrom)}) / ${f(1 - S.closedFrom)}, 0.0, 1.0);
-  float depth = max(0.0, c.inside) + closed * ${f(S.closedThickness)};
-  float thickness = forecast.z - forecast.y;
-  if (u_underside) {
-    c.rise = min(1.0, depth / ${f(S.baseWidth)});
-    c.altitudeKm = forecast.y + thickness * ${f(S.rim)} * (1.0 - c.rise);
-    c.slope = c.rise < 1.0 ? -thickness * ${f(S.rim / S.baseWidth)} * shareSlope : vec2(0.0);
-    return c;
-  }
-  c.rise = min(1.0, depth / ${f(S.domeWidth)});
-  float dome = 1.0 - (1.0 - c.rise) * (1.0 - c.rise);
-  vec3 billow = ${f(S.billowWeights[0])} * single + ${f(S.billowWeights[1])} * edge;
-  float swell = 1.0 + ${f(S.billow)} * clamp(billow.x, -${f(S.billowLimit)}, ${f(S.billowLimit)});
-  c.altitudeKm = min(${f(CLOUD_3D_MAX_ALT_M / 1000)},
-    forecast.y + thickness * (${f(S.rim)} + ${f(1 - S.rim)} * dome * swell));
-  c.puffs = thickness * 0.1 * edge.yz;
-  c.slope = thickness * ${f(1 - S.rim)} * (dome * ${f(S.billow)} * billow.yz +
-    swell * 2.0 * (1.0 - c.rise) * ${f(1 / S.domeWidth)} * shareSlope);
-  return c;
+float swellOf(float billow) {
+  return 1.0 + ${f(S.billow)} * clamp(billow, -${f(S.billowLimit)}, ${f(S.billowLimit)});
 }
 `;
 
 const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
 precision highp sampler2D;
+${LATITUDE_GLSL}
 ${CLOUD_GLSL}
-in vec2 a_grid;   // 0 to ${PATCH_CELLS}
+in vec2 a_grid;   // 0 to ${TILE_CELLS}
 in vec4 a_patch;  // corner x, y, cell size, reach of this cell size
 
 uniform mat4 u_matrix;
@@ -122,6 +97,23 @@ uniform vec2 u_center;
 uniform float u_z_scale;
 
 out vec2 v_pos;
+out vec2 v_field;    // Texture coordinates of the forecast
+out float v_per_km;  // Mercator units
+
+float altitudeKm(vec2 p, vec4 forecast) {
+  float single = noiseValueAt(M1, p);
+  float edge = u_edge_detail ? noiseValueAt(M2, p) : 0.0;
+  float share = shareOf(patternOf(noiseValueAt(M0, p), single, edge));
+  float depth = max(0.0, insideOf(forecast.x, share)) + closedOf(forecast.x) * ${f(S.closedThickness)};
+  float thickness = forecast.z - forecast.y;
+  if (u_underside) {
+    return forecast.y + thickness * ${f(S.rim)} * (1.0 - min(1.0, depth * ${f(1 / S.baseWidth)}));
+  }
+  float rest = 1.0 - min(1.0, depth * ${f(1 / S.domeWidth)});
+  float swell = swellOf(${f(S.billowWeights[0])} * single + ${f(S.billowWeights[1])} * edge);
+  return min(${f(CLOUD_3D_MAX_ALT_M / 1000)},
+    forecast.y + thickness * (${f(S.rim)} + ${f(1 - S.rim)} * (1.0 - rest * rest) * swell));
+}
 
 void main() {
   // Towards the next larger cells every second vertex slides onto its neighbour, so that patches
@@ -131,8 +123,15 @@ void main() {
   float blend = clamp((max(d.x, d.y) / a_patch.w - 0.8) / 0.2, 0.0, 1.0);
   p -= mod(a_grid, 2.0) * blend * a_patch.z;
 
-  float z = cloudAt(p).altitudeKm * 1000.0 / (40075016.68557849 * cos(latitudeOf(p.y)));
+  // The latitude bends so little within a cell that the pixels can interpolate it
+  float lat = latitudeOf(p.y);
+  vec2 cell = vec2(((p.x + ${f(CLOUD_ORIGIN_X)}) * 360.0 - ${f(180 + WEST)}) / ${f(EAST - WEST)},
+    (degrees(lat) - ${f(SOUTH)}) / ${f(NORTH - SOUTH)});
+  const vec2 grid = vec2(${f(FIELD_COLS)}, ${f(FIELD_ROWS)});
+  v_field = (cell * (grid - 1.0) + 0.5) / grid;
+  v_per_km = 1000.0 / (40075016.68557849 * cos(lat));
   v_pos = p;
+  float z = altitudeKm(p, textureLod(u_field, v_field, 0.0)) * v_per_km;
   gl_Position = u_matrix * vec4(p, z * u_z_scale, 1.0);
 }
 `;
@@ -141,85 +140,95 @@ const FRAGMENT_SHADER_SRC = `#version 300 es
 precision highp float;
 precision highp sampler2D;
 ${CLOUD_GLSL}
+uniform sampler2D u_noise;       // Value and slope along u and v
+uniform sampler2D u_noise_far;   // The same with smaller versions for the distance
 uniform float u_opacity;
-uniform bool u_depth_only;
+uniform int u_mode;
 
 in vec2 v_pos;
+in vec2 v_field;
+in float v_per_km;
 out vec4 fragColor;
 
+// Value and slope along x and y. Only the light on the clouds gets smoother with distance.
+vec3 noiseAt(mat2 m, float lod) {
+  vec2 uv = m * v_pos + u_offset;
+  if (lod <= 0.0) {
+    vec3 noise = textureLod(u_noise, uv, 0.0).xyz;
+    return vec3(noise.x, noise.yz * m);
+  }
+  return vec3(noiseValueAt(m, v_pos), textureLod(u_noise_far, uv, lod).yz * m);
+}
+
 void main() {
-  Cloud c = cloudAt(v_pos);
-  if (c.inside <= 0.0) discard;
-  if (u_depth_only) {
-    fragColor = vec4(0.0);
+  fragColor = vec4(0.0);
+  if (u_mode == ${MODE.solidDepth}) return;
+
+  vec4 forecast = textureLod(u_field, v_field, 0.0);
+  float cover = forecast.x;
+  if (u_mode == ${MODE.edgeDepth}) {
+    const vec2 first = 0.5 / vec2(${f(FIELD_COLS)}, ${f(FIELD_ROWS)});
+    if (cover <= 0.0 || any(lessThan(v_field, first)) || any(greaterThan(v_field, 1.0 - first))) discard;
+    float smoothValue = patternOf(noiseValueAt(M0, v_pos), noiseValueAt(M1, v_pos), 0.0);
+    float edgeValue = 0.0;
+    if (u_edge_detail) {
+      // In most places the ragged edge is too far away to matter
+      const float reach = ${f((NOISE_LAYERS[2].weight * MAX_NOISE) / NOISE_NORM.all)};
+      if (insideOf(cover, shareOf(smoothValue + reach)) <= 0.0) discard;
+      if (insideOf(cover, shareOf(smoothValue - reach)) > 0.0) return;
+      edgeValue = patternOf(0.0, 0.0, noiseValueAt(M2, v_pos));
+    }
+    if (insideOf(cover, shareOf(smoothValue + edgeValue)) <= 0.0) discard;
     return;
   }
 
-  // Slopes are steepened, because real cloud tops are far rougher than the forecast can tell
-  vec2 slope = (c.slope * 1.5 + c.puffs) * 1000.0 / (40075016.68557849 * cos(latitudeOf(v_pos.y)));
-  vec3 normal = normalize(vec3(-slope, 1.0)) * (u_underside ? -1.0 : 1.0);
+  vec2 dx = dFdx(v_pos);
+  vec2 dy = dFdy(v_pos);
+  float lod = 0.5 * log2(max(dot(dx, dx), dot(dy, dy)));
+
+  vec3 broad = noiseAt(M0, lod + ${f(lodOf(0))});
+  vec3 single = noiseAt(M1, lod + ${f(lodOf(1))});
+  vec3 edge = u_edge_detail ? noiseAt(M2, lod + ${f(lodOf(2))}) : vec3(0.0);
+  float n = patternOf(broad.x, single.x, edge.x);
+  float share = shareOf(n);
+  float inside = insideOf(cover, share);
+
+  // Here the depth test only lets pixels through that the first pass found within a cloud
+  float closed = closedOf(cover);
+  float depth = max(0.0, inside) + closed * ${f(S.closedThickness)};
+  float thickness = forecast.z - forecast.y;
+  float rise = min(1.0, depth * (u_underside ? ${f(1 / S.baseWidth)} : ${f(1 / S.domeWidth)}));
+  vec2 slope = vec2(0.0);  // Of the altitude, in km per Mercator unit
+  if (!u_underside || rise < 1.0) {
+    vec2 shareSlope = share * (1.0 - share) * (1.5976 + 0.21168 * n * n) *
+      vec2(patternOf(broad.y, single.y, edge.y), patternOf(broad.z, single.z, edge.z));
+    // Slopes are steepened, because real cloud tops are far rougher than the forecast can tell
+    if (u_underside) {
+      slope = -1.5 * thickness * ${f(S.rim / S.baseWidth)} * shareSlope;
+    } else {
+      float rest = 1.0 - rise;
+      float swell = swellOf(${f(S.billowWeights[0])} * single.x + ${f(S.billowWeights[1])} * edge.x);
+      vec2 billow = ${f(S.billowWeights[0])} * single.yz + ${f(S.billowWeights[1])} * edge.yz;
+      slope = thickness * (${f(1.5 * (1 - S.rim))} * ((1.0 - rest * rest) * ${f(S.billow)} * billow +
+        swell * rest * ${f(2 / S.domeWidth)} * shareSlope) + 0.1 * edge.yz);
+    }
+  }
+  vec3 normal = normalize(vec3(-slope * v_per_km, 1.0)) * (u_underside ? -1.0 : 1.0);
   // Light also passes through a cloud, so the side away from the sun is not dark
   float sun = max((dot(normal, normalize(vec3(-0.5, -0.5, 0.75))) + 0.4) / 1.4, 0.0);
   float sky = 0.5 + 0.5 * normal.z;
 
   vec3 shadow = vec3(0.50, 0.55, 0.62);
   vec3 lit = vec3(0.97, 0.98, 0.99);
-  float shade = clamp(0.05 + 0.25 * sky + 0.62 * sun + 0.12 * c.rise, 0.0, 1.0);
+  float shade = clamp(0.05 + 0.25 * sky + 0.62 * sun + 0.12 * rise, 0.0, 1.0);
   vec3 color = mix(shadow, lit, shade);
 
   // Dense enough that a closed layer reads as cloud, thin only right at a cloud's edge
-  float closed = clamp((c.cover - ${f(S.closedFrom)}) / ${f(1 - S.closedFrom)}, 0.0, 1.0);
-  float body = smoothstep(0.0, 0.06, c.inside + closed * 0.06);
+  float body = smoothstep(0.0, 0.06, inside + closed * 0.06);
   float alpha = clamp(mix(0.6, 1.3, body) * u_opacity, 0.0, 0.92);
   fragColor = vec4(color * alpha, alpha); // Premultiplied, as MapLibre expects
 }
 `;
-
-function compileShader(
-  gl: WebGL2RenderingContext,
-  type: number,
-  src: string
-): WebGLShader | null {
-  const shader = gl.createShader(type);
-  if (!shader) return null;
-  gl.shaderSource(shader, src);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    console.warn('[cloud-3d] shader compile error:', gl.getShaderInfoLog(shader));
-    gl.deleteShader(shader);
-    return null;
-  }
-  return shader;
-}
-
-function createProgram(
-  gl: WebGL2RenderingContext
-): WebGLProgram | null {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
-  if (!vs || !fs) {
-    if (vs) gl.deleteShader(vs);
-    if (fs) gl.deleteShader(fs);
-    return null;
-  }
-  const prog = gl.createProgram();
-  if (!prog) {
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    return null;
-  }
-  gl.attachShader(prog, vs);
-  gl.attachShader(prog, fs);
-  gl.linkProgram(prog);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    console.warn('[cloud-3d] program link error:', gl.getProgramInfoLog(prog));
-    gl.deleteProgram(prog);
-    return null;
-  }
-  return prog;
-}
 
 /**
  * Computes `M_rtc = M * Translate(originX, originY, 0)` in Float64 before narrowing
@@ -246,6 +255,7 @@ export interface Box {
   minY: number;
   maxX: number;
   maxY: number;
+  minZ?: number;
   maxZ: number;
 }
 
@@ -259,7 +269,7 @@ export function isBoxInView(box: Box, matrix: ArrayLike<number>, zScale: number)
   for (let i = 0; i < 8; i++) {
     const x = i & 1 ? box.maxX : box.minX;
     const y = i & 2 ? box.maxY : box.minY;
-    const z = i & 4 ? box.maxZ * zScale : 0;
+    const z = (i & 4 ? box.maxZ : (box.minZ ?? 0)) * zScale;
     const cx = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
     const cy = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
     const cw = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
@@ -272,16 +282,236 @@ export function isBoxInView(box: Box, matrix: ArrayLike<number>, zScale: number)
   return left < 8 && right < 8 && below < 8 && above < 8 && behind < 8;
 }
 
+/** Smallest and largest noise value in squares of `1 << level` texels. */
+let noiseRanges: Array<{ size: number; min: Float32Array; max: Float32Array }> | null = null;
+
+function getNoiseRanges(): NonNullable<typeof noiseRanges> {
+  if (noiseRanges) return noiseRanges;
+  let size = NOISE_SIZE;
+  let min = getNoiseValues();
+  let max = min;
+  const levels = [{ size, min, max }];
+  while (size > 1) {
+    const half = size / 2;
+    const lo = new Float32Array(half * half);
+    const hi = new Float32Array(half * half);
+    for (let i = 0; i < lo.length; i++) {
+      const o = Math.floor(i / half) * 2 * size + (i % half) * 2;
+      lo[i] = Math.min(min[o], min[o + 1], min[o + size], min[o + size + 1]);
+      hi[i] = Math.max(max[o], max[o + 1], max[o + size], max[o + size + 1]);
+    }
+    [size, min, max] = [half, lo, hi];
+    levels.push({ size, min, max });
+  }
+  noiseRanges = levels;
+  return levels;
+}
+
+/** Lower and upper limit of the pattern in a square of Mercator offsets. */
+export function patternRange(
+  x: number,
+  y: number,
+  size: number,
+  offset: readonly number[],
+  edgeDetail: boolean
+): [number, number] {
+  const levels = getNoiseRanges();
+  let lo = 0;
+  let hi = 0;
+  for (const { perUnit, angle, weight } of edgeDetail ? NOISE_LAYERS : NOISE_LAYERS.slice(0, 2)) {
+    const scale = perUnit * NOISE_SIZE;
+    const cos = Math.cos(angle) * scale;
+    const sin = Math.sin(angle) * scale;
+    const mx = x + size / 2;
+    const my = y + size / 2;
+    const u = mx * cos - my * sin + offset[0] * NOISE_SIZE;
+    const v = mx * sin + my * cos + offset[1] * NOISE_SIZE;
+    // Half the width of the rotated square, and the half texel to the neighbours that are blended in
+    const reach = (Math.abs(cos) + Math.abs(sin)) * (size / 2) + 0.55;
+    const level = Math.min(levels.length - 1, Math.max(0, Math.ceil(Math.log2(reach / 4))));
+    const { size: side, min, max } = levels[level];
+    const cell = NOISE_SIZE / side;
+    const u0 = Math.floor((u - reach) / cell);
+    const u1 = Math.min(u0 + side - 1, Math.floor((u + reach) / cell));
+    const v0 = Math.floor((v - reach) / cell);
+    const v1 = Math.min(v0 + side - 1, Math.floor((v + reach) / cell));
+    let low = Infinity;
+    let high = -Infinity;
+    for (let r = v0; r <= v1; r++) {
+      for (let c = u0; c <= u1; c++) {
+        const i = (r & (side - 1)) * side + (c & (side - 1));
+        if (min[i] < low) low = min[i];
+        if (max[i] > high) high = max[i];
+      }
+    }
+    lo += weight * low;
+    hi += weight * high;
+  }
+  const norm = edgeDetail ? NOISE_NORM.all : NOISE_NORM.withoutEdge;
+  return [lo / norm, hi / norm];
+}
+
+/** A square of the mesh with what does not depend on the forecast. */
+interface Tile {
+  /** As in `CloudPatches`. */
+  corner: [x: number, y: number, cell: number, reach: number];
+  /** Columns and rows of the forecast where its values within the tile can be lowest or highest. */
+  cols: number[];
+  rows: number[];
+  /** Partly outside the area with a forecast. */
+  crossesBounds: boolean;
+  /** Lowest and highest share of the pattern, for the low and the middle clouds. */
+  shares: [[number, number], [number, number]];
+}
+
+/** Cuts the patches into tiles, leaving out those outside the area with a forecast. */
+export function buildTiles(patches: CloudPatches, edgeDetail: boolean): Tile[] {
+  const b = CLOUD_BOUNDS;
+  const latOf = (y: number) => (Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + CLOUD_ORIGIN_Y)))) * 180) / Math.PI;
+  const colOf = (x: number) => ((x - b.minX) / (b.maxX - b.minX)) * (FIELD_COLS - 1);
+  const rowOf = (y: number) => ((latOf(y) - SOUTH) / (NORTH - SOUTH)) * (FIELD_ROWS - 1);
+  // Between forecast points the values change steadily, so the extremes are at the sides or at a point.
+  // A little wider, because the GPU rounds.
+  const stopsOf = (from: number, to: number, count: number) => {
+    const first = Math.max(0, Math.min(count - 1, from - 0.02));
+    const last = Math.max(0, Math.min(count - 1, to + 0.02));
+    const stops = [first];
+    for (let i = Math.floor(first) + 1; i < last; i++) stops.push(i);
+    stops.push(last);
+    return stops;
+  };
+  const tiles: Tile[] = [];
+  for (let i = 0; i < patches.count * PATCH_STRIDE_FLOATS; i += PATCH_STRIDE_FLOATS) {
+    const [px, py, cell, reach] = patches.data.subarray(i, i + PATCH_STRIDE_FLOATS);
+    const size = TILE_CELLS * cell;
+    for (let k = 0; k < (PATCH_CELLS / TILE_CELLS) ** 2; k++) {
+      const x = px + (k % (PATCH_CELLS / TILE_CELLS)) * size;
+      const y = py + Math.floor(k / (PATCH_CELLS / TILE_CELLS)) * size;
+      if (x >= b.maxX || y >= b.maxY || x + size <= b.minX || y + size <= b.minY) continue;
+      const shares = [NOISE_OFFSETS.low, NOISE_OFFSETS.mid].map((offset) =>
+        patternRange(x, y, size, offset, edgeDetail).map(normalShare)
+      ) as Tile['shares'];
+      tiles.push({
+        corner: [x, y, cell, reach],
+        cols: stopsOf(colOf(x), colOf(x + size), FIELD_COLS),
+        rows: stopsOf(rowOf(y + size), rowOf(y), FIELD_ROWS),
+        crossesBounds: x <= b.minX || y <= b.minY || x + size >= b.maxX || y + size >= b.maxY,
+        shares,
+      });
+    }
+  }
+  return tiles;
+}
+
+/** More than half floats and a texture unit, which blends in 256 steps, can change a share or cover. */
+const SHARE_MARGIN = 0.01;
+/** The same for an altitude. */
+const ALTITUDE_MARGIN_M = 30;
+
+/** The tiles of one cloud layer to draw, as instances in the order of `TILE_GROUPS`. */
+export interface LayerTiles {
+  data: Float32Array;
+  /** Number of tiles in each group. */
+  counts: number[];
+}
+
+/** Closed tiles are cloud everywhere. The edge of a cloud may lie within the others. */
+const TILE_GROUPS = [
+  { underside: 0, mode: MODE.solidDepth },
+  { underside: 0, mode: MODE.edgeDepth },
+  { underside: 1, mode: MODE.solidDepth },
+  { underside: 1, mode: MODE.edgeDepth },
+] as const;
+
+/**
+ * Which undersides can be seen. From above the clouds only those near an edge: deep within a cloud
+ * the base is flat and hidden by the top.
+ */
+export type Undersides = 'none' | 'nearEdges' | 'all';
+
+/** Leaves out the tiles without cloud and finds those without a gap, so that few need a look per pixel. */
+export function sortTiles(
+  tiles: readonly Tile[],
+  values: Float32Array,
+  layer: 0 | 1,
+  isVisible: (box: Box) => boolean = () => true,
+  undersides: Undersides = 'all'
+): LayerTiles {
+  const groups: number[][] = TILE_GROUPS.map(() => []);
+  for (const { corner, cols, rows, crossesBounds, shares } of tiles) {
+    const [minShare, maxShare] = shares[layer];
+    let minCover = 1;
+    let maxCover = 0;
+    let base = Infinity;
+    let top = -Infinity;
+    for (const row of rows) {
+      const r = Math.min(FIELD_ROWS - 2, Math.floor(row));
+      const v = row - r;
+      for (const col of cols) {
+        const c = Math.min(FIELD_COLS - 2, Math.floor(col));
+        const u = col - c;
+        const south = (r * FIELD_COLS + c) * 4;
+        const north = south + FIELD_COLS * 4;
+        const valueAt = (k: number) =>
+          (values[south + k] * (1 - u) + values[south + k + 4] * u) * (1 - v) +
+          (values[north + k] * (1 - u) + values[north + k + 4] * u) * v;
+        const cover = valueAt(0);
+        minCover = Math.min(minCover, cover);
+        maxCover = Math.max(maxCover, cover);
+        base = Math.min(base, valueAt(1));
+        top = Math.max(top, valueAt(2));
+      }
+    }
+    if (maxCover <= 0 || maxShare + maxCover < 1 - SHARE_MARGIN) continue;
+    const [x, y, cell] = corner;
+    const size = TILE_CELLS * cell;
+    const box = {
+      minX: x,
+      minY: y,
+      maxX: x + size,
+      maxY: y + size,
+      minZ: mercatorZfromAltitude(Math.max(0, base * 1000 - ALTITUDE_MARGIN_M), SOUTH),
+      // Swelling parts rise above the top of the forecast
+      maxZ: mercatorZfromAltitude(
+        Math.min(CLOUD_3D_MAX_ALT_M, (top + Math.max(0, top - base) * S.billow * S.billowLimit) * 1000 + ALTITUDE_MARGIN_M),
+        NORTH
+      ),
+    };
+    if (!isVisible(box)) continue;
+    const minInside = minShare + minCover - 1 - SHARE_MARGIN;
+    const closed = Math.max(0, minCover - SHARE_MARGIN - S.closedFrom) / (1 - S.closedFrom);
+    const hasEdge = crossesBounds || (minInside <= 0 && minCover < 0.9999);
+    const isDeep = !hasEdge && minInside + closed * S.closedThickness >= 2 * S.baseWidth;
+    groups[hasEdge ? 1 : 0].push(...corner);
+    if (undersides === 'all' || (undersides === 'nearEdges' && !isDeep)) groups[hasEdge ? 3 : 2].push(...corner);
+  }
+  return {
+    data: Float32Array.from(groups.flat()),
+    counts: groups.map((g) => g.length / PATCH_STRIDE_FLOATS),
+  };
+}
+
+/** Height of the camera in the coordinates of `matrix`: x, y and w of the clip space are 0 there. */
+export function cameraZ(m: ArrayLike<number>): number {
+  const det = (a: number, b: number, c: number) =>
+    m[a] * (m[b + 1] * m[c + 3] - m[b + 3] * m[c + 1]) -
+    m[b] * (m[a + 1] * m[c + 3] - m[a + 3] * m[c + 1]) +
+    m[c] * (m[a + 1] * m[b + 3] - m[a + 3] * m[b + 1]);
+  return -det(0, 4, 12) / det(0, 4, 8);
+}
+
 const UNIFORMS = [
   'u_matrix',
   'u_center',
   'u_z_scale',
   'u_opacity',
-  'u_depth_only',
+  'u_mode',
   'u_underside',
   'u_edge_detail',
   'u_offset',
   'u_noise',
+  'u_noise_far',
+  'u_noise_value',
   'u_field',
 ] as const;
 
@@ -294,18 +524,21 @@ interface GpuResources {
   indices: WebGLBuffer;
   patches: WebGLBuffer;
   noise: WebGLTexture;
+  noiseValue: WebGLTexture;
   low: WebGLTexture;
   mid: WebGLTexture;
+  /** Reads a texture in full detail, which is faster than from a texture with smaller versions. */
+  fullDetail: WebGLSampler;
 }
 
-function buildPatchMesh(): { vertices: Float32Array; indices: Uint16Array } {
-  const side = PATCH_CELLS + 1;
+function buildTileMesh(): { vertices: Float32Array; indices: Uint16Array } {
+  const side = TILE_CELLS + 1;
   const vertices = Float32Array.from({ length: side * side * 2 }, (_, i) =>
     i % 2 === 0 ? (i / 2) % side : Math.floor(i / 2 / side)
   );
   const indices: number[] = [];
-  for (let r = 0; r < PATCH_CELLS; r++) {
-    for (let c = 0; c < PATCH_CELLS; c++) {
+  for (let r = 0; r < TILE_CELLS; r++) {
+    for (let c = 0; c < TILE_CELLS; c++) {
       const i = r * side + c;
       indices.push(i, i + 1, i + side, i + 1, i + side + 1, i + side);
     }
@@ -330,6 +563,8 @@ export class Cloud3DLayer implements CustomLayerInterface {
   private visible = false;
   private opacity = 0.85;
   private readonly rtcMatrix = new Float32Array(16);
+  /** Kept while the camera stands still, as in a video. */
+  private tiles: { view: string; list: Tile[] } | null = null;
 
   private onContextLostBound = () => {
     this.program = null;
@@ -377,7 +612,8 @@ export class Cloud3DLayer implements CustomLayerInterface {
     canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
     if (this.gpu) {
       for (const buffer of [this.gpu.grid, this.gpu.indices, this.gpu.patches]) gl.deleteBuffer(buffer);
-      for (const texture of [this.gpu.noise, this.gpu.low, this.gpu.mid]) gl.deleteTexture(texture);
+      for (const texture of [this.gpu.noise, this.gpu.noiseValue, this.gpu.low, this.gpu.mid]) gl.deleteTexture(texture);
+      gl.deleteSampler(this.gpu.fullDetail);
       this.gpu = null;
     }
     if (this.program) {
@@ -389,7 +625,7 @@ export class Cloud3DLayer implements CustomLayerInterface {
 
   private initGpu(gl: WebGL2RenderingContext): boolean {
     if (this.program && this.gpu) return true;
-    this.program ??= createProgram(gl);
+    this.program ??= createProgram(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC, 'cloud-3d');
     if (!this.program) return false;
     for (const name of UNIFORMS) this.uniforms[name] = gl.getUniformLocation(this.program, name);
     this.attributes = {
@@ -397,7 +633,7 @@ export class Cloud3DLayer implements CustomLayerInterface {
       patch: gl.getAttribLocation(this.program, 'a_patch'),
     };
 
-    const mesh = buildPatchMesh();
+    const mesh = buildTileMesh();
     const grid = gl.createBuffer();
     const indices = gl.createBuffer();
     const patches = gl.createBuffer();
@@ -422,22 +658,36 @@ export class Cloud3DLayer implements CustomLayerInterface {
     const noise = texture(gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     buildNoiseMipmaps().forEach(({ size, data }, level) => this.upload(gl, size, size, data, level));
+    const noiseValue = texture(gl.REPEAT);
+    this.upload(gl, NOISE_SIZE, NOISE_SIZE, getNoiseValues(), 0, gl.R16F, gl.RED);
     const low = texture(gl.CLAMP_TO_EDGE);
     const mid = texture(gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_2D, null);
 
-    this.gpu = { grid, indices, patches, noise, low, mid };
+    const fullDetail = gl.createSampler();
+    for (const wrap of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.samplerParameteri(fullDetail, wrap, gl.REPEAT);
+    for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.samplerParameteri(fullDetail, filter, gl.LINEAR);
+
+    this.gpu = { grid, indices, patches, noise, noiseValue, low, mid, fullDetail };
     this.fieldDirty = true;
     return true;
   }
 
   /** Half floats, because WebGL 2 can always interpolate those. */
-  private upload(gl: WebGL2RenderingContext, width: number, height: number, data: Float32Array, level = 0): void {
+  private upload(
+    gl: WebGL2RenderingContext,
+    width: number,
+    height: number,
+    data: Float32Array,
+    level = 0,
+    internalFormat: number = gl.RGBA16F,
+    format: number = gl.RGBA
+  ): void {
     gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
     // MapLibre tracks these and sets them before its own uploads
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, level, gl.RGBA16F, width, height, 0, gl.RGBA, gl.FLOAT, data);
+    gl.texImage2D(gl.TEXTURE_2D, level, internalFormat, width, height, 0, format, gl.FLOAT, data);
   }
 
   render(gl: WebGL2RenderingContext, options: CustomRenderMethodInput): void {
@@ -469,29 +719,47 @@ export class Cloud3DLayer implements CustomLayerInterface {
     const { lng, lat } = map.getCenter();
     const centerX = mercatorXfromLng(lng) - CLOUD_ORIGIN_X;
     const centerY = mercatorYfromLat(lat) - CLOUD_ORIGIN_Y;
-    const patches: CloudPatches = selectPatches(
-      Math.max(CLOUD_BOUNDS.minX, Math.min(CLOUD_BOUNDS.maxX, centerX)),
-      Math.max(CLOUD_BOUNDS.minY, Math.min(CLOUD_BOUNDS.maxY, centerY)),
-      meshCellSize(zoom),
-      (minX, minY, maxX, maxY) =>
-        isBoxInView({ minX, minY, maxX, maxY, maxZ: MAX_CLOUD_Z }, this.rtcMatrix, zScale)
-    );
-    if (patches.count === 0) return;
+    const viewX = Math.max(CLOUD_BOUNDS.minX, Math.min(CLOUD_BOUNDS.maxX, centerX));
+    const viewY = Math.max(CLOUD_BOUNDS.minY, Math.min(CLOUD_BOUNDS.maxY, centerY));
+    const edgeDetail = zoom >= EDGE_DETAIL_MIN_ZOOM;
+    const isVisible = (box: Box) => isBoxInView(box, this.rtcMatrix, zScale);
+    const view = [viewX, viewY, zoom, zScale, ...this.rtcMatrix].join();
+    if (this.tiles?.view !== view) {
+      const patches = selectPatches(viewX, viewY, meshCellSize(zoom), (minX, minY, maxX, maxY) =>
+        isVisible({ minX, minY, maxX, maxY, maxZ: MAX_CLOUD_Z })
+      );
+      this.tiles = { view, list: buildTiles(patches, edgeDetail) };
+    }
+    const { list } = this.tiles;
+    const undersides: Undersides =
+      map.getPitch() < UNDERSIDE_MIN_PITCH
+        ? 'none'
+        : cameraZ(this.rtcMatrix) > MAX_CLOUD_Z * zScale
+          ? 'nearEdges'
+          : 'all';
+    const layers = [
+      { texture: gpu.low, offset: NOISE_OFFSETS.low, tiles: sortTiles(list, field.low, 0, isVisible, undersides) },
+      { texture: gpu.mid, offset: NOISE_OFFSETS.mid, tiles: sortTiles(list, field.mid, 1, isVisible, undersides) },
+    ].filter(({ tiles }) => tiles.data.length > 0);
+    if (layers.length === 0) return;
 
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(uniforms.u_matrix, false, this.rtcMatrix);
-    gl.uniform2f(
-      uniforms.u_center,
-      Math.max(CLOUD_BOUNDS.minX, Math.min(CLOUD_BOUNDS.maxX, centerX)),
-      Math.max(CLOUD_BOUNDS.minY, Math.min(CLOUD_BOUNDS.maxY, centerY))
-    );
+    gl.uniform2f(uniforms.u_center, viewX, viewY);
     gl.uniform1f(uniforms.u_z_scale, zScale);
     gl.uniform1f(uniforms.u_opacity, this.opacity);
-    gl.uniform1i(uniforms.u_edge_detail, zoom >= EDGE_DETAIL_MIN_ZOOM ? 1 : 0);
+    gl.uniform1i(uniforms.u_edge_detail, edgeDetail ? 1 : 0);
     gl.uniform1i(uniforms.u_noise, 0);
     gl.uniform1i(uniforms.u_field, 1);
+    gl.uniform1i(uniforms.u_noise_far, 2);
+    gl.uniform1i(uniforms.u_noise_value, 3);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.noiseValue);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.noise);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, gpu.noise);
+    gl.bindSampler(0, gpu.fullDetail);
     gl.activeTexture(gl.TEXTURE1);
 
     gl.enable(gl.DEPTH_TEST);
@@ -503,57 +771,62 @@ export class Cloud3DLayer implements CustomLayerInterface {
     gl.vertexAttribPointer(grid, 2, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(grid, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, gpu.patches);
-    gl.bufferData(gl.ARRAY_BUFFER, patches.data, gl.DYNAMIC_DRAW);
+    let bytes = 0;
+    const starts = layers.map(({ tiles }) => {
+      const start = bytes;
+      bytes += tiles.data.byteLength;
+      return start;
+    });
+    gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.DYNAMIC_DRAW);
+    layers.forEach(({ tiles }, i) => gl.bufferSubData(gl.ARRAY_BUFFER, starts[i], tiles.data));
     gl.enableVertexAttribArray(patch);
-    gl.vertexAttribPointer(patch, PATCH_STRIDE_FLOATS, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(patch, 1);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.indices);
 
-    const sides = map.getPitch() >= UNDERSIDE_MIN_PITCH ? [0, 1] : [0];
-    const drawClouds = () => {
-      for (const [texture, offset, hasClouds] of [
-        [gpu.low, NOISE_OFFSETS.low, this.hasLow],
-        [gpu.mid, NOISE_OFFSETS.mid, this.hasMid],
-      ] as const) {
-        if (!hasClouds) continue;
+    const stride = PATCH_STRIDE_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+    const drawClouds = (inColor: boolean) => {
+      layers.forEach(({ texture, offset, tiles }, i) => {
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.uniform2f(uniforms.u_offset, offset[0], offset[1]);
-        for (const underside of sides) {
+        let start = starts[i];
+        TILE_GROUPS.forEach(({ underside, mode }, group) => {
+          const count = tiles.counts[group];
+          if (count === 0) return;
           gl.uniform1i(uniforms.u_underside, underside);
-          gl.drawElementsInstanced(
-            gl.TRIANGLES,
-            PATCH_CELLS * PATCH_CELLS * 6,
-            gl.UNSIGNED_SHORT,
-            0,
-            patches.count
-          );
-        }
-      }
+          gl.uniform1i(uniforms.u_mode, inColor ? MODE.color : mode);
+          gl.vertexAttribPointer(patch, PATCH_STRIDE_FLOATS, gl.FLOAT, false, 0, start);
+          gl.drawElementsInstanced(gl.TRIANGLES, TILE_CELLS * TILE_CELLS * 6, gl.UNSIGNED_SHORT, 0, count);
+          start += count * stride;
+        });
+      });
     };
 
     // Pass 1: depth only. Summits pierce the clouds, and only the nearest cloud surface is colored.
     gl.colorMask(false, false, false, false);
     gl.depthMask(true);
     gl.depthFunc(gl.LEQUAL);
-    gl.uniform1i(uniforms.u_depth_only, 1);
-    drawClouds();
+    drawClouds(false);
 
-    // Pass 2: the translucent surfaces
+    // Pass 2: the translucent surfaces, exactly where pass 1 left them
     gl.colorMask(true, true, true, true);
     gl.depthMask(false);
+    gl.depthFunc(gl.EQUAL);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.uniform1i(uniforms.u_depth_only, 0);
-    drawClouds();
+    drawClouds(true);
 
     // Restore the WebGL state for MapLibre's following symbol layers
+    gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
     gl.vertexAttribDivisor(patch, 0);
     gl.disableVertexAttribArray(grid);
     gl.disableVertexAttribArray(patch);
     gl.bindTexture(gl.TEXTURE_2D, null);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, null);
+    for (const unit of [gl.TEXTURE3, gl.TEXTURE2, gl.TEXTURE0]) {
+      gl.activeTexture(unit);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+    gl.bindSampler(0, null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
   }

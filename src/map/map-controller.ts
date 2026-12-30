@@ -3,6 +3,7 @@ import {
   Marker,
   ScaleControl,
   setWorkerUrl,
+  type CustomLayerInterface,
   type GeoJSONSource,
   type LayerSpecification,
   type RasterTileSource,
@@ -21,11 +22,6 @@ import {
   SHEET_LAYOUT_QUERY,
   SWISS_BOUNDS,
 } from '../config/alps';
-import {
-  CLOUD_TILE_MAX_ZOOM,
-  CLOUD_TILE_SIZE,
-  type CloudOverlayManager,
-} from '../data/cloud-overlay';
 import type { CloudField } from '../data/cloud-field';
 import { CONTOUR_MAX_ZOOM, CONTOUR_MIN_ZOOM, registerContourProtocol } from '../data/contour-protocol';
 import { registerCachedTileProtocol } from '../data/offline-cache';
@@ -49,7 +45,9 @@ import type {
   TourWaypoint,
   WeatherLayerId,
 } from '../types';
+import type { SquareCrop } from '../video/composer';
 import { Cloud3DLayer } from './cloud-3d-layer';
+import { CloudGroundLayer, type LoadDem } from './cloud-ground-layer';
 import { HIKING_LABEL_LAYERS, HIKING_LAYER_IDS, HIKING_LINE_LAYERS } from './hiking-layers';
 import { PEAK_LABEL_LAYER, TOWN_LABEL_LAYER } from './place-labels';
 import { SKI_LABEL_LAYERS, SKI_LAYER_IDS, SKI_LINE_LAYERS } from './ski-layers';
@@ -60,6 +58,16 @@ import {
   TOPO_LINE_LAYERS,
 } from './topo-layers';
 
+/**
+ * Draws nothing. MapLibre drapes each run of flat layers over the terrain as one image, and a layer
+ * like this ends the run. Moving clouds then leave the finished image of the base map untouched.
+ */
+const CLOUD_DRAPE_SPLIT: CustomLayerInterface = {
+  id: 'cloud-drape-split',
+  type: 'custom',
+  render: () => {},
+};
+
 export interface MapControllerCallbacks {
   onMapClick: (lng: number, lat: number) => void;
   onViewChange: () => void;
@@ -68,6 +76,9 @@ export interface MapControllerCallbacks {
 }
 
 const EMPTY_FC: GeoJsonFeatureCollection = { type: 'FeatureCollection', features: [] };
+
+/** MapLibre's own values for `setSourceTileLodParams` (`covering_tiles.ts`), which it does not export. */
+const DEFAULT_TILE_LOD = [9.314, 3] as const;
 
 const WEATHER_LAYER_SET = new Set<string>([
   'cloud',
@@ -169,8 +180,12 @@ export class MapController {
   private ready = false;
   private readyQueue: Array<() => void> = [];
   private readonly cloud3DLayer = new Cloud3DLayer();
+  private isDrapeSplit = false;
+  private cloudsStopTimer: number | null = null;
+  private readonly cloudGroundLayer: CloudGroundLayer;
+  private cloudField: CloudField | null = null;
+  private cloudVisible = false;
   private desiredWeatherVersion = 1;
-  private cloudVersion: number;
   private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
   private slabsVersion = 1;
   private appliedSlabsVersion = 1;
@@ -179,7 +194,7 @@ export class MapController {
     container: HTMLElement,
     terrainProtocol: TerrainProtocolManager,
     weatherProtocol: WeatherProtocolManager,
-    cloudOverlay: CloudOverlayManager,
+    loadDem: LoadDem,
     initial: {
       lng: number;
       lat: number;
@@ -196,20 +211,18 @@ export class MapController {
     setWorkerUrl(workerUrl);
     terrainProtocol.register();
     weatherProtocol.register();
-    cloudOverlay.register();
     registerCachedTileProtocol();
     registerBundledTileProtocol();
     registerContourProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
     this.desiredWeatherVersion = weatherProtocol.getVersion();
-    this.cloudVersion = cloudOverlay.getVersion();
+    this.cloudGroundLayer = new CloudGroundLayer(loadDem);
     this.slabsVersion = terrainProtocol.getSlabsVersion();
     this.appliedSlabsVersion = this.slabsVersion;
 
     const weatherV = this.desiredWeatherVersion;
     this.appliedWeatherVersions = {
-      cloud: this.cloudVersion,
       wind: weatherV,
       temp: weatherV,
       precip: weatherV,
@@ -302,13 +315,6 @@ export class MapController {
           data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0],
           attribution:
             '© <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / Euregio</a> · <a href="https://www.slf.ch/" target="_blank" rel="noopener">SLF</a>',
-        },
-        'weather-cloud': {
-          type: 'raster',
-          tiles: [`clouds://v${this.cloudVersion}/{z}/{x}/{y}`],
-          tileSize: CLOUD_TILE_SIZE,
-          maxzoom: CLOUD_TILE_MAX_ZOOM,
-          bounds: ALPS_WEATHER_BBOX,
         },
         'weather-wind': {
           type: 'raster',
@@ -438,13 +444,7 @@ export class MapController {
           layout: { visibility: 'none' },
           paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
         },
-        {
-          id: 'layer-cloud',
-          type: 'raster',
-          source: 'weather-cloud',
-          layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.65, 'raster-fade-duration': 0 },
-        },
+        // The ground below the clouds goes here, see `addCloudLayers`
         {
           id: 'layer-slope',
           type: 'raster',
@@ -570,7 +570,6 @@ export class MapController {
       this.appliedSlabsVersion = 0;
       if (this.ready) {
         const weatherLayers: WeatherLayerId[] = [
-          'cloud',
           'wind',
           'temp',
           'precip',
@@ -589,6 +588,17 @@ export class MapController {
       this.map.triggerRepaint();
     });
 
+    // After a lost context MapLibre brings back neither custom layers nor what lies on the 3D terrain
+    this.map.on('webglcontextrestored', () => {
+      if (!this.ready) return;
+      this.map.once('style.load', () => {
+        this.addCloudLayers();
+        const terrain = this.map.getTerrain();
+        this.map.setTerrain(null);
+        this.map.setTerrain(terrain);
+      });
+    });
+
     this.map.addControl(
       new ScaleControl({ maxWidth: 100, unit: 'metric' }),
       'bottom-left'
@@ -602,9 +612,7 @@ export class MapController {
     });
 
     this.map.on('load', () => {
-      if (!this.map.getLayer(this.cloud3DLayer.id)) {
-        this.map.addLayer(this.cloud3DLayer, 'alps-peak-labels');
-      }
+      this.addCloudLayers();
 
       if (this.is3D) {
         this.map.setTerrain({ source: 'dem', exaggeration: 1.15 });
@@ -641,6 +649,24 @@ export class MapController {
       // Keep unexpected online errors visible in devtools without throwing uncaught rejections
       console.warn('[map]', msg);
     });
+  }
+
+  private addCloudLayers(): void {
+    for (const [layer, before] of [
+      [CLOUD_DRAPE_SPLIT, 'layer-slope'],
+      [this.cloudGroundLayer, 'layer-slope'],
+      [this.cloud3DLayer, 'alps-peak-labels'],
+    ] as const) {
+      if (!this.map.getLayer(layer.id)) this.map.addLayer(layer, before);
+    }
+    this.map.setLayoutProperty(CLOUD_DRAPE_SPLIT.id, 'visibility', this.isDrapeSplit ? 'visible' : 'none');
+    this.syncCloudGround();
+  }
+
+  /** A hidden ground overlay holds no terrain and draws nothing. */
+  private syncCloudGround(): void {
+    this.cloudGroundLayer.setField(this.cloudVisible ? this.cloudField : null);
+    this.map.setLayoutProperty(this.cloudGroundLayer.id, 'visibility', this.cloudVisible ? 'visible' : 'none');
   }
 
   private addIcon(name: string, canvas: HTMLCanvasElement): void {
@@ -735,14 +761,12 @@ export class MapController {
   }
 
   private syncWeatherSourceVersion(layer: WeatherLayerId): void {
-    const isCloud = layer === 'cloud';
-    const targetVersion = isCloud ? this.cloudVersion : this.desiredWeatherVersion;
+    if (layer === 'cloud') return; // Drawn from its field, without tiles
+    const targetVersion = this.desiredWeatherVersion;
     if (this.appliedWeatherVersions[layer] === targetVersion) return;
     if (
       this.reloadRasterSource(`weather-${layer}`, [
-        isCloud
-          ? `clouds://v${targetVersion}/{z}/{x}/{y}`
-          : `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
+        `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
       ])
     ) {
       this.appliedWeatherVersions[layer] = targetVersion;
@@ -758,6 +782,7 @@ export class MapController {
 
   setLayerVisibility(id: LayerId, visible: boolean, showWindArrows = true): void {
     if (id === 'cloud') {
+      this.cloudVisible = visible;
       this.cloud3DLayer.setVisible(visible);
     }
     this.whenReady(() => {
@@ -790,8 +815,7 @@ export class MapController {
           this.map.setLayoutProperty('layer-precip', 'visibility', vis);
           break;
         case 'cloud':
-          this.map.setLayoutProperty('layer-cloud', 'visibility', vis);
-          this.cloud3DLayer.setVisible(visible);
+          this.syncCloudGround();
           break;
         case 'wind':
           this.map.setLayoutProperty('layer-wind', 'visibility', vis);
@@ -819,6 +843,8 @@ export class MapController {
     const clamped = Math.max(0, Math.min(1, opacity));
     if (id === 'cloud') {
       this.cloud3DLayer.setOpacity(clamped);
+      this.cloudGroundLayer.setOpacity(clamped);
+      return;
     }
     this.whenReady(() => {
       if (id === 'avalanche-official') {
@@ -859,11 +885,32 @@ export class MapController {
     });
   }
 
-  /** Shows the clouds and the ground overlay of the same field. Repeating a version is a no-op. */
-  setCloudField(field: CloudField, version: number): void {
-    this.cloudVersion = version;
+  /** Shows the clouds and the ground below them. Repeating a field is a no-op. */
+  setCloudField(field: CloudField): void {
+    this.cloudField = field;
     this.cloud3DLayer.setField(field);
-    this.whenReady(() => this.syncWeatherSourceVersion('cloud'));
+    if (this.cloudVisible) this.cloudGroundLayer.setField(field);
+  }
+
+  /**
+   * While the clouds move, the base map is kept as its own image. That takes graphics memory, so it
+   * ends a moment after they stop.
+   */
+  setCloudsMoving(moving: boolean): void {
+    if (this.cloudsStopTimer !== null) window.clearTimeout(this.cloudsStopTimer);
+    this.cloudsStopTimer = null;
+    if (moving) this.setDrapeSplit(true);
+    else if (this.isDrapeSplit) {
+      this.cloudsStopTimer = window.setTimeout(() => this.setDrapeSplit(false), 1000);
+    }
+  }
+
+  private setDrapeSplit(on: boolean): void {
+    if (this.isDrapeSplit === on) return;
+    this.isDrapeSplit = on;
+    this.whenReady(() => {
+      this.map.setLayoutProperty(CLOUD_DRAPE_SPLIT.id, 'visibility', on ? 'visible' : 'none');
+    });
   }
 
   setSnowLabels(fc: GeoJsonFeatureCollection): void {
@@ -1009,32 +1056,132 @@ export class MapController {
     }
   }
 
+  /** The recorded square in the shrunk map, in CSS pixels. Only set during a recording. */
+  private captureSquare = { x: 0, y: 0, size: 1 };
+
   /**
-   * Fixes the map size and raises the pixel ratio for a recording, so resizing the
-   * window cannot shift the locked frame. Returns a function that undoes both.
+   * Shrinks the map to the recorded square, drawn `outputSize` pixels wide, so nothing outside of it
+   * is drawn. The camera stays where it is: a smaller field of view keeps its distance, and padding
+   * keeps the point it looks at. Resizing the window cannot shift the picture. Returns a function
+   * that undoes everything.
    */
-  beginCapture(pixelRatio: number): () => void {
-    const el = this.map.getContainer();
-    const previousStyle = el.getAttribute('style');
-    const previousRatio = this.map.getPixelRatio();
-    const { width, height } = el.getBoundingClientRect();
-    Object.assign(el.style, {
-      right: 'auto',
-      bottom: 'auto',
-      width: `${width}px`,
-      height: `${height}px`,
-    });
-    this.map.setPixelRatio(pixelRatio);
-    // Fading labels would hold back every frame by the length of the fade
-    const previousFade = this.map._fadeDuration;
-    this.map._fadeDuration = 0;
-    return () => {
-      this.map._fadeDuration = previousFade;
-      if (previousStyle === null) el.removeAttribute('style');
-      else el.setAttribute('style', previousStyle);
-      this.map.setPixelRatio(previousRatio);
-      this.map.resize();
+  beginCapture(square: { x: number; y: number; size: number }, outputSize: number): () => void {
+    const { map } = this;
+    const el = map.getContainer();
+    const { clientWidth: oldWidth, clientHeight: oldHeight } = el;
+    const before = {
+      style: el.getAttribute('style'),
+      ratio: map.getPixelRatio(),
+      fade: map._fadeDuration,
+      fov: map.getVerticalFieldOfView(),
+      bounds: map.getMaxBounds(),
+      camera: { center: map.getCenter(), zoom: map.getZoom(), padding: map.getPadding() },
+      bbox: this.getViewportBbox(),
+      tileZoom: new Map(
+        Object.keys(map.style.tileManagers).map((id) => [id, map.getSource(id)?.calculateTileZoom])
+      ),
     };
+    const terrainTiles = map.terrain?.tileManager;
+
+    const end = () => {
+      Reflect.deleteProperty(this, 'getViewportBbox');
+      Reflect.deleteProperty(map, 'coveringTiles');
+      if (terrainTiles) Reflect.deleteProperty(terrainTiles, 'update');
+      for (const [id, tileZoom] of before.tileZoom) {
+        const source = map.getSource(id);
+        if (source) source.calculateTileZoom = tileZoom;
+      }
+      map._fadeDuration = before.fade;
+      if (before.style === null) el.removeAttribute('style');
+      else el.setAttribute('style', before.style);
+      map.setPixelRatio(before.ratio);
+      map.setVerticalFieldOfView(before.fov);
+      map.jumpTo(before.camera);
+      map.setMaxBounds(before.bounds);
+    };
+
+    try {
+      // The point the camera looks at must lie inside the map, so the map reaches beyond the square
+      // where that point does (after a tour was fitted beside its panel, for example)
+      const { top = 0, bottom = 0, left = 0, right = 0 } = before.camera.padding;
+      const lookX = Math.max(0, Math.min(oldWidth, (left + oldWidth - right) / 2));
+      const lookY = Math.max(0, Math.min(oldHeight, (top + oldHeight - bottom) / 2));
+      const size = Math.round(square.size);
+      const x = Math.max(0, Math.ceil(square.x - lookX));
+      const y = Math.max(0, Math.ceil(square.y - lookY));
+      const width = x + size + Math.max(0, Math.ceil(lookX - square.x - size));
+      const height = y + size + Math.max(0, Math.ceil(lookY - square.y - size));
+      const mapX = square.x - x;
+      const mapY = square.y - y;
+      this.captureSquare = { x, y, size };
+
+      // Labels, arrows and legends depend on the whole view
+      this.getViewportBbox = () => before.bbox;
+      // Fading labels would hold back every frame by the length of the fade
+      map._fadeDuration = 0;
+      // The limits hold for the whole view, not for the square
+      map.setMaxBounds(null);
+      Object.assign(el.style, {
+        right: 'auto',
+        bottom: 'auto',
+        left: `${el.offsetLeft + mapX}px`,
+        top: `${el.offsetTop + mapY}px`,
+        width: `${width}px`,
+        height: `${height}px`,
+      });
+      map.setPixelRatio(outputSize / size);
+      const slope = Math.tan((before.fov * Math.PI) / 360) * (height / oldHeight);
+      map.setVerticalFieldOfView((Math.atan(slope) * 360) / Math.PI);
+      const padX = 2 * (lookX - mapX) - width;
+      const padY = 2 * (lookY - mapY) - height;
+      map.setPadding({
+        left: Math.max(0, padX),
+        right: Math.max(0, -padX),
+        top: Math.max(0, padY),
+        bottom: Math.max(0, -padY),
+      });
+
+      // MapLibre picks the detail of tiles by the field of view. Keep the detail of the whole view.
+      for (const id of before.tileZoom.keys()) {
+        const source = map.getSource(id);
+        if (!source) continue;
+        const own = before.tileZoom.get(id);
+        if (!own) map.setSourceTileLodParams(DEFAULT_TILE_LOD[0], DEFAULT_TILE_LOD[1], id);
+        const tileZoom = own ?? source.calculateTileZoom!;
+        source.calculateTileZoom = (zoom, dist2D, distZ, center3D) =>
+          tileZoom(zoom, dist2D, distZ, center3D, before.fov);
+      }
+      // Neither of these two takes the detail from a source
+      const lod = map.getSource('dem')?.calculateTileZoom;
+      const coveringTiles = map.coveringTiles.bind(map);
+      map.coveringTiles = (options) => coveringTiles(Object.assign({ calculateTileZoom: lod }, options));
+      if (terrainTiles) {
+        const update = terrainTiles.update.bind(terrainTiles);
+        terrainTiles.update = (camera, ...rest) => update({ ...camera, fov: before.fov }, ...rest);
+      }
+    } catch (err) {
+      end();
+      throw err;
+    }
+    return end;
+  }
+
+  /** Where the recorded square is on the canvas, in whole pixels so that it can be copied as it is. */
+  private captureCrop(): SquareCrop {
+    const { x, y, size } = this.captureSquare;
+    const scale = this.map.getCanvas().width / this.map.getContainer().clientWidth;
+    return { x: Math.round(x * scale), y: Math.round(y * scale), size: Math.round(size * scale) };
+  }
+
+  /** Draws the map as it is now, without waiting for tiles, and calls `draw` before the canvas is cleared. */
+  captureNow(draw: (canvas: HTMLCanvasElement, crop: SquareCrop) => void): void {
+    const { map } = this;
+    const canvas = map.getCanvas();
+    map.redraw();
+    if (canvas.getContext('webgl2')?.isContextLost()) {
+      throw new Error('The browser stopped drawing the map. Please export again.');
+    }
+    draw(canvas, this.captureCrop());
   }
 
   /**
@@ -1044,12 +1191,15 @@ export class MapController {
   captureWhenSettled(
     layers: LayerId[],
     signal: AbortSignal,
-    draw: (canvas: HTMLCanvasElement, scale: number) => void
+    draw: (canvas: HTMLCanvasElement, crop: SquareCrop) => void
   ): Promise<void> {
     const { map } = this;
-    const sources = layers.map((id) =>
-      id === 'avalanche-detail' ? 'slabs' : WEATHER_LAYER_SET.has(id) ? `weather-${id}` : id
-    );
+    // Clouds are not loaded as tiles
+    const sources = layers
+      .filter((id) => id !== 'cloud')
+      .map((id) =>
+        id === 'avalanche-detail' ? 'slabs' : WEATHER_LAYER_SET.has(id) ? `weather-${id}` : id
+      );
     return new Promise<void>((resolve, reject) => {
       let timer = 0;
       let lateFrame = false;
@@ -1062,9 +1212,15 @@ export class MapController {
         else reject(err);
       };
       const capture = () => {
+        // The map does not know of the terrain that the cloud layer loads, and `idle` comes again after it
+        const loading = lateFrame ? null : this.cloudGroundLayer.whenGroundLoaded();
+        if (loading) {
+          void loading.then(() => map.triggerRepaint());
+          return;
+        }
         try {
           const canvas = map.getCanvas();
-          draw(canvas, canvas.width / map.getContainer().clientWidth);
+          draw(canvas, this.captureCrop());
           finish();
         } catch (err) {
           finish(err);
@@ -1078,7 +1234,10 @@ export class MapController {
         // Browsers pause drawing in background tabs, so time spent there does not count
         if (document.hidden) {
           timer = window.setTimeout(onTimeout, 20_000);
-        } else if (sources.every((id) => map.isSourceLoaded(id))) {
+        } else if (
+          sources.every((id) => map.isSourceLoaded(id)) &&
+          !this.cloudGroundLayer.whenGroundLoaded()
+        ) {
           // Only the base map is slow: record rather than wait forever
           lateFrame = true;
           map.triggerRepaint();

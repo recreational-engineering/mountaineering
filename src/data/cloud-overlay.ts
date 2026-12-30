@@ -1,4 +1,3 @@
-import { addProtocol } from 'maplibre-gl';
 import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { CLOUD_ABOVE_RED_RGBA, CLOUD_CLEAR_GREEN_RGBA } from '../config/scales';
 import {
@@ -7,14 +6,8 @@ import {
   EDGE_DETAIL_MIN_ZOOM,
   lookUpRow,
 } from '../map/cloud-3d-geometry';
-import {
-  createAbortError,
-  EMPTY_TILE_RESPONSE,
-  rgbaToMapLibreTile,
-  type MapLibreTileData,
-} from '../utils/tile-image';
 import type { CloudField } from './cloud-field';
-import { metersPerPixelAtLat, tileYToLat, type DemTile, type DemTileCache } from './dem';
+import { metersPerPixelAtLat, tileYToLat, type DemTile } from './dem';
 
 export const CLOUD_TILE_SIZE = 512;
 /** Deepest zoom with its own tiles. Keeps the edge of the green sharp when zoomed right in. */
@@ -36,7 +29,10 @@ export interface CloudTileParams {
   light?: Float32Array | null;
 }
 
-/** Red where any cloud is vertically above the ground, at whatever altitude, otherwise green. */
+/**
+ * Red where any cloud is vertically above the ground, at whatever altitude, otherwise green.
+ * `CloudGroundLayer` draws this on the map with a shader. This version is its tested reference.
+ */
 export function renderCloudTileRgba(params: CloudTileParams): {
   rgba: Uint8ClampedArray<ArrayBuffer>;
   hasVisible: boolean;
@@ -141,102 +137,4 @@ export function resampleDem(
     }
   }
   return out;
-}
-
-interface TileGround {
-  groundM: Float32Array;
-  light: Float32Array;
-}
-
-/** Two megabytes each. */
-const MAX_KEPT_GROUND_TILES = 32;
-
-/** Serves the ground overlay as clouds:// tiles and holds the clouds that are shown. */
-export class CloudOverlayManager {
-  private field: CloudField | null = null;
-  private version = 0;
-  /** Ground altitude and light per tile, kept only while a video redraws the same view. */
-  private ground: Map<string, Promise<TileGround>> | null = null;
-
-  constructor(private readonly demCache: DemTileCache) {}
-
-  getVersion(): number {
-    return this.version;
-  }
-
-  /** Turn on while the view stands still and only the clouds change, to skip repeated work. */
-  keepGround(on: boolean): void {
-    this.ground = on ? new Map() : null;
-  }
-
-  private async loadGround(z: number, x: number, y: number, signal?: AbortSignal): Promise<TileGround> {
-    const up = Math.max(0, z - DEM_MAX_ZOOM);
-    const dem = await this.demCache.getTile(z - up, x >> up, y >> up, signal);
-    return {
-      groundM: resampleDem(dem, dem.elevations, z, x, y, CLOUD_TILE_SIZE),
-      light: resampleDem(dem, reliefLight(dem), z, x, y, CLOUD_TILE_SIZE),
-    };
-  }
-
-  private getGround(z: number, x: number, y: number, signal: AbortSignal): Promise<TileGround> {
-    const store = this.ground;
-    if (!store) return this.loadGround(z, x, y, signal);
-    const key = `${z}/${x}/${y}`;
-    const kept = store.get(key);
-    if (kept) return kept;
-    // Shared by later frames, so one frame's abort signal must not end it
-    const load = this.loadGround(z, x, y);
-    if (store.size < MAX_KEPT_GROUND_TILES) {
-      store.set(key, load);
-      load.catch(() => store.delete(key));
-    }
-    return load;
-  }
-
-  /** A new version only for another field, so showing the same clouds again reloads no tile. */
-  show(field: CloudField): { field: CloudField; version: number } {
-    if (this.field !== field) {
-      this.field = field;
-      this.version += 1;
-    }
-    return { field, version: this.version };
-  }
-
-  register(): void {
-    addProtocol('clouds', async (params, abortController) => {
-      const match = params.url.match(/^clouds:\/\/v\d+\/(\d+)\/(\d+)\/(\d+)/);
-      if (!match) throw new Error(`Invalid cloud tile URL: ${params.url}`);
-      return this.renderTile(
-        Number(match[1]),
-        Number(match[2]),
-        Number(match[3]),
-        abortController.signal
-      );
-    });
-  }
-
-  private async renderTile(
-    z: number,
-    x: number,
-    y: number,
-    signal: AbortSignal
-  ): Promise<{ data: MapLibreTileData }> {
-    if (signal.aborted) throw createAbortError();
-    const field = this.field;
-    if (!field) return EMPTY_TILE_RESPONSE();
-
-    let groundM: Float32Array | null = null;
-    let light: Float32Array | null = null;
-    try {
-      ({ groundM, light } = await this.getGround(z, x, y, signal));
-    } catch (err) {
-      if (signal.aborted) throw err;
-      // No ground data: the overlay stays usable and treats every cloud as above the ground
-    }
-
-    const { rgba, hasVisible } = renderCloudTileRgba({ field, z, x, y, groundM, light });
-    if (signal.aborted) throw createAbortError();
-    if (!hasVisible) return EMPTY_TILE_RESPONSE();
-    return rgbaToMapLibreTile(rgba, CLOUD_TILE_SIZE, CLOUD_TILE_SIZE, signal);
-  }
 }

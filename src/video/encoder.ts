@@ -30,15 +30,28 @@ export async function startVideoEncoder(canvas: HTMLCanvasElement): Promise<Vide
       : new mb.WebMOutputFormat();
   const target = new mb.BufferTarget();
   const output = new mb.Output({ format, target });
-  const source = new mb.CanvasSource(canvas, { codec, bitrate: 10_000_000, keyFrameInterval: 2 });
+  // Default latency and hardware settings on purpose: 'realtime' may drop frames, and asking for
+  // hardware turns off the browser's own fallback to software
+  const source = new mb.VideoSampleSource({ codec, bitrate: 10_000_000, keyFrameInterval: 2 });
   output.addVideoTrack(source, { frameRate: VIDEO_FPS });
   await output.start();
 
   let frame = 0;
   return {
     async hold(frames) {
-      for (let i = 0; i < frames; i++, frame++) {
-        await source.add(frame / VIDEO_FPS, 1 / VIDEO_FPS);
+      // Read the canvas once; real repeated frames play in more players than one long frame
+      const sample = new mb.VideoSample(canvas, {
+        timestamp: frame / VIDEO_FPS,
+        duration: 1 / VIDEO_FPS,
+      });
+      try {
+        for (let i = 0; i < frames; i++, frame++) {
+          sample.setTimestamp(frame / VIDEO_FPS);
+          // Waits while the encoder is behind, so memory stays bounded
+          await source.add(sample);
+        }
+      } finally {
+        sample.close();
       }
     },
     async finish() {
