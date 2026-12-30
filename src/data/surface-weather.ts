@@ -41,7 +41,9 @@ const BASE_ROWS = 5;
 export const LATTICE_COLS = BASE_COLS << FINEST_LEVEL;
 export const LATTICE_ROWS = BASE_ROWS << FINEST_LEVEL;
 
-const MAX_FOCUS_NODES = 200;
+const MAX_FOCUS_NODES = 180;
+/** Overview points are loaded this far beyond the view, so panning never shows a gap. */
+const OVERVIEW_MARGIN_DEG = 1;
 const MAX_SURROUND_NODES = 70;
 const MAX_NODES_PER_REQUEST = 100;
 const MAX_STORED_NODES = 1500;
@@ -210,12 +212,6 @@ export class SurfaceWeatherStore {
     return this.nodes.size;
   }
 
-  hasOverview(): boolean {
-    return nodesForView(ALPS_WEATHER_BBOX, OVERVIEW_LEVEL).every((p) =>
-      this.usable(this.nodes.get(nodeKey(p.x, p.y)))
-    );
-  }
-
   isServingExpired(): boolean {
     return this.allowExpired || !isDeviceOnline();
   }
@@ -371,12 +367,23 @@ export class SurfaceWeatherStore {
   async ensureView(bbox: Bbox, center: [number, number], zoom: number): Promise<EnsureResult> {
     await this.restore();
     const focus = focusBbox(bbox, center, zoom);
+    const m = OVERVIEW_MARGIN_DEG;
+    const nearby: Bbox = [bbox[0] - m, bbox[1] - m, bbox[2] + m, bbox[3] + m];
     const wanted = [
-      ...nodesForView(ALPS_WEATHER_BBOX, OVERVIEW_LEVEL),
-      ...nodesForView(bbox, levelForView(bbox, MAX_SURROUND_NODES)),
+      ...nodesForView(nearby, OVERVIEW_LEVEL),
+      ...(focus.every((v, i) => v === bbox[i])
+        ? []
+        : nodesForView(bbox, levelForView(bbox, MAX_SURROUND_NODES))),
       ...nodesForView(focus, levelForView(focus)),
     ];
-    return this.load(wanted);
+    const result = await this.load(wanted);
+
+    // The rest of the Alps follows only while the request limit leaves room for the next zoom
+    const rest = nodesForView(ALPS_WEATHER_BBOX, OVERVIEW_LEVEL);
+    if (result.complete && openMeteoWaitMs(rest.length + 2 * MAX_FOCUS_NODES) === 0) {
+      await this.load([...wanted, ...rest]);
+    }
+    return result;
   }
 
   async prefetchPack(bbox: Bbox, packId: string): Promise<boolean> {

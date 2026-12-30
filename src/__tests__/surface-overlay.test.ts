@@ -336,7 +336,11 @@ describe('Forecast loading', () => {
     const calls = fetchMock.mock.calls.length;
     await fresh.ensureView(around(0.06), center, 12.5);
     expect(fetchMock.mock.calls.length).toBe(calls);
-    expect(fresh.hasOverview()).toBe(true);
+    // Once the request limit allows, the rest of the Alps follows, so that a view
+    // elsewhere already has a coarse forecast to show while its detail loads
+    resetOpenMeteoBudget();
+    await fresh.ensureView(around(0.06), center, 12.5);
+    expect(fresh.sample('temp', 6.9, 45.9, TIME)).not.toBeNull();
   });
 
   it('keeps showing loaded values when the request limit is hit, then resumes', async () => {

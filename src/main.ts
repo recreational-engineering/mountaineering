@@ -267,12 +267,16 @@ function bootstrap(): void {
     syncLegends();
   };
 
+  // While a video renders, the weather grids must not change between its frames
+  let videoExporting = false;
+  let refreshAfterVideo = false;
+
   let surfaceRetryTimer: number | null = null;
+  const surfaceInFlight = new Set<Promise<unknown>>();
 
   /** Loads forecast points for the current view and redraws only if something arrived. */
   const ensureSurfaceLoaded = async () => {
-    const visible = visibleSurfaceLayers();
-    if (visible.length === 0) return;
+    if (videoExporting || visibleSurfaceLayers().length === 0) return;
     if (surfaceRetryTimer !== null) window.clearTimeout(surfaceRetryTimer);
     surfaceRetryTimer = null;
 
@@ -289,7 +293,9 @@ function bootstrap(): void {
     const center = mapController.map.getCenter();
     const zoom = mapController.map.getZoom();
     try {
-      const res = await surfaceStore.ensureView(bbox, [center.lng, center.lat], zoom);
+      const request = surfaceStore.ensureView(bbox, [center.lng, center.lat], zoom);
+      surfaceInFlight.add(request);
+      const res = await request.finally(() => surfaceInFlight.delete(request));
       renderSurfaceLayers();
       const level = levelForView(focusBbox(bbox, [center.lng, center.lat], zoom));
       const km = levelSpacingKm(level);
@@ -325,9 +331,6 @@ function bootstrap(): void {
 
   let refinedRequestSeq = 0;
   const refinedInFlight = new Set<Promise<unknown>>();
-  // While a video renders, the weather grids must not change between its frames
-  let videoExporting = false;
-  let refreshAfterVideo = false;
 
   const maybeLoadRefinedWeather = async (
     bbox?: [number, number, number, number],
@@ -1290,11 +1293,19 @@ function bootstrap(): void {
   });
 
   // Video of the overlays over time
-  let videoGrids = { base: weatherService.getBaseGrid(), refined: weatherService.getRefinedGrid() };
+  const currentGrids = () => ({
+    base: weatherService.getBaseGrid(),
+    refined: weatherService.getRefinedGrid(),
+    surface: surfaceStore.getVersion(),
+  });
+  let videoGrids = currentGrids();
   const showVideoStep = async (step: VideoStep): Promise<string> => {
-    const base = weatherService.getBaseGrid();
-    const refined = weatherService.getRefinedGrid();
-    if (base !== videoGrids.base || refined !== videoGrids.refined) {
+    const { base, refined, surface } = currentGrids();
+    if (
+      base !== videoGrids.base ||
+      refined !== videoGrids.refined ||
+      surface !== videoGrids.surface
+    ) {
       throw new Error('The forecast was updated while recording. Please export again.');
     }
     selectedDate = step.date;
@@ -1312,11 +1323,22 @@ function bootstrap(): void {
     if (needsBulletin && layers['avalanche-official'].status === 'unavailable') {
       throw new Error(`No avalanche bulletin is available for ${step.date}. Turn that layer off or pick other times.`);
     }
+    const { lng, lat } = mapController.map.getCenter();
+    for (const id of visibleSurfaceLayers()) {
+      if (!surfaceStore.sample(id, lng, lat, getSurfaceTime())) {
+        throw new Error('The forecast does not cover every hour of this video. Reload the app while online.');
+      }
+    }
     renderWeatherLayers();
     if (layers['avalanche-detail'].visible) pushSlabsWorkerState();
 
     const cached: string[] = [];
-    if (anyWeatherVisible() && (base?.isCached || refined?.isCached)) cached.push('forecast');
+    if (
+      (anyGridLayerVisible() && (base?.isCached || refined?.isCached)) ||
+      (visibleSurfaceLayers().length > 0 && surfaceStore.isServingExpired())
+    ) {
+      cached.push('forecast');
+    }
     if (needsBulletin && layers['avalanche-official'].status === 'cached') {
       cached.push('avalanche bulletin');
     }
@@ -1349,9 +1371,12 @@ function bootstrap(): void {
 
       // Finish loading the detailed forecast for this view, then keep it for the whole video
       await maybeLoadRefinedWeather();
-      while (refinedInFlight.size > 0) await Promise.allSettled([...refinedInFlight]);
+      await ensureSurfaceLoaded();
+      while (refinedInFlight.size + surfaceInFlight.size > 0) {
+        await Promise.allSettled([...refinedInFlight, ...surfaceInFlight]);
+      }
       signal.throwIfAborted();
-      videoGrids = { base: weatherService.getBaseGrid(), refined: weatherService.getRefinedGrid() };
+      videoGrids = currentGrids();
       const { base, refined } = videoGrids;
       // Both grids share one hour index, so times from different days would mislabel the video
       if (base && refined && (base.times[0] !== refined.times[0] || base.times.length !== refined.times.length)) {
@@ -1383,6 +1408,7 @@ function bootstrap(): void {
         });
       } finally {
         videoExporting = false;
+        void ensureSurfaceLoaded();
         selectedDate = before.date;
         selectedHour = before.hour;
         bottomBar.setSchedule(weatherService.getAvailableDates(), selectedDate, selectedHour);

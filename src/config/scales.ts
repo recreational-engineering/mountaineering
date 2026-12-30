@@ -45,7 +45,8 @@ function stopsToGradientCss(stops: ColorStop[], spacing: 'value' | 'even'): stri
   const span = stops[stops.length - 1].value - first;
   const parts = stops.map((s, i) => {
     const t = spacing === 'value' ? (s.value - first) / span : i / (stops.length - 1);
-    return `rgb(${s.color[0]}, ${s.color[1]}, ${s.color[2]}) ${Math.round(t * 1000) / 10}%`;
+    const hex = s.color.slice(0, 3).map((c) => c.toString(16).padStart(2, '0')).join('');
+    return `#${hex} ${Math.round(t * 1000) / 10}%`;
   });
   return `linear-gradient(90deg, ${parts.join(', ')})`;
 }
