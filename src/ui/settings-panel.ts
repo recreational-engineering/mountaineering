@@ -1,3 +1,4 @@
+import { offlinePackNeedsUpdate } from '../data/offline-cache';
 import type {
   AppSettings,
   OfflineDownloadProgress,
@@ -67,7 +68,7 @@ export class SettingsPanel {
                 (p) => `
                   <div class="offline-pack-item" data-pack-id="${escapeHtml(p.id)}">
                     <span class="tour-name truncate">${escapeHtml(p.name)}</span>
-                    <span class="note">${formatMb(p.bytesTotal)} · ${p.includeBothBasemaps ? 'topo + satellite' : escapeHtml(p.basemap)} · ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}</span>
+                    <span class="note">${formatMb(p.bytesTotal)} · ${p.includeBothBasemaps ? 'topo + satellite' : escapeHtml(p.basemap)} · ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}${offlinePackNeedsUpdate(p) ? ' · update needed' : ''}</span>
                     <div class="btn-row">
                       <button type="button" class="btn" data-pack-view="${escapeHtml(p.id)}">View</button>
                       <button type="button" class="btn" data-pack-update="${escapeHtml(p.id)}" ${isDownloading ? 'disabled' : ''}>Update</button>

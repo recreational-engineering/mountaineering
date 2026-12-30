@@ -117,7 +117,8 @@ export const DEM_FALLBACK_TILES = [
 
 /** The server answers any version name with its newest map, so "latest" keeps offline copies valid. */
 export const OPENFREEMAP_TILES = 'https://tiles.openfreemap.org/planet/latest/{z}/{x}/{y}.pbf';
-export const OPENFREEMAP_GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
+/** Bundled, so names also show offline and a slow font server never holds up the map. */
+export const GLYPHS_PATH = 'fonts/{fontstack}/{range}.pbf';
 
 export const WAYMARKED_HIKING_TILES = [
   'https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png',

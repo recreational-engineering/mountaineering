@@ -84,6 +84,10 @@ describe('labels and lines are live, never printed into an image', () => {
   it('uses a valid style', () => {
     createController('topo', 'winter');
     expect(validateStyleMin(style()).map((e) => e.message)).toEqual([]);
+    for (const font of ['Noto Sans Bold', 'Noto Sans Regular']) {
+      expect(existsSync(`public/fonts/${font}/0-255.pbf`)).toBe(true);
+    }
+    expect(style().glyphs).toMatch(/\/fonts\/\{fontstack\}\/\{range\}\.pbf$/);
   });
 
   it('has no image tiles with text on them in winter', () => {
@@ -160,6 +164,8 @@ describe('bundled pistes, lifts and peaks', () => {
     expect(names).toContain('Hafelekarspitze');
     expect(names).toContain('Patscherkofel');
     for (const p of peaks) expect(p.properties.rise).toBeGreaterThanOrEqual(300);
-    expect(values(featuresAt(11.4, 47.25, 'peak'), 'name')).not.toContain('Bergisel');
+    const valley = values(featuresAt(11.4, 47.25, 'peak'), 'name');
+    expect(valley).not.toContain('Bergisel');
+    expect(valley).not.toContain('Lanser Kopf');
   });
 });

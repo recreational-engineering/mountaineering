@@ -13,6 +13,7 @@ export function contourLevels(z: number): [number, number] {
 
 let worker: Worker | null = null;
 let nextId = 1;
+let online = true;
 const pending = new Map<number, (res: ContourWorkerResponse) => void>();
 
 function getWorker(): Worker {
@@ -22,8 +23,21 @@ function getWorker(): Worker {
       pending.get(event.data.id)?.(event.data);
       pending.delete(event.data.id);
     };
+    // A worker that fails to load would otherwise leave the map waiting for its tiles forever
+    worker.onerror = () => {
+      worker?.terminate();
+      worker = null;
+      for (const [id, done] of pending) done({ id, error: 'Contour worker failed' });
+      pending.clear();
+    };
+    worker.postMessage({ type: 'setOnlineStatus', online } satisfies ContourWorkerRequest);
   }
   return worker;
+}
+
+export function setContourOnlineStatus(isOnline: boolean): void {
+  online = isOnline;
+  worker?.postMessage({ type: 'setOnlineStatus', online } satisfies ContourWorkerRequest);
 }
 
 function renderContours(z: number, x: number, y: number, signal: AbortSignal): Promise<ArrayBuffer> {

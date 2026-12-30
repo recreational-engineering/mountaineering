@@ -26,8 +26,16 @@ const MAX_ZOOM = 11;
 const EXTENT = 8192;
 const DEM_ZOOM = 11;
 const DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
-/** A peak that rises less than this above the lowest ground within 2.5 km is a knoll in the valley. */
+/**
+ * A peak that rises less than MIN_RISE_M above the lowest ground within 2.5 km is a knoll in the
+ * valley. So is one a little higher that hardly stands out from the ground around it.
+ */
 const MIN_RISE_M = 300;
+const LOW_RISE_M = 600;
+const MIN_ABOVE_MEDIAN_M = 150;
+/** The same goes for a low hill near the foot of much higher mountains, such as Lanser Kopf. */
+const MOUNTAINS_RADIUS_M = 7000;
+const MIN_SHARE_OF_RELIEF = 0.3;
 const RISE_RADIUS_M = 2500;
 
 const LIFT_KINDS = {
@@ -43,7 +51,8 @@ const LIFT_KINDS = {
   rope_tow: 'drag',
   magic_carpet: 'drag',
 };
-const PISTE_KINDS = ['downhill', 'nordic', 'skitour'];
+/** Link runs between pistes ("connection") are drawn as downhill. */
+const PISTE_KINDS = ['downhill', 'connection', 'nordic', 'skitour', 'sled'];
 
 const round = (n) => Math.round(n * 1e6) / 1e6;
 const roundCoords = (c) => (typeof c[0] === 'number' ? [round(c[0]), round(c[1])] : c.map(roundCoords));
@@ -89,8 +98,9 @@ function pisteFeature(feature, id, route) {
   const own = feature.properties;
   const p = { ...route, ...own };
   if (!p['piste:type'] || p['piste:abandoned'] === 'yes' || p['abandoned'] === 'yes') return null;
-  const kind = PISTE_KINDS.find((k) => p['piste:type'].split(';').includes(k));
-  if (!kind) return null;
+  const type = PISTE_KINDS.find((k) => p['piste:type'].split(';').includes(k));
+  if (!type) return null;
+  const kind = type === 'connection' ? 'downhill' : type;
   const isPolygon = feature.geometry.type.endsWith('Polygon');
   const fromRelation = id.startsWith('a') && Number(id.slice(1)) % 2 === 1;
   // osmium exports a closed way both as a line and as an area. Downhill ones are areas, loops are not.
@@ -147,14 +157,15 @@ function demTile(x, y) {
   return demCache.get(key);
 }
 
-/** Height of a peak above the lowest ground around it, in metres. */
-async function riseAbovePlace(lng, lat, ele) {
+/** Height of the peak in the terrain data, and the lowest and median ground around it, in metres. */
+async function surroundings(lng, lat) {
   const px = mercX(lng, DEM_ZOOM) * 256;
   const py = mercY(lat, DEM_ZOOM) * 256;
   const mpp = (40075016.7 * Math.cos((lat * Math.PI) / 180)) / 2 ** DEM_ZOOM / 256;
   const r = RISE_RADIUS_M / mpp;
   let lowest = Infinity;
   let top = -Infinity;
+  const heights = [];
   for (let ty = Math.floor((py - r) / 256); ty <= Math.floor((py + r) / 256); ty++) {
     for (let tx = Math.floor((px - r) / 256); tx <= Math.floor((px + r) / 256); tx++) {
       const dem = await demTile(tx, ty);
@@ -163,13 +174,24 @@ async function riseAbovePlace(lng, lat, ele) {
           const d = Math.hypot(tx * 256 + x - px, ty * 256 + y - py);
           if (d > r) continue;
           const h = dem[y * 256 + x];
+          if ((x + y) % 2 === 0) heights.push(h);
           if (h < lowest) lowest = h;
           if (d < 3 && h > top) top = h;
         }
       }
     }
   }
-  return { rise: (ele ?? top) - lowest, top };
+  heights.sort((a, b) => a - b);
+  let highest = top;
+  const far = MOUNTAINS_RADIUS_M / mpp;
+  for (let y = py - far; y <= py + far; y += 6) {
+    for (let x = px - far; x <= px + far; x += 6) {
+      if (Math.hypot(x - px, y - py) > far) continue;
+      const dem = await demTile(Math.floor(x / 256), Math.floor(y / 256));
+      highest = Math.max(highest, dem[(Math.floor(y) & 255) * 256 + (Math.floor(x) & 255)]);
+    }
+  }
+  return { highest, top, lowest, median: heights[heights.length >> 1] };
 }
 
 async function main() {
@@ -212,16 +234,20 @@ async function main() {
       for (let f = queue.pop(); f; f = queue.pop()) {
         const [lng, lat] = f.geometry.coordinates;
         const tagged = parseFloat(String(f.properties.ele ?? '').replace(',', '.'));
-        const ground = await riseAbovePlace(lng, lat, Number.isFinite(tagged) ? tagged : undefined);
+        const ground = await surroundings(lng, lat);
         // A height tag far off the terrain is a typing error
         const usable = Number.isFinite(tagged) && Math.abs(tagged - ground.top) < 250;
         const ele = usable ? tagged : ground.top;
-        const rise = Number.isFinite(tagged) ? ground.rise - tagged + ele : ground.rise;
-        if (rise < MIN_RISE_M) {
+        const rise = ele - ground.lowest;
+        const lowHill =
+          rise < LOW_RISE_M &&
+          (ele - ground.median < MIN_ABOVE_MEDIAN_M ||
+            rise < MIN_SHARE_OF_RELIEF * (ground.highest - ground.lowest));
+        if (rise < MIN_RISE_M || lowHill) {
           valley++;
           continue;
         }
-        const properties = { name: f.properties.name, rise: Math.round(rise) };
+        const properties = { name: f.properties.name.replace(/^[`´]/, '’'), rise: Math.round(rise) };
         if (usable) properties.ele = Math.round(ele);
         layers.peak.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: [round(lng), round(lat)] } });
       }

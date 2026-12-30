@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeTourOfflinePlan } from '../data/offline-cache';
+import {
+  OFFLINE_PACK_FORMAT,
+  computeTourOfflinePlan,
+  offlinePackNeedsUpdate,
+} from '../data/offline-cache';
 import {
   MAX_PASSIVE_TILES,
   canonicalizeTileUrl,
@@ -289,6 +293,9 @@ describe('Offline Pack Pin Protection & Cleanup', () => {
       updatedAt: 1,
     };
     await saveOfflinePack(packA);
+    // Saved before Topo was drawn from vector tiles
+    expect(offlinePackNeedsUpdate(packA)).toBe(true);
+    expect(offlinePackNeedsUpdate({ ...packA, format: OFFLINE_PACK_FORMAT })).toBe(false);
 
     await deleteOfflinePack('pack-a');
 

@@ -8,6 +8,8 @@ const PISTE_COLOR: ExpressionSpecification = [
   '#4fd1c5',
   'skitour',
   '#c792ea',
+  'sled',
+  '#f2a07b',
   [
     'match',
     ['get', 'diff'],

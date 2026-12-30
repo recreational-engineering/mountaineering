@@ -34,6 +34,13 @@ export const OFFLINE_CACHE_NAME = LEGACY_SW_CACHE_NAME;
 export const MAX_OFFLINE_TILES = 120;
 export const DEFAULT_PACK_MAX_TILES = 450;
 
+/** 2: Topo is drawn from vector tiles. Older packs hold map images that are no longer used. */
+export const OFFLINE_PACK_FORMAT = 2;
+
+export function offlinePackNeedsUpdate(pack: OfflineMapPack): boolean {
+  return (pack.format ?? 1) < OFFLINE_PACK_FORMAT;
+}
+
 export interface TileCoord {
   z: number;
   x: number;
@@ -423,7 +430,7 @@ export async function downloadOfflinePack(opts: {
 
   if (online && !isNativeApp()) {
     const zooms = [SKI_TILES_MIN_ZOOM, 9, 10, SKI_TILES_MAX_ZOOM];
-    await prefetchSkiTiles(computeTileListForBbox(plan.bbox, zooms));
+    await prefetchSkiTiles(computeTileListForBbox(plan.bbox, zooms, 2000));
   }
 
   const concurrency = 6;
@@ -517,6 +524,7 @@ export async function downloadOfflinePack(opts: {
     includeBothBasemaps: opts.includeBothBasemaps,
     season: opts.season,
     zooms: plan.zooms,
+    format: OFFLINE_PACK_FORMAT,
     tileCount: cached,
     bytesTotal: bytesDownloaded,
     hasWeather,

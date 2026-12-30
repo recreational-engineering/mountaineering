@@ -16,7 +16,7 @@ import {
   BASEMAP_SOURCES,
   DEFAULT_VIEW,
   DEM_PRIMARY_TILES,
-  OPENFREEMAP_GLYPHS_URL,
+  GLYPHS_PATH,
   OPENFREEMAP_TILES,
   SHEET_LAYOUT_QUERY,
   SWISS_BOUNDS,
@@ -146,6 +146,12 @@ function createHutIconCanvas(): HTMLCanvasElement {
   return c;
 }
 
+function glyphsUrl(): string {
+  const page = typeof location === 'undefined' ? 'http://localhost/' : location.href;
+  // Added after the URL is resolved, because that would encode the braces
+  return new URL(import.meta.env.BASE_URL, page).href + GLYPHS_PATH;
+}
+
 function withVisibility(layers: LayerSpecification[], visible: boolean): LayerSpecification[] {
   return layers.map(
     (l) => ({ ...l, layout: { ...l.layout, visibility: visible ? 'visible' : 'none' } }) as LayerSpecification
@@ -214,7 +220,7 @@ export class MapController {
     const style: StyleSpecification = {
       version: 8,
       name: 'MOUNTAINEERING Alps',
-      glyphs: OPENFREEMAP_GLYPHS_URL,
+      glyphs: glyphsUrl(),
       sources: {
         dem: {
           type: 'raster-dem',
