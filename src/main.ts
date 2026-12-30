@@ -351,7 +351,7 @@ function bootstrap(): void {
       layers['avalanche-official'].status = nextStatus;
       layers['avalanche-official'].detail = detail;
       layers['avalanche-detail'].status = nextStatus;
-      layers['avalanche-detail'].detail = loadedRegions > 0 ? 'SLABS-1LR' : 'No bulletin';
+      layers['avalanche-detail'].detail = loadedRegions > 0 ? 'Live' : 'No bulletin';
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
       pushSlabsWorkerState();
       syncLegends();
@@ -1082,12 +1082,7 @@ function bootstrap(): void {
       else if (lastInspection) inspectorCard.render(lastInspection, season);
     },
     onChangeSeason: (next) => applySeason(next, true),
-    onToggle3D: (enabled) => {
-      settings.is3D = enabled;
-      saveSettings(settings);
-      mapController.set3D(enabled);
-      persistUrl();
-    },
+    onToggle3D: (enabled) => set3D(enabled),
     onToggleHillshade: (enabled) => {
       settings.hillshade = enabled;
       saveSettings(settings);
@@ -1118,13 +1113,13 @@ function bootstrap(): void {
     },
     onClearFallbackCache: async () => {
       await clearPassiveTileCache();
-      settingsOfflineStatusMsg = 'Passive fallback cache cleared (downloaded packs kept).';
+      settingsOfflineStatusMsg = 'Cache cleared.';
       await renderSettingsPanel();
     },
     onClearAllOfflineData: async () => {
       await clearAllOfflineStorage();
       await refreshOfflinePacks();
-      settingsOfflineStatusMsg = 'All offline maps & cached data cleared.';
+      settingsOfflineStatusMsg = 'Offline data deleted.';
       await renderSettingsPanel();
     },
     onViewOfflinePack: (pack) => {
@@ -1143,10 +1138,40 @@ function bootstrap(): void {
     onDeleteOfflinePack: async (packId) => {
       await deleteOfflinePack(packId);
       await refreshOfflinePacks();
-      settingsOfflineStatusMsg = 'Offline pack removed.';
+      settingsOfflineStatusMsg = 'Offline map removed.';
       await renderSettingsPanel();
     },
   });
+
+  // Map controls
+  const map3dBtn = document.getElementById('map-3d-btn')!;
+  const compassSvg = document.querySelector<SVGElement>('#map-compass-btn svg')!;
+  const set3D = (enabled: boolean) => {
+    settings.is3D = enabled;
+    saveSettings(settings);
+    mapController.set3D(enabled);
+    map3dBtn.setAttribute('aria-pressed', String(enabled));
+    persistUrl();
+  };
+  const syncCompass = () => {
+    compassSvg.style.transform = `rotate(${-mapController.map.getBearing()}deg)`;
+  };
+  map3dBtn.setAttribute('aria-pressed', String(settings.is3D));
+  map3dBtn.addEventListener('click', () => {
+    set3D(!settings.is3D);
+    if (settingsOpen) void renderSettingsPanel();
+  });
+  mapController.map.on('rotate', syncCompass);
+  syncCompass();
+  document
+    .getElementById('map-compass-btn')!
+    .addEventListener('click', () => mapController.map.easeTo({ bearing: 0 }));
+  document
+    .getElementById('map-zoom-in-btn')!
+    .addEventListener('click', () => mapController.map.zoomIn());
+  document
+    .getElementById('map-zoom-out-btn')!
+    .addEventListener('click', () => mapController.map.zoomOut());
 
   // On-device GPS button (CoreLocation on iOS, Geolocation API on web)
   gpsLocateBtn?.addEventListener('click', () => {

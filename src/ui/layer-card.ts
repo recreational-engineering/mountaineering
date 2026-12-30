@@ -9,16 +9,16 @@ export interface LayerCardCallbacks {
   onToggleSnowlineMask: (enabled: boolean) => void;
 }
 
-const LAYER_LABELS: Record<LayerId, { name: string; dot: string }> = {
-  cloud: { name: 'Cloud Cover', dot: '#64748b' },
-  wind: { name: 'Wind Strength', dot: '#22c55e' },
-  temp: { name: 'Ground Temp', dot: '#3b82f6' },
-  precip: { name: 'Precipitation', dot: '#0ea5e9' },
-  'avalanche-detail': { name: 'Avalanche Detail (SLABS)', dot: '#ef4444' },
-  'avalanche-official': { name: 'Avalanche Official', dot: '#ff9900' },
-  slope: { name: 'Slope Angle', dot: '#f97316' },
-  'snow-height': { name: 'Snow Height', dot: '#16a34a' },
-  'snow-quality': { name: 'Snow Quality', dot: '#15803d' },
+const LAYER_LABELS: Record<LayerId, string> = {
+  cloud: 'Cloud Cover',
+  wind: 'Wind Strength',
+  temp: 'Ground Temp',
+  precip: 'Precipitation',
+  'avalanche-detail': 'Avalanche Detail',
+  'avalanche-official': 'Avalanche Official',
+  slope: 'Slope Angle',
+  'snow-height': 'Snow Height',
+  'snow-quality': 'Snow Quality',
 };
 
 export class LayerCard {
@@ -81,13 +81,13 @@ export class LayerCard {
     }
 
     const renderGroup = (title: string, groupIds: LayerId[]) => `
-      <div>
+      <div class="panel-section">
         <p class="section-label">${title}</p>
-        <div style="display:flex;flex-direction:column;gap:5px">
+        <div class="layer-list">
           ${groupIds
             .map((id) => {
               const st = this.layers![id];
-              const meta = LAYER_LABELS[id];
+              const name = LAYER_LABELS[id];
               const pct = Math.round(st.opacity * 100);
               const statusText =
                 st.status === 'loading'
@@ -105,11 +105,10 @@ export class LayerCard {
                 <div class="layer-item${st.visible ? ' active' : ''}" id="layer-item-${id}">
                   <div class="layer-item-row">
                     <label class="layer-item-label" for="layer-toggle-${id}">
-                      <span class="layer-dot" style="background:${meta.dot}"></span>
-                      <span>${meta.name}</span>
+                      <span>${name}</span>
                     </label>
                     <span class="layer-status ${st.status}" id="layer-status-${id}">${escapeHtml(statusText)}</span>
-                    <label class="switch" aria-label="Toggle ${meta.name}">
+                    <label class="switch" aria-label="Toggle ${name}">
                       <input type="checkbox" id="layer-toggle-${id}" ${st.visible ? 'checked' : ''} />
                       <span class="switch-track"></span>
                     </label>
@@ -118,20 +117,17 @@ export class LayerCard {
                     ${
                       id === 'avalanche-detail'
                         ? `
-                      <label style="display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--ink-2);cursor:pointer">
+                      <label class="check-row">
+                        <span>Hide below snowline</span>
                         <input type="checkbox" id="slabs-snowline-mask-toggle" ${this.snowlineMask ? 'checked' : ''} />
-                        <span>Soft snowline mask (&lt;5→30 cm)</span>
                       </label>
-                      <div style="font-size:9.5px;color:var(--warn);line-height:1.3">
-                        Planning exposure aid only — green/uncolored ≠ safe.
-                      </div>
+                      <p class="note warn">Planning aid. Green or uncolored ≠ safe.</p>
                     `
                         : ''
                     }
                     <div class="slider-row">
-                      <span>Opacity</span>
-                      <input type="range" min="15" max="100" value="${pct}" id="layer-opacity-${id}" />
-                      <span class="mono" id="layer-opacity-val-${id}" style="min-width:28px;text-align:right">${pct}%</span>
+                      <input type="range" aria-label="${name} opacity" min="15" max="100" value="${pct}" id="layer-opacity-${id}" />
+                      <span class="mono" id="layer-opacity-val-${id}">${pct}%</span>
                     </div>
                   </div>
                 </div>
@@ -146,18 +142,17 @@ export class LayerCard {
       <aside class="glass-card layer-card-expanded" id="layer-card-expanded" aria-label="Map layer options">
         <div class="panel-header">
           <h2 class="panel-title">Layers</h2>
-          <button type="button" class="icon-btn" id="layer-card-close" aria-label="Collapse layers">&times;</button>
+          <button type="button" class="icon-btn" id="layer-card-close" aria-label="Collapse layers"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
         </div>
         <div class="panel-scroll">
-          <div>
-            <p class="section-label">Base View</p>
+          <div class="panel-section">
             <div class="segmented" role="group" aria-label="Base map">
-              <button type="button" class="seg-btn${this.basemap === 'topo' ? ' active' : ''}" id="basemap-topo-btn">Map (Topo)</button>
+              <button type="button" class="seg-btn${this.basemap === 'topo' ? ' active' : ''}" id="basemap-topo-btn">Topo</button>
               <button type="button" class="seg-btn${this.basemap === 'satellite' ? ' active' : ''}" id="basemap-sat-btn">Satellite</button>
             </div>
           </div>
-          ${renderGroup('Weather & Conditions', ALWAYS_LAYERS)}
-          ${this.season === 'winter' ? renderGroup('Winter Layers', WINTER_ONLY_LAYERS) : ''}
+          ${renderGroup('Weather', ALWAYS_LAYERS)}
+          ${this.season === 'winter' ? renderGroup('Winter', WINTER_ONLY_LAYERS) : ''}
         </div>
       </aside>
     `;

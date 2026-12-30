@@ -166,12 +166,12 @@ describe('InspectorCard markup builders', () => {
 
     expect(compact).not.toContain('DL 3');
     expect(compact).toContain('disabled');
-    expect(compact).toContain('★');
+    expect(compact).toContain('aria-label="Saved in favorites"');
 
     expect(expanded).not.toContain('SLABS-1LR Exposure Aid');
     expect(expanded).not.toContain('Official Bulletin');
     expect(expanded).not.toContain('Snow height');
-    expect(expanded).toContain('★ Saved');
+    expect(expanded).toContain('aria-label="Saved in favorites"');
   });
 
   it('escapes HTML in placeName and rejects non-HTTP providerUrl', () => {

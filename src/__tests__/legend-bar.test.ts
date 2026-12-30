@@ -46,7 +46,7 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
 
   it('retains the SLABS safety notice for avalanche-detail', () => {
     const html = buildLegendMarkup(['avalanche-detail']);
-    expect(html).toContain('green ≠ safe');
+    expect(html).toContain('Green ≠ safe');
     expect(html).not.toContain('View:');
   });
 });

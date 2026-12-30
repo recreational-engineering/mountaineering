@@ -319,7 +319,7 @@ export class MapController {
         {
           id: 'bg',
           type: 'background',
-          paint: { 'background-color': '#dbe4ee' },
+          paint: { 'background-color': '#000000' },
         },
         {
           id: 'base-opentopomap',
@@ -456,14 +456,14 @@ export class MapController {
           type: 'line',
           source: 'tour-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.92 },
+          paint: { 'line-color': '#000000', 'line-width': 6, 'line-opacity': 0.75 },
         },
         {
           id: 'tour-line-core',
           type: 'line',
           source: 'tour-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: { 'line-color': '#0369a1', 'line-width': 3.5, 'line-dasharray': [2, 1.2] },
+          paint: { 'line-color': '#ff3ec8', 'line-width': 3 },
         },
         // Peak Names when zooming in (both seasons, both basemaps)
         {
@@ -484,8 +484,8 @@ export class MapController {
             'text-padding': 4,
           },
           paint: {
-            'text-color': '#0f172a',
-            'text-halo-color': 'rgba(255, 255, 255, 0.92)',
+            'text-color': '#ffffff',
+            'text-halo-color': 'rgba(0, 0, 0, 0.85)',
             'text-halo-width': 1.8,
           },
         },
@@ -514,8 +514,8 @@ export class MapController {
             'text-anchor': 'top',
           },
           paint: {
-            'text-color': '#78350f',
-            'text-halo-color': 'rgba(255, 255, 255, 0.94)',
+            'text-color': '#ffd27a',
+            'text-halo-color': 'rgba(0, 0, 0, 0.85)',
             'text-halo-width': 1.8,
           },
         },
@@ -532,8 +532,8 @@ export class MapController {
             'text-allow-overlap': false,
           },
           paint: {
-            'text-color': '#14532d',
-            'text-halo-color': 'rgba(255,255,255,0.92)',
+            'text-color': '#ffffff',
+            'text-halo-color': 'rgba(0, 0, 0, 0.85)',
             'text-halo-width': 1.6,
           },
         },
@@ -906,7 +906,7 @@ export class MapController {
     if (!this.pinMarker) {
       const el = document.createElement('div');
       el.className = 'pin-marker';
-      this.pinMarker = new Marker({ element: el, anchor: 'bottom' })
+      this.pinMarker = new Marker({ element: el, anchor: 'center' })
         .setLngLat([lng, lat])
         .addTo(this.map);
     } else {

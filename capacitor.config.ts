@@ -9,12 +9,12 @@ const config: CapacitorConfig = {
     scrollEnabled: false,
     allowsLinkPreview: false,
     preferredContentMode: 'mobile',
-    backgroundColor: '#dbe4ee',
+    backgroundColor: '#000000',
   },
   plugins: {
     StatusBar: {
-      // Capacitor Style.LIGHT renders dark text for light chrome backgrounds
-      style: 'LIGHT',
+      // Capacitor Style.DARK renders light text for dark backgrounds
+      style: 'DARK',
       overlaysWebView: true,
     },
   },
