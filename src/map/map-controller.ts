@@ -3,6 +3,7 @@ import {
   Marker,
   ScaleControl,
   setWorkerUrl,
+  type CustomLayerInterface,
   type GeoJSONSource,
   type LayerSpecification,
   type RasterTileSource,
@@ -56,6 +57,16 @@ import {
   TOPO_LAYER_IDS,
   TOPO_LINE_LAYERS,
 } from './topo-layers';
+
+/**
+ * Draws nothing. MapLibre drapes each run of flat layers over the terrain as one image, and a layer
+ * like this ends the run. Moving clouds then leave the finished image of the base map untouched.
+ */
+const CLOUD_DRAPE_SPLIT: CustomLayerInterface = {
+  id: 'cloud-drape-split',
+  type: 'custom',
+  render: () => {},
+};
 
 export interface MapControllerCallbacks {
   onMapClick: (lng: number, lat: number) => void;
@@ -640,6 +651,7 @@ export class MapController {
 
   private addCloudLayers(): void {
     for (const [layer, before] of [
+      [CLOUD_DRAPE_SPLIT, 'layer-slope'],
       [this.cloudGroundLayer, 'layer-slope'],
       [this.cloud3DLayer, 'alps-peak-labels'],
     ] as const) {
@@ -651,7 +663,9 @@ export class MapController {
   /** A hidden ground overlay holds no terrain and draws nothing. */
   private syncCloudGround(): void {
     this.cloudGroundLayer.setField(this.cloudVisible ? this.cloudField : null);
-    this.map.setLayoutProperty(this.cloudGroundLayer.id, 'visibility', this.cloudVisible ? 'visible' : 'none');
+    for (const { id } of [CLOUD_DRAPE_SPLIT, this.cloudGroundLayer]) {
+      this.map.setLayoutProperty(id, 'visibility', this.cloudVisible ? 'visible' : 'none');
+    }
   }
 
   private addIcon(name: string, canvas: HTMLCanvasElement): void {

@@ -97,6 +97,7 @@ describe('MapController cloud layer', () => {
 
   it('lays the ground overlay below the slope layer and the 3D clouds below the labels', () => {
     expect(fake.layers).toEqual([
+      ['cloud-drape-split', 'layer-slope'],
       ['layer-cloud', 'layer-slope'],
       ['layer-cloud-3d', 'alps-peak-labels'],
     ]);
