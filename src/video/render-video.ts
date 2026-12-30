@@ -1,6 +1,6 @@
 import type { MapController } from '../map/map-controller';
 import type { LayerId } from '../types';
-import { VIDEO_WIDTH, VideoComposer } from './composer';
+import { VIDEO_WIDTH, VideoComposer, type SquareCrop } from './composer';
 import { startVideoEncoder, type EncodedVideo } from './encoder';
 import {
   clockAt,
@@ -51,7 +51,7 @@ export async function renderVideo(opts: RenderVideoOptions): Promise<EncodedVide
   const composer = new VideoComposer(opts.layers, opts.notes);
   const encoder = await startVideoEncoder(composer.canvas);
   const last = lastFrame(steps.length);
-  const endCapture = map.beginCapture(VIDEO_WIDTH / square.size);
+  const endCapture = map.beginCapture(square, VIDEO_WIDTH);
   try {
     // Every frame is drawn from its own forecast state. Blending two drawn frames would be faster,
     // but leaves a double edge around moving clouds.
@@ -60,14 +60,8 @@ export async function renderVideo(opts: RenderVideoOptions): Promise<EncodedVide
       signal.throwIfAborted();
       const moment = momentAtFrame(steps, frame);
       const { warning, settle } = await opts.showMoment(moment);
-      const draw = (canvas: HTMLCanvasElement, scale: number) =>
-        composer.draw(
-          canvas,
-          { x: square.x * scale, y: square.y * scale, size: square.size * scale },
-          clockAt(moment),
-          last > 0 ? frame / last : 1,
-          warning
-        );
+      const draw = (canvas: HTMLCanvasElement, crop: SquareCrop) =>
+        composer.draw(canvas, crop, clockAt(moment), last > 0 ? frame / last : 1, warning);
       if (settle) await map.captureWhenSettled(opts.layers, signal, draw);
       else map.captureNow(draw);
       await encoder.hold(frame === 0 || frame === last ? 1 + HOLD_FRAMES : 1);

@@ -3,13 +3,18 @@ import {
   buildCloudField,
   CLOUD_3D_MAX_ALT_M,
   FIELD_COLS,
+  FIELD_ROWS,
   layersOfColumn,
   type CloudColumn,
 } from '../data/cloud-field';
-import { isBoxInView } from '../map/cloud-3d-layer';
+import { buildTiles, cameraZ, isBoxInView, patternRange, sortTiles } from '../map/cloud-3d-layer';
 import {
   CLOUD_BOUNDS,
+  lookUpRow,
   meshCellSize,
+  NOISE_LAYERS,
+  NOISE_NORM,
+  NOISE_OFFSETS,
   normalShare,
   PATCH_CELLS,
   PATCH_STRIDE_FLOATS,
@@ -165,5 +170,87 @@ describe('mesh of the cloud surface', () => {
     expect(isBoxInView(box(0), matrix, 1)).toBe(true);
     expect(isBoxInView(box(-0.0055), matrix, 1)).toBe(true);
     expect(isBoxInView(box(0.0051), matrix, 1)).toBe(false);
+  });
+});
+
+describe('tiles of the cloud mesh, which only skip work that cannot be seen', () => {
+  const patternAt = (x: number, y: number, offset: readonly number[]) =>
+    NOISE_LAYERS.reduce((sum, { perUnit, angle, weight }) => {
+      const [cos, sin] = [Math.cos(angle) * perUnit, Math.sin(angle) * perUnit];
+      const noise = sampleNoise(getNoiseValues(), x * cos - y * sin + offset[0], x * sin + y * cos + offset[1]);
+      return sum + weight * noise;
+    }, 0) / NOISE_NORM.all;
+
+  it('knows the limits of the pattern in every square', () => {
+    for (const size of [1e-6, 1.15e-5, 9e-5, 7e-4, 6e-3]) {
+      for (const [x, y] of [[0.0011, -0.0007], [-0.013, 0.004], [0.0123, 0.0061]]) {
+        const [lo, hi] = patternRange(x, y, size, NOISE_OFFSETS.mid, true);
+        let lowest = Infinity;
+        let highest = -Infinity;
+        for (let i = 0; i < 400; i++) {
+          const n = patternAt(x + ((i % 20) / 19) * size, y + (Math.floor(i / 20) / 19) * size, NOISE_OFFSETS.mid);
+          lowest = Math.min(lowest, n);
+          highest = Math.max(highest, n);
+        }
+        expect(lowest).toBeGreaterThanOrEqual(lo - 1e-6);
+        expect(highest).toBeLessThanOrEqual(hi + 1e-6);
+      }
+    }
+  });
+
+  // Every kind of place: clear, scattered, broken, closed, and steep changes between them
+  const values = new Float32Array(FIELD_COLS * FIELD_ROWS * 4);
+  for (let i = 0; i < FIELD_COLS * FIELD_ROWS; i++) {
+    const wave = 0.5 + 0.8 * Math.sin((i % FIELD_COLS) * 0.31) * Math.cos(Math.floor(i / FIELD_COLS) * 0.23);
+    values.set([Math.max(0, Math.min(1, wave)), 1, 2, 0], i * 4);
+  }
+  const none = new Float32Array(values.length);
+
+  it('leaves out no cloud and calls no tile closed that has a gap, at every zoom', () => {
+    for (const zoom of [6, 9, 11, 13]) {
+      const edgeDetail = zoom >= 8;
+      const near = 24 * PATCH_CELLS * meshCellSize(zoom);
+      const patches = selectPatches(0.001, -0.002, meshCellSize(zoom), (x0, y0, x1, y1) =>
+        x1 > 0.001 - near && x0 < 0.001 + near && y1 > -0.002 - near && y0 < -0.002 + near
+      );
+      const tiles = buildTiles(patches, edgeDetail);
+      const { data, counts } = sortTiles(tiles, values, 0);
+      const [closed, edge] = counts;
+      const kinds = new Map<string, 'closed' | 'edge'>();
+      for (let i = 0; i < closed + edge; i++) kinds.set(`${data[i * 4]} ${data[i * 4 + 1]}`, i < closed ? 'closed' : 'edge');
+      const seen = { closed: 0, edge: 0, clear: 0 };
+      let wrong = 0;
+      const covered = new Uint8Array(6);
+      for (const { corner: [x, y, cell], crossesBounds } of tiles) {
+        const kind = kinds.get(`${Math.fround(x)} ${Math.fround(y)}`) ?? 'clear';
+        seen[kind]++;
+        if (kind === 'edge' || crossesBounds) continue;
+        for (let r = 0; r < 6; r++) {
+          lookUpRow({ low: values, mid: none }, x, (2 * cell) / 5, y + (r * 2 * cell) / 5, 6, edgeDetail, null, covered);
+          for (const c of covered) if (c !== (kind === 'closed' ? 1 : 0)) wrong++;
+        }
+      }
+      expect(wrong).toBe(0);
+      expect(seen.clear).toBeGreaterThan(0);
+      expect(seen.edge).toBeGreaterThan(0);
+      if (zoom >= 9) expect(seen.closed).toBeGreaterThan(0);
+      if (zoom >= 11) expect(seen.edge).toBeLessThan(tiles.length / 2);
+    }
+  });
+
+  it('draws undersides only where they can be seen', () => {
+    const tiles = buildTiles(selectPatches(0, 0, meshCellSize(9)), true);
+    const undersidesOf = (kind: 'none' | 'nearEdges' | 'all') => sortTiles(tiles, values, 0, undefined, kind).counts.slice(2);
+    const [closed, edge] = sortTiles(tiles, values, 0).counts;
+    expect(undersidesOf('all')).toEqual([closed, edge]);
+    expect(undersidesOf('none')).toEqual([0, 0]);
+    expect(undersidesOf('nearEdges')[0]).toBeLessThan(closed);
+    expect(undersidesOf('nearEdges')[1]).toBe(edge);
+  });
+
+  it('finds the height of the camera', () => {
+    // Looks straight down from (3, 4, 5): x and y of the clip space are the offsets, w the depth
+    const matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, -3, -4, 4, 5];
+    expect(cameraZ(matrix)).toBeCloseTo(5);
   });
 });

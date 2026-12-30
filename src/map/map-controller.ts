@@ -43,6 +43,7 @@ import type {
   TourWaypoint,
   WeatherLayerId,
 } from '../types';
+import type { SquareCrop } from '../video/composer';
 import { Cloud3DLayer } from './cloud-3d-layer';
 import { CloudGroundLayer, type LoadDem } from './cloud-ground-layer';
 
@@ -54,6 +55,9 @@ export interface MapControllerCallbacks {
 }
 
 const EMPTY_FC: GeoJsonFeatureCollection = { type: 'FeatureCollection', features: [] };
+
+/** MapLibre's own values for `setSourceTileLodParams` (`covering_tiles.ts`), which it does not export. */
+const DEFAULT_TILE_LOD = [9.314, 3] as const;
 
 const WEATHER_LAYER_SET = new Set<string>([
   'cloud',
@@ -1083,43 +1087,132 @@ export class MapController {
     }
   }
 
+  /** The recorded square in the shrunk map, in CSS pixels. Only set during a recording. */
+  private captureSquare = { x: 0, y: 0, size: 1 };
+
   /**
-   * Fixes the map size and raises the pixel ratio for a recording, so resizing the
-   * window cannot shift the locked frame. Returns a function that undoes both.
+   * Shrinks the map to the recorded square, drawn `outputSize` pixels wide, so nothing outside of it
+   * is drawn. The camera stays where it is: a smaller field of view keeps its distance, and padding
+   * keeps the point it looks at. Resizing the window cannot shift the picture. Returns a function
+   * that undoes everything.
    */
-  beginCapture(pixelRatio: number): () => void {
-    const el = this.map.getContainer();
-    const previousStyle = el.getAttribute('style');
-    const previousRatio = this.map.getPixelRatio();
-    const { width, height } = el.getBoundingClientRect();
-    Object.assign(el.style, {
-      right: 'auto',
-      bottom: 'auto',
-      width: `${width}px`,
-      height: `${height}px`,
-    });
-    this.map.setPixelRatio(pixelRatio);
-    // Fading labels would hold back every frame by the length of the fade
-    const previousFade = this.map._fadeDuration;
-    this.map._fadeDuration = 0;
-    return () => {
-      this.map._fadeDuration = previousFade;
-      if (previousStyle === null) el.removeAttribute('style');
-      else el.setAttribute('style', previousStyle);
-      this.map.setPixelRatio(previousRatio);
-      this.map.resize();
+  beginCapture(square: { x: number; y: number; size: number }, outputSize: number): () => void {
+    const { map } = this;
+    const el = map.getContainer();
+    const { clientWidth: oldWidth, clientHeight: oldHeight } = el;
+    const before = {
+      style: el.getAttribute('style'),
+      ratio: map.getPixelRatio(),
+      fade: map._fadeDuration,
+      fov: map.getVerticalFieldOfView(),
+      bounds: map.getMaxBounds(),
+      camera: { center: map.getCenter(), zoom: map.getZoom(), padding: map.getPadding() },
+      bbox: this.getViewportBbox(),
+      tileZoom: new Map(
+        Object.keys(map.style.tileManagers).map((id) => [id, map.getSource(id)?.calculateTileZoom])
+      ),
     };
+    const terrainTiles = map.terrain?.tileManager;
+
+    const end = () => {
+      Reflect.deleteProperty(this, 'getViewportBbox');
+      Reflect.deleteProperty(map, 'coveringTiles');
+      if (terrainTiles) Reflect.deleteProperty(terrainTiles, 'update');
+      for (const [id, tileZoom] of before.tileZoom) {
+        const source = map.getSource(id);
+        if (source) source.calculateTileZoom = tileZoom;
+      }
+      map._fadeDuration = before.fade;
+      if (before.style === null) el.removeAttribute('style');
+      else el.setAttribute('style', before.style);
+      map.setPixelRatio(before.ratio);
+      map.setVerticalFieldOfView(before.fov);
+      map.jumpTo(before.camera);
+      map.setMaxBounds(before.bounds);
+    };
+
+    try {
+      // The point the camera looks at must lie inside the map, so the map reaches beyond the square
+      // where that point does (after a tour was fitted beside its panel, for example)
+      const { top = 0, bottom = 0, left = 0, right = 0 } = before.camera.padding;
+      const lookX = Math.max(0, Math.min(oldWidth, (left + oldWidth - right) / 2));
+      const lookY = Math.max(0, Math.min(oldHeight, (top + oldHeight - bottom) / 2));
+      const size = Math.round(square.size);
+      const x = Math.max(0, Math.ceil(square.x - lookX));
+      const y = Math.max(0, Math.ceil(square.y - lookY));
+      const width = x + size + Math.max(0, Math.ceil(lookX - square.x - size));
+      const height = y + size + Math.max(0, Math.ceil(lookY - square.y - size));
+      const mapX = square.x - x;
+      const mapY = square.y - y;
+      this.captureSquare = { x, y, size };
+
+      // Labels, arrows and legends depend on the whole view
+      this.getViewportBbox = () => before.bbox;
+      // Fading labels would hold back every frame by the length of the fade
+      map._fadeDuration = 0;
+      // The limits hold for the whole view, not for the square
+      map.setMaxBounds(null);
+      Object.assign(el.style, {
+        right: 'auto',
+        bottom: 'auto',
+        left: `${el.offsetLeft + mapX}px`,
+        top: `${el.offsetTop + mapY}px`,
+        width: `${width}px`,
+        height: `${height}px`,
+      });
+      map.setPixelRatio(outputSize / size);
+      const slope = Math.tan((before.fov * Math.PI) / 360) * (height / oldHeight);
+      map.setVerticalFieldOfView((Math.atan(slope) * 360) / Math.PI);
+      const padX = 2 * (lookX - mapX) - width;
+      const padY = 2 * (lookY - mapY) - height;
+      map.setPadding({
+        left: Math.max(0, padX),
+        right: Math.max(0, -padX),
+        top: Math.max(0, padY),
+        bottom: Math.max(0, -padY),
+      });
+
+      // MapLibre picks the detail of tiles by the field of view. Keep the detail of the whole view.
+      for (const id of before.tileZoom.keys()) {
+        const source = map.getSource(id);
+        if (!source) continue;
+        const own = before.tileZoom.get(id);
+        if (!own) map.setSourceTileLodParams(DEFAULT_TILE_LOD[0], DEFAULT_TILE_LOD[1], id);
+        const tileZoom = own ?? source.calculateTileZoom!;
+        source.calculateTileZoom = (zoom, dist2D, distZ, center3D) =>
+          tileZoom(zoom, dist2D, distZ, center3D, before.fov);
+      }
+      // Neither of these two takes the detail from a source
+      const lod = map.getSource('dem')?.calculateTileZoom;
+      const coveringTiles = map.coveringTiles.bind(map);
+      map.coveringTiles = (options) => coveringTiles(Object.assign({ calculateTileZoom: lod }, options));
+      if (terrainTiles) {
+        const update = terrainTiles.update.bind(terrainTiles);
+        terrainTiles.update = (camera, ...rest) => update({ ...camera, fov: before.fov }, ...rest);
+      }
+    } catch (err) {
+      end();
+      throw err;
+    }
+    return end;
+  }
+
+  /** Where the recorded square is on the canvas, in whole pixels so that it can be copied as it is. */
+  private captureCrop(): SquareCrop {
+    const { x, y, size } = this.captureSquare;
+    const scale = this.map.getCanvas().width / this.map.getContainer().clientWidth;
+    return { x: Math.round(x * scale), y: Math.round(y * scale), size: Math.round(size * scale) };
   }
 
   /** Draws the map as it is now, without waiting for tiles, and calls `draw` before the canvas is cleared. */
-  captureNow(draw: (canvas: HTMLCanvasElement, scale: number) => void): void {
+  captureNow(draw: (canvas: HTMLCanvasElement, crop: SquareCrop) => void): void {
     const { map } = this;
     const canvas = map.getCanvas();
     map.redraw();
     if (canvas.getContext('webgl2')?.isContextLost()) {
       throw new Error('The browser stopped drawing the map. Please export again.');
     }
-    draw(canvas, canvas.width / map.getContainer().clientWidth);
+    draw(canvas, this.captureCrop());
   }
 
   /**
@@ -1129,7 +1222,7 @@ export class MapController {
   captureWhenSettled(
     layers: LayerId[],
     signal: AbortSignal,
-    draw: (canvas: HTMLCanvasElement, scale: number) => void
+    draw: (canvas: HTMLCanvasElement, crop: SquareCrop) => void
   ): Promise<void> {
     const { map } = this;
     const sources = layers.map((id) =>
@@ -1149,7 +1242,7 @@ export class MapController {
       const capture = () => {
         try {
           const canvas = map.getCanvas();
-          draw(canvas, canvas.width / map.getContainer().clientWidth);
+          draw(canvas, this.captureCrop());
           finish();
         } catch (err) {
           finish(err);
