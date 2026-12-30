@@ -351,6 +351,7 @@ function bootstrap(): void {
     const position = bottomBar.getPosition();
     const from = Math.floor(position);
     const clouds = cloudsAtHour(base, from);
+    mapController.setCloudsMoving(position !== from);
     mapController.setCloudField(
       position === from ? clouds : mixCloudFields(clouds, cloudsAtHour(base, from + 1), position - from)
     );
@@ -1452,7 +1453,6 @@ function bootstrap(): void {
           t
         );
         mapController.setCloudField(clouds);
-        if (isFirst) await mapController.loadCloudGround();
       }
     }
 
@@ -1517,6 +1517,7 @@ function bootstrap(): void {
       const before = { date: selectedDate, hour: selectedHour };
       videoExporting = true;
       videoStepTime = '';
+      mapController.setCloudsMoving(layers.cloud.visible);
       weatherProtocol.setKeepTerrain(true);
       try {
         return await renderVideo({
@@ -1531,6 +1532,9 @@ function bootstrap(): void {
         });
       } finally {
         videoExporting = false;
+        mapController.setCloudsMoving(false);
+        // A long video pushes the prepared hours of the selected day out of memory
+        preparedClouds.date = '';
         weatherProtocol.setKeepTerrain(false);
         void ensureSurfaceLoaded();
         void ensureCloudsLoaded();

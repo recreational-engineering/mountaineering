@@ -180,6 +180,8 @@ export class MapController {
   private ready = false;
   private readyQueue: Array<() => void> = [];
   private readonly cloud3DLayer = new Cloud3DLayer();
+  private isDrapeSplit = false;
+  private cloudsStopTimer: number | null = null;
   private readonly cloudGroundLayer: CloudGroundLayer;
   private cloudField: CloudField | null = null;
   private cloudVisible = false;
@@ -657,15 +659,14 @@ export class MapController {
     ] as const) {
       if (!this.map.getLayer(layer.id)) this.map.addLayer(layer, before);
     }
+    this.map.setLayoutProperty(CLOUD_DRAPE_SPLIT.id, 'visibility', this.isDrapeSplit ? 'visible' : 'none');
     this.syncCloudGround();
   }
 
   /** A hidden ground overlay holds no terrain and draws nothing. */
   private syncCloudGround(): void {
     this.cloudGroundLayer.setField(this.cloudVisible ? this.cloudField : null);
-    for (const { id } of [CLOUD_DRAPE_SPLIT, this.cloudGroundLayer]) {
-      this.map.setLayoutProperty(id, 'visibility', this.cloudVisible ? 'visible' : 'none');
-    }
+    this.map.setLayoutProperty(this.cloudGroundLayer.id, 'visibility', this.cloudVisible ? 'visible' : 'none');
   }
 
   private addIcon(name: string, canvas: HTMLCanvasElement): void {
@@ -891,14 +892,25 @@ export class MapController {
     if (this.cloudVisible) this.cloudGroundLayer.setField(field);
   }
 
-  /** Draws the map until the terrain below the clouds is there, so that a video starts complete. */
-  async loadCloudGround(): Promise<void> {
-    const layer = this.cloudGroundLayer;
-    this.map.redraw();
-    for (let loading = layer.whenGroundLoaded(); loading; loading = layer.whenGroundLoaded()) {
-      await loading;
-      this.map.redraw();
+  /**
+   * While the clouds move, the base map is kept as its own image. That takes graphics memory, so it
+   * ends a moment after they stop.
+   */
+  setCloudsMoving(moving: boolean): void {
+    if (this.cloudsStopTimer !== null) window.clearTimeout(this.cloudsStopTimer);
+    this.cloudsStopTimer = null;
+    if (moving) this.setDrapeSplit(true);
+    else if (this.isDrapeSplit) {
+      this.cloudsStopTimer = window.setTimeout(() => this.setDrapeSplit(false), 1000);
     }
+  }
+
+  private setDrapeSplit(on: boolean): void {
+    if (this.isDrapeSplit === on) return;
+    this.isDrapeSplit = on;
+    this.whenReady(() => {
+      this.map.setLayoutProperty(CLOUD_DRAPE_SPLIT.id, 'visibility', on ? 'visible' : 'none');
+    });
   }
 
   setSnowLabels(fc: GeoJsonFeatureCollection): void {
@@ -1200,6 +1212,12 @@ export class MapController {
         else reject(err);
       };
       const capture = () => {
+        // The map does not know of the terrain that the cloud layer loads, and `idle` comes again after it
+        const loading = lateFrame ? null : this.cloudGroundLayer.whenGroundLoaded();
+        if (loading) {
+          void loading.then(() => map.triggerRepaint());
+          return;
+        }
         try {
           const canvas = map.getCanvas();
           draw(canvas, this.captureCrop());
@@ -1216,7 +1234,10 @@ export class MapController {
         // Browsers pause drawing in background tabs, so time spent there does not count
         if (document.hidden) {
           timer = window.setTimeout(onTimeout, 20_000);
-        } else if (sources.every((id) => map.isSourceLoaded(id))) {
+        } else if (
+          sources.every((id) => map.isSourceLoaded(id)) &&
+          !this.cloudGroundLayer.whenGroundLoaded()
+        ) {
           // Only the base map is slow: record rather than wait forever
           lateFrame = true;
           map.triggerRepaint();
