@@ -1,6 +1,8 @@
 import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { isDeviceOnline } from '../platform/ios';
-import type { GeoJsonFeature, GeoJsonFeatureCollection } from '../types';
+import type { GeoJsonFeature, GeoJsonFeatureCollection, WeatherGrid, WeatherGridPoint, WorkerSnowGrid } from '../types';
+import { COARSEST_FILE_LEVEL, fileTilesForView, ForecastFiles, type FileValue } from './forecast-files';
+import { BASE_ROWS, FINEST_LEVEL, LATTICE_COLS, LATTICE_ROWS } from './lattice';
 import { getKvRecord, listKvByPrefix, putKvRecord } from './offline-store';
 import {
   blockOpenMeteo,
@@ -8,17 +10,21 @@ import {
   recordOpenMeteoCalls,
   weightedCalls,
 } from './open-meteo-budget';
+import { sampleField } from './weather-grid';
 
 /**
- * Forecast store behind the temperature, precipitation and wind overlays.
+ * Forecast store behind the temperature, precipitation, wind and snow overlays.
+ *
+ * The forecast comes from the files that are published with the app, see `forecast-files.ts`. Where
+ * they have none, single points are requested from Open-Meteo.
  *
  * Forecast points sit on one fixed lattice over the Alps whose spacing halves at
  * every level, so each coarse point is also a point of all finer levels. Zooming
  * in only ever adds points between existing ones: a value that is already on the
  * map never moves or gets re-interpolated from a different grid.
  */
-export type SurfaceLayerId = 'wind' | 'temp' | 'precip';
-export const SURFACE_LAYERS: readonly SurfaceLayerId[] = ['wind', 'temp', 'precip'];
+export type SurfaceLayerId = 'wind' | 'temp' | 'precip' | 'snow-height' | 'snow-quality';
+export const SURFACE_LAYERS: readonly SurfaceLayerId[] = ['wind', 'temp', 'precip', 'snow-height', 'snow-quality'];
 
 export function isSurfaceLayer(id: string): id is SurfaceLayerId {
   return (SURFACE_LAYERS as readonly string[]).includes(id);
@@ -36,13 +42,10 @@ type Bbox = [number, number, number, number];
  */
 export const LAPSE_C_PER_M = 0.0065;
 
-export const FINEST_LEVEL = 7;
+export { FINEST_LEVEL, LATTICE_COLS, LATTICE_ROWS };
 export const OVERVIEW_LEVEL = 1;
-const BASE_COLS = 8;
-const BASE_ROWS = 5;
-/** Lattice size in units of the finest level (~1 km). */
-export const LATTICE_COLS = BASE_COLS << FINEST_LEVEL;
-export const LATTICE_ROWS = BASE_ROWS << FINEST_LEVEL;
+/** Points about 14 km apart, requested where the prepared files have no forecast. The same at every zoom. */
+const GAP_LEVEL = 3;
 
 const MAX_FOCUS_NODES = 180;
 /** Overview points are loaded this far beyond the view, so panning never shows a gap. */
@@ -53,6 +56,10 @@ const MAX_STORED_NODES = 1500;
 const REFRESH_AFTER_MS = 60 * 60 * 1000;
 const EXPIRE_AFTER_MS = 3 * 60 * 60 * 1000;
 const FORECAST_DAYS = 5;
+/** A forecast file that failed to load is asked for again after this time. */
+const FILE_RETRY_MS = 8000;
+/** Points about 3.5 km apart. */
+const SNOW_MASK_LEVEL = 5;
 
 const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
 const KV_PASSIVE_KEY = 'weather:surface:v2';
@@ -165,8 +172,27 @@ function seriesOf(node: SurfaceNode, field: SurfaceField): Float32Array | undefi
       return node.snowMm;
     case 'lightning':
       return node.lightning;
+    default:
+      return undefined;
   }
 }
+
+const FILE_VALUES: Record<SurfaceField, FileValue> = {
+  temp: 'seaLevelTemp',
+  wind: 'speed',
+  precip: 'water',
+  cloud: 'cloud',
+  snow: 'snow',
+  lightning: 'lightning',
+  'snow-height': 'depth',
+  'snow-quality': 'quality',
+};
+
+/** Snow comes from the grid of the whole Alps where the files have none. */
+const GRID_VALUES: Partial<Record<SurfaceField, (p: WeatherGridPoint) => Float32Array>> = {
+  'snow-height': (p) => p.snowDepthCm,
+  'snow-quality': (p) => p.snowQuality,
+};
 
 const nodeKey = (x: number, y: number) => y * (LATTICE_COLS + 1) + x;
 
@@ -236,6 +262,30 @@ export function focusBbox(bbox: Bbox, center: [number, number], zoom: number): B
 
 const smoothstep = (t: number) => t * t * (3 - 2 * t);
 
+/** Whether the points around a point exist, as far as they lie on the lattice. */
+function neighboursExist(x: number, y: number, step: number, exists: (x: number, y: number) => boolean): boolean {
+  for (let ny = y - step; ny <= y + step; ny += step) {
+    for (let nx = x - step; nx <= x + step; nx += step) {
+      if (nx < 0 || ny < 0 || nx > LATTICE_COLS || ny > LATTICE_ROWS) continue;
+      if (!exists(nx, ny)) return false;
+    }
+  }
+  return true;
+}
+
+function setWind(day: NodeDay, h: number, fromDeg: number, kmh: number): void {
+  const rad = (fromDeg * Math.PI) / 180;
+  const strength = Math.max(0.1, kmh);
+  day.east[h] = strength * Math.sin(rad);
+  day.north[h] = strength * Math.cos(rad);
+}
+
+/** Full hour of a time ("YYYY-MM-DDTHH:MM", with seconds or not) and the share of the way to the next one. */
+function hourOf(time: string): { h: number; t: number } {
+  const minutes = Number(time.slice(14, 16)) + (Number(time.slice(17, 19)) || 0) / 60;
+  return { h: Number(time.slice(11, 13)), t: minutes / 60 };
+}
+
 export interface SurfaceSample {
   /** Forecast value; for temperature, reduced to sea level (see LAPSE_C_PER_M). */
   value: number;
@@ -247,11 +297,13 @@ export interface SurfaceSample {
 export const DAY_STEPS = 25;
 
 export interface DaySampler {
-  /** `sample` for each step of the day. NaN where there is no forecast. */
+  /** The forecast for each step of the day. NaN where there is none. */
   values(lng: number, lat: number): Float32Array;
+  /** Level of the finest data used at a position, 0 where there is none. */
+  level(lng: number, lat: number): number;
   /**
-   * The wind for each step as east and north parts of where it blows from, two numbers per step. Its
-   * angle is that of `sampleWindFromDeg`, also between two steps. The length means nothing.
+   * The wind for each step as east and north parts of where it blows from, two numbers per step.
+   * Only its angle counts, the length means nothing.
    */
   windFrom(lng: number, lat: number): Float32Array;
 }
@@ -262,23 +314,47 @@ interface NodeDay {
   north: Float32Array;
 }
 
+/** Where a day's forecast points come from. */
+interface NodeSource {
+  coarsest: number;
+  finest: number;
+  day(level: number, x: number, y: number): NodeDay | null;
+  /** True when all neighbours at this level exist, so the finer data may fully apply. */
+  isInterior(level: number, x: number, y: number): boolean;
+}
+
 export class SurfaceWeatherStore {
   private nodes = new Map<number, SurfaceNode>();
   private inflight = new Set<number>();
   private interior = new Map<number, boolean>();
   private hourIndex = new WeakMap<string[], Map<string, number>>();
   private version = 1;
-  private parsed = { time: '', hour: '', nextHour: '', t: 0 };
+  private samplers: { state: string; held: Map<string, DaySampler> } = { state: '', held: new Map() };
+  private grid: WeatherGrid | null = null;
   private restored: Promise<void> | null = null;
   /** Older forecasts are better than none once a refresh has failed. */
   private allowExpired = false;
 
+  constructor(readonly files = new ForecastFiles()) {}
+
   getVersion(): number {
-    return this.version;
+    return this.version + this.files.getVersion();
   }
 
   get size(): number {
-    return this.nodes.size;
+    return this.nodes.size + this.files.size + (this.grid ? 1 : 0);
+  }
+
+  /** False while the files of a day are still on their way, so that the day before stays up. */
+  isReady(date: string): boolean {
+    return this.nodes.size > 0 || this.files.isReady(date);
+  }
+
+  /** The grid of the whole Alps, which has snow where nothing finer does. */
+  setGrid(grid: WeatherGrid | null): void {
+    if (this.grid === grid) return;
+    this.grid = grid;
+    this.version += 1;
   }
 
   isServingExpired(): boolean {
@@ -300,23 +376,6 @@ export class SurfaceWeatherStore {
     return this.isServingExpired() || Date.now() - node.fetchedAt < EXPIRE_AFTER_MS;
   }
 
-  /** Splits a time into its forecast hour and the share of the way to the next one. */
-  private locate(times: string[], time: string): { i: number; next: number; t: number } | null {
-    if (this.parsed.time !== time) {
-      const minutes = Number(time.slice(14, 16)) + (Number(time.slice(17, 19)) || 0) / 60;
-      const hour = time.slice(0, 13);
-      // Read as UTC only to add an hour; these are local forecast times
-      const nextHour = new Date(Date.parse(`${hour}:00Z`) + 3_600_000).toISOString().slice(0, 13);
-      this.parsed = { time, hour, nextHour, t: minutes / 60 };
-    }
-    const { hour, nextHour, t } = this.parsed;
-    const i = this.indexOfHour(times, hour);
-    if (i < 0) return null;
-    if (t === 0) return { i, next: i, t };
-    // Only two neighbouring hours can be blended; across a gap there is no value
-    return times[i + 1]?.startsWith(nextHour) ? { i, next: i + 1, t } : null;
-  }
-
   private indexOfHour(times: string[], time: string): number {
     let map = this.hourIndex.get(times);
     if (!map) {
@@ -326,35 +385,12 @@ export class SurfaceWeatherStore {
     return map.get(time.slice(0, 13)) ?? -1;
   }
 
-  private nodeValue(layer: SurfaceField, x: number, y: number, time: string): number {
-    const node = this.nodes.get(nodeKey(x, y));
-    if (!this.usable(node)) return NaN;
-    const at = this.locate(node.times, time);
-    if (!at) return NaN;
-    const series = seriesOf(node, layer);
-    if (!series) return NaN;
-    const value =
-      at.t === 0 ? series[at.i] : series[at.i] + (series[at.next] - series[at.i]) * at.t;
-    return layer === 'temp' ? value + LAPSE_C_PER_M * node.elevation : value;
-  }
-
   /** True when all neighbours at this level exist, so the finer data may fully apply. */
   private isInterior(x: number, y: number, step: number): boolean {
     const key = nodeKey(x, y) * 1024 + step;
     let known = this.interior.get(key);
     if (known === undefined) {
-      known = true;
-      for (let dy = -step; dy <= step && known; dy += step) {
-        for (let dx = -step; dx <= step; dx += step) {
-          const nx = x + dx;
-          const ny = y + dy;
-          if (nx < 0 || ny < 0 || nx > LATTICE_COLS || ny > LATTICE_ROWS) continue;
-          if (!this.usable(this.nodes.get(nodeKey(nx, ny)))) {
-            known = false;
-            break;
-          }
-        }
-      }
+      known = neighboursExist(x, y, step, (nx, ny) => this.usable(this.nodes.get(nodeKey(nx, ny))));
       this.interior.set(key, known);
     }
     return known;
@@ -365,77 +401,118 @@ export class SurfaceWeatherStore {
    * coarser level where a detailed area ends. Independent of the map zoom.
    */
   sample(layer: SurfaceField, lng: number, lat: number, time: string): SurfaceSample | null {
-    const { x, y } = lngLatToLattice(lng, lat);
-    if (x < 0 || y < 0 || x > LATTICE_COLS || y > LATTICE_ROWS) return null;
-
-    let value = NaN;
-    let level = 0;
-    for (let l = OVERVIEW_LEVEL; l <= FINEST_LEVEL; l++) {
-      const step = 1 << (FINEST_LEVEL - l);
-      const x0 = Math.min(LATTICE_COLS - step, Math.floor(x / step) * step);
-      const y0 = Math.min(LATTICE_ROWS - step, Math.floor(y / step) * step);
-      const fx = (x - x0) / step;
-      const fy = (y - y0) / step;
-      const w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
-      let v = 0;
-      let weight = 0;
-      for (let c = 0; c < 4; c++) {
-        const nx = x0 + (c & 1) * step;
-        const ny = y0 + (c >> 1) * step;
-        const nv = this.nodeValue(layer, nx, ny, time);
-        if (Number.isNaN(nv)) {
-          v = NaN;
-          break;
-        }
-        v += nv * w[c];
-        if (this.isInterior(nx, ny, step)) weight += w[c];
-      }
-      if (Number.isNaN(v)) continue;
-      if (Number.isNaN(value)) {
-        value = v;
-        level = l;
-      } else if (weight > 0) {
-        value += (v - value) * smoothstep(Math.min(1, weight));
-        level = l;
-      }
-    }
-    return Number.isNaN(value) ? null : { value, level };
+    const sampler = this.keptSampler(layer, time.slice(0, 10));
+    const { h, t } = hourOf(time);
+    const values = sampler.values(lng, lat);
+    const value = t === 0 ? values[h] : values[h] * (1 - t) + values[h + 1] * t;
+    return Number.isNaN(value) ? null : { value, level: sampler.level(lng, lat) };
   }
 
-  /** Reads a whole day at once, much faster than `sample` hour by hour. For one use, not to be kept. */
+  /** Direction the wind blows from, averaged as a vector over the finest loaded cell. */
+  sampleWindFromDeg(lng: number, lat: number, time: string): number | null {
+    const from = this.keptSampler('wind', time.slice(0, 10)).windFrom(lng, lat);
+    const { h, t } = hourOf(time);
+    const part = (k: number) => (t === 0 ? from[h * 2 + k] : from[h * 2 + k] * (1 - t) + from[h * 2 + 2 + k] * t);
+    const deg = (Math.atan2(part(0), part(1)) * 180) / Math.PI;
+    return Number.isNaN(deg) ? null : (deg + 360) % 360;
+  }
+
+  /** Readings at many single places share the points that they have read. */
+  private keptSampler(layer: SurfaceField, date: string): DaySampler {
+    // Points also expire with time
+    const state = `${this.getVersion()}/${this.isServingExpired()}/${Math.floor(Date.now() / 60_000)}`;
+    if (this.samplers.state !== state) this.samplers = { state, held: new Map() };
+    const { held } = this.samplers;
+    const key = `${layer}/${date}`;
+    let sampler = held.get(key);
+    if (!sampler) {
+      if (held.size >= 8) held.clear();
+      held.set(key, (sampler = this.daySampler(layer, date)));
+    }
+    return sampler;
+  }
+
+  /** Forecast points requested one by one. */
+  private pointSource(layer: SurfaceField, hours: string[]): NodeSource {
+    const days = new Map<number, NodeDay | null>();
+    return {
+      coarsest: OVERVIEW_LEVEL,
+      finest: FINEST_LEVEL,
+      isInterior: (level, x, y) => this.isInterior(x, y, 1 << (FINEST_LEVEL - level)),
+      day: (_, x, y) => {
+        const key = nodeKey(x, y);
+        let day = days.get(key);
+        if (day !== undefined) return day;
+        const node = this.nodes.get(key);
+        const series = this.usable(node) ? seriesOf(node, layer) : undefined;
+        day = null;
+        if (node && series) {
+          const make = () => new Float32Array(DAY_STEPS).fill(NaN);
+          day = { values: make(), east: make(), north: make() };
+          const offset = layer === 'temp' ? LAPSE_C_PER_M * node.elevation : 0;
+          for (let h = 0; h < DAY_STEPS; h++) {
+            const i = this.indexOfHour(node.times, hours[h]);
+            if (i < 0) continue;
+            day.values[h] = series[i] + offset;
+            setWind(day, h, node.windFromDeg[i], node.windKmh[i]);
+          }
+        }
+        days.set(key, day);
+        return day;
+      },
+    };
+  }
+
+  /** The files published with the app. */
+  private fileSource(layer: SurfaceField, date: string): NodeSource {
+    const { files } = this;
+    const days = new Map<number, NodeDay | null>();
+    const interior = new Map<number, boolean>();
+    const keyAt = (level: number, x: number, y: number) => nodeKey(x, y) * 8 + level;
+    return {
+      coarsest: COARSEST_FILE_LEVEL,
+      finest: files.finestLevel(date) ?? 0,
+      isInterior: (level, x, y) => {
+        const key = keyAt(level, x, y);
+        let known = interior.get(key);
+        if (known === undefined) {
+          known = neighboursExist(x, y, 1 << (FINEST_LEVEL - level), (nx, ny) => files.has(date, level, nx, ny));
+          interior.set(key, known);
+        }
+        return known;
+      },
+      day: (level, x, y) => {
+        const key = keyAt(level, x, y);
+        let day = days.get(key);
+        if (day !== undefined) return day;
+        const values = files.read(FILE_VALUES[layer], date, level, x, y);
+        day = values && { values, east: values, north: values };
+        if (day && layer === 'wind') {
+          const from = files.read('direction', date, level, x, y)!;
+          day.east = new Float32Array(DAY_STEPS);
+          day.north = new Float32Array(DAY_STEPS);
+          for (let h = 0; h < DAY_STEPS; h++) setWind(day, h, from[h], values![h]);
+        }
+        days.set(key, day);
+        return day;
+      },
+    };
+  }
+
+  /** Reads a whole day at once. For one use, not to be kept. */
   daySampler(layer: SurfaceField, date: string): DaySampler {
     const start = Date.parse(`${date}T00:00Z`);
     const hours = Array.from({ length: DAY_STEPS }, (_, h) =>
       new Date(start + h * 3_600_000).toISOString().slice(0, 13)
     );
-    const days = new Map<number, NodeDay | null>();
-    const dayOf = (x: number, y: number): NodeDay | null => {
-      const key = nodeKey(x, y);
-      let day = days.get(key);
-      if (day !== undefined) return day;
-      const node = this.nodes.get(key);
-      day = null;
-      if (this.usable(node)) {
-        const make = () => new Float32Array(DAY_STEPS).fill(NaN);
-        day = { values: make(), east: make(), north: make() };
-        const series = seriesOf(node, layer);
-        const offset = layer === 'temp' ? LAPSE_C_PER_M * node.elevation : 0;
-        for (let h = 0; h < DAY_STEPS; h++) {
-          const i = this.indexOfHour(node.times, hours[h]);
-          if (i < 0) continue;
-          day.values[h] = series ? series[i] + offset : NaN;
-          const rad = (node.windFromDeg[i] * Math.PI) / 180;
-          const strength = node.windKmh[i] < 0.1 ? 0.1 : node.windKmh[i];
-          day.east[h] = strength * Math.sin(rad);
-          day.north[h] = strength * Math.cos(rad);
-        }
-      }
-      days.set(key, day);
-      return day;
-    };
+    // Later ones cover earlier ones
+    const sources = [this.pointSource(layer, hours), this.fileSource(layer, date)];
+    const { grid } = this;
+    const gridValue = GRID_VALUES[layer];
+    const gridHours = grid && gridValue ? hours.map((hour) => this.indexOfHour(grid.times, hour)) : null;
 
     /** The four points around a position at a level with their weights, or null where one is missing. */
-    const cellAt = (x: number, y: number, level: number) => {
+    const cellAt = (source: NodeSource, x: number, y: number, level: number) => {
       const step = 1 << (FINEST_LEVEL - level);
       const x0 = Math.min(LATTICE_COLS - step, Math.floor(x / step) * step);
       const y0 = Math.min(LATTICE_ROWS - step, Math.floor(y / step) * step);
@@ -447,90 +524,76 @@ export class SurfaceWeatherStore {
       for (let c = 0; c < 4; c++) {
         const nx = x0 + (c & 1) * step;
         const ny = y0 + (c >> 1) * step;
-        const day = dayOf(nx, ny);
+        const day = source.day(level, nx, ny);
         if (!day) return null;
         corners.push(day);
-        if (this.isInterior(nx, ny, step)) interior += w[c];
+        if (source.isInterior(level, nx, ny)) interior += w[c];
       }
-      return { corners, w, interior };
+      return { corners, w, share: smoothstep(Math.min(1, interior)) };
     };
     const mixAt = (corners: Float32Array[], w: number[], h: number) =>
       corners[0][h] * w[0] + corners[1][h] * w[1] + corners[2][h] * w[2] + corners[3][h] * w[3];
+    const inside = (x: number, y: number) => x >= 0 && y >= 0 && x <= LATTICE_COLS && y <= LATTICE_ROWS;
 
     return {
       values: (lng, lat) => {
         const out = new Float32Array(DAY_STEPS).fill(NaN);
         const { x, y } = lngLatToLattice(lng, lat);
-        if (x < 0 || y < 0 || x > LATTICE_COLS || y > LATTICE_ROWS) return out;
-        for (let l = OVERVIEW_LEVEL; l <= FINEST_LEVEL; l++) {
-          const cell = cellAt(x, y, l);
-          if (!cell) continue;
-          const corners = cell.corners.map((d) => d.values);
-          const share = smoothstep(Math.min(1, cell.interior));
-          for (let h = 0; h < DAY_STEPS; h++) {
-            const v = mixAt(corners, cell.w, h);
-            if (Number.isNaN(v)) continue;
-            out[h] = Number.isNaN(out[h]) ? v : out[h] + (v - out[h]) * share;
+        if (!inside(x, y)) return out;
+        if (grid && gridValue && gridHours) {
+          gridHours.forEach((i, h) => {
+            if (i >= 0) out[h] = sampleField(grid, gridValue, i, lng, lat);
+          });
+        }
+        for (const source of sources) {
+          for (let l = source.coarsest; l <= source.finest; l++) {
+            const cell = cellAt(source, x, y, l);
+            if (!cell) continue;
+            const corners = cell.corners.map((d) => d.values);
+            for (let h = 0; h < DAY_STEPS; h++) {
+              const v = mixAt(corners, cell.w, h);
+              if (Number.isNaN(v)) continue;
+              out[h] = Number.isNaN(out[h]) ? v : out[h] + (v - out[h]) * cell.share;
+            }
           }
         }
         return out;
       },
+      level: (lng, lat) => {
+        const { x, y } = lngLatToLattice(lng, lat);
+        if (!inside(x, y)) return 0;
+        let level = 0;
+        for (const source of sources) {
+          for (let l = source.coarsest; l <= source.finest; l++) {
+            const cell = cellAt(source, x, y, l);
+            if (cell && (level === 0 || cell.share > 0)) level = l;
+          }
+        }
+        return level;
+      },
       windFrom: (lng, lat) => {
         const out = new Float32Array(DAY_STEPS * 2).fill(NaN);
         const { x, y } = lngLatToLattice(lng, lat);
-        if (x < 0 || y < 0 || x > LATTICE_COLS || y > LATTICE_ROWS) return out;
-        for (let l = FINEST_LEVEL; l >= OVERVIEW_LEVEL; l--) {
-          const cell = cellAt(x, y, l);
-          if (!cell) continue;
-          const east = cell.corners.map((d) => d.east);
-          const north = cell.corners.map((d) => d.north);
-          for (let h = 0; h < DAY_STEPS; h++) {
-            if (!Number.isNaN(out[h * 2])) continue;
-            out[h * 2] = mixAt(east, cell.w, h);
-            out[h * 2 + 1] = mixAt(north, cell.w, h);
+        if (!inside(x, y)) return out;
+        for (const source of sources) {
+          for (let l = source.coarsest; l <= source.finest; l++) {
+            const cell = cellAt(source, x, y, l);
+            if (!cell) continue;
+            const east = cell.corners.map((d) => d.east);
+            const north = cell.corners.map((d) => d.north);
+            for (let h = 0; h < DAY_STEPS; h++) {
+              const e = mixAt(east, cell.w, h);
+              const n = mixAt(north, cell.w, h);
+              if (Number.isNaN(e) || Number.isNaN(n)) continue;
+              const share = Number.isNaN(out[h * 2]) ? 1 : cell.share;
+              out[h * 2] = share === 1 ? e : out[h * 2] + (e - out[h * 2]) * share;
+              out[h * 2 + 1] = share === 1 ? n : out[h * 2 + 1] + (n - out[h * 2 + 1]) * share;
+            }
           }
         }
         return out;
       },
     };
-  }
-
-  /** Direction the wind blows from, averaged as a vector over the finest loaded cell. */
-  sampleWindFromDeg(lng: number, lat: number, time: string): number | null {
-    const { x, y } = lngLatToLattice(lng, lat);
-    if (x < 0 || y < 0 || x > LATTICE_COLS || y > LATTICE_ROWS) return null;
-    for (let l = FINEST_LEVEL; l >= OVERVIEW_LEVEL; l--) {
-      const step = 1 << (FINEST_LEVEL - l);
-      const x0 = Math.min(LATTICE_COLS - step, Math.floor(x / step) * step);
-      const y0 = Math.min(LATTICE_ROWS - step, Math.floor(y / step) * step);
-      const fx = (x - x0) / step;
-      const fy = (y - y0) / step;
-      let u = 0;
-      let v = 0;
-      let ok = true;
-      for (let c = 0; c < 4 && ok; c++) {
-        const node = this.nodes.get(nodeKey(x0 + (c & 1) * step, y0 + (c >> 1) * step));
-        const at = this.usable(node) ? this.locate(node.times, time) : null;
-        if (!at) {
-          ok = false;
-          break;
-        }
-        for (const [i, share] of at.t === 0 ? [[at.i, 1]] : [[at.i, 1 - at.t], [at.next, at.t]]) {
-          const deg = node!.windFromDeg[i];
-          const kmh = node!.windKmh[i];
-          if (Number.isNaN(deg) || Number.isNaN(kmh)) {
-            ok = false;
-            break;
-          }
-          const w =
-            (c & 1 ? fx : 1 - fx) * (c >> 1 ? fy : 1 - fy) * share * Math.max(0.1, kmh);
-          u += w * Math.sin((deg * Math.PI) / 180);
-          v += w * Math.cos((deg * Math.PI) / 180);
-        }
-      }
-      if (ok) return ((Math.atan2(u, v) * 180) / Math.PI + 360) % 360;
-    }
-    return null;
   }
 
   /** Arrows on a regular subset of forecast points in view. */
@@ -552,8 +615,103 @@ export class SurfaceWeatherStore {
     return { type: 'FeatureCollection', features };
   }
 
-  /** Loads the points a view needs, coarse to fine, skipping everything already held. */
-  async ensureView(bbox: Bbox, center: [number, number], zoom: number): Promise<EnsureResult> {
+  /**
+   * Loads the forecast that a view needs for some days, coarse to fine, skipping everything already
+   * held. `onPart` runs when a first, coarser part is there.
+   */
+  async ensureView(
+    bbox: Bbox,
+    center: [number, number],
+    zoom: number,
+    dates: string[] = [],
+    onPart?: () => void
+  ): Promise<EnsureResult> {
+    const { files } = this;
+    await files.refresh();
+    if (dates.length === 0 || dates.some((d) => files.finestLevel(d) === null)) {
+      return this.ensurePoints(bbox, center, zoom);
+    }
+    const ids = dates.map((d) => fileTilesForView(center, zoom, d, files.finestLevel(d)!));
+    const before = files.getVersion();
+    let complete = true;
+    for (let part = 0; part < Math.max(...ids.map((sets) => sets.length)); part++) {
+      const loaded = files.getVersion();
+      complete = (await files.loadTiles(ids.flatMap((sets) => sets[part] ?? []))) && complete;
+      if (files.getVersion() !== loaded) onPart?.();
+    }
+    const all = ids.flat(2);
+    files.prune(all);
+    if (files.getVersion() !== before) files.saveSoon(all);
+
+    const gaps = await this.loadGaps(bbox, dates);
+    return {
+      complete: complete && gaps.complete,
+      retryInMs: complete ? gaps.retryInMs : FILE_RETRY_MS,
+    };
+  }
+
+  /** The models behind the files end near 16.5 degrees east. Beyond, single points fill in. */
+  private async loadGaps(bbox: Bbox, dates: string[]): Promise<EnsureResult> {
+    await this.restore();
+    const m = 0.3;
+    const step = 1 << (FINEST_LEVEL - COARSEST_FILE_LEVEL);
+    const isCovered = (x: number, y: number) =>
+      [0, 1, 2, 3].every((c) => {
+        const nx = (c & 1 ? Math.ceil(x / step) : Math.floor(x / step)) * step;
+        const ny = (c >> 1 ? Math.ceil(y / step) : Math.floor(y / step)) * step;
+        return dates.every((d) => this.files.has(d, COARSEST_FILE_LEVEL, nx, ny));
+      });
+    const area: Bbox = [bbox[0] - m, bbox[1] - m, bbox[2] + m, bbox[3] + m];
+    return this.load(nodesForView(area, GAP_LEVEL).filter((p) => !isCovered(p.x, p.y)));
+  }
+
+  /** Spacing of the forecast at a place, in km. */
+  spacingKm(lng: number, lat: number, date: string): number {
+    return levelSpacingKm(this.keptSampler('temp', date).level(lng, lat));
+  }
+
+  /** Snow heights as labels on a regular subset of forecast points in view. */
+  snowLabels(bbox: Bbox, time: string): GeoJsonFeatureCollection {
+    const features: GeoJsonFeature[] = [];
+    for (const p of nodesForView(bbox, levelForView(bbox, 60))) {
+      const { lng, lat } = latticeToLngLat(p.x, p.y);
+      const snowCm = Math.round(this.sample('snow-height', lng, lat, time)?.value ?? 0);
+      if (snowCm < 5) continue;
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [lng, lat] },
+        properties: { label: `${snowCm} cm`, snowCm },
+      });
+    }
+    return { type: 'FeatureCollection', features };
+  }
+
+  /** Snow heights for the mask of the avalanche layer, on lattice points and thus the same for every view. */
+  snowGrid(bbox: Bbox, time: string): WorkerSnowGrid | null {
+    const step = 1 << (FINEST_LEVEL - SNOW_MASK_LEVEL);
+    const nodes = nodesForView(bbox, SNOW_MASK_LEVEL);
+    if (nodes.length === 0) return null;
+    const a = nodes[0];
+    const b = nodes[nodes.length - 1];
+    const cols = (b.x - a.x) / step + 1;
+    const rows = (b.y - a.y) / step + 1;
+    const snowDepthCm = new Float32Array(cols * rows);
+    let known = false;
+    for (let i = 0; i < nodes.length; i++) {
+      const { lng, lat } = latticeToLngLat(nodes[i].x, nodes[i].y);
+      const cm = this.sample('snow-height', lng, lat, time)?.value;
+      if (cm !== undefined) known = true;
+      // Without a forecast nothing is masked
+      snowDepthCm[i] = cm ?? 1000;
+    }
+    if (!known) return null;
+    const sw = latticeToLngLat(a.x, a.y);
+    const ne = latticeToLngLat(b.x, b.y);
+    return { bbox: [sw.lng, sw.lat, ne.lng, ne.lat], cols, rows, snowDepthCm };
+  }
+
+  /** The points a view needs when there are no files, for example in local development. */
+  private async ensurePoints(bbox: Bbox, center: [number, number], zoom: number): Promise<EnsureResult> {
     await this.restore();
     const focus = focusBbox(bbox, center, zoom);
     const m = OVERVIEW_MARGIN_DEG;
@@ -576,6 +734,7 @@ export class SurfaceWeatherStore {
   }
 
   async prefetchPack(bbox: Bbox, packId: string): Promise<boolean> {
+    if (await this.files.prefetchPack(bbox, packId).catch(() => false)) return true;
     await this.restore();
     const wanted = [
       ...nodesForView(ALPS_WEATHER_BBOX, OVERVIEW_LEVEL),

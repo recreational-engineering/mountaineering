@@ -53,7 +53,6 @@ vi.mock('maplibre-gl', () => {
 import { DemTileCache } from '../data/dem';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { SurfaceWeatherStore } from '../data/surface-weather';
-import { WeatherProtocolManager } from '../data/weather-protocol';
 import { CloudGroundLayer } from '../map/cloud-ground-layer';
 import { MapController } from '../map/map-controller';
 import { cloudsOf } from './cloud-fixtures';
@@ -76,7 +75,6 @@ describe('MapController cloud layer', () => {
     controller = new MapController(
       { querySelector: () => null } as unknown as HTMLElement,
       new TerrainProtocolManager(demCache),
-      new WeatherProtocolManager(),
       {
         store: new SurfaceWeatherStore(),
         loadDem: (z, x, y) => demCache.getTile(z, x, y),
