@@ -192,3 +192,41 @@ export async function exportGpxFile(filename: string, xml: string): Promise<void
   a.click();
   URL.revokeObjectURL(url);
 }
+
+/** True if this device can hand a video file to other apps. */
+export function canShareVideo(file: File): boolean {
+  if (isNativeApp()) return true;
+  return typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+}
+
+/** Opens the system share sheet with the video. On iOS that sheet also offers "Save Video". */
+export async function shareVideoFile(file: File): Promise<void> {
+  if (!isNativeApp()) {
+    await navigator.share({ files: [file], title: 'Mountaineering conditions' });
+    return;
+  }
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read the video'));
+    reader.readAsDataURL(file);
+  });
+  const saved = await Filesystem.writeFile({ path: file.name, data, directory: Directory.Cache });
+  await Share.share({
+    title: 'Mountaineering conditions',
+    files: [saved.uri],
+    dialogTitle: 'Share video',
+  });
+}
+
+export async function downloadVideoFile(file: File, url: string): Promise<void> {
+  if (isNativeApp()) {
+    // A web view has no downloads folder: the share sheet saves to Photos or Files
+    await shareVideoFile(file);
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  a.click();
+}

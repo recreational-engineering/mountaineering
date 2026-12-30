@@ -1,4 +1,4 @@
-import { ALWAYS_LAYERS, WINTER_ONLY_LAYERS } from '../config/alps';
+import { ALWAYS_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
 import type { BasemapId, LayerId, LayerState, SeasonMode } from '../types';
 import { escapeHtml } from '../utils/html';
 
@@ -45,6 +45,13 @@ export class LayerCard {
     this.basemap = basemap;
     this.layers = layers;
     this.snowlineMask = snowlineMask;
+    this.render();
+  }
+
+  /** On small screens the expanded card and the side panel share the same space. */
+  collapseOnSmallScreen(): void {
+    if (!this.expanded || !window.matchMedia(SHEET_LAYOUT_QUERY).matches) return;
+    this.expanded = false;
     this.render();
   }
 

@@ -11,7 +11,7 @@ export interface BottomBarCallbacks {
   onHourChange: (hour: number) => void;
 }
 
-function formatDateLabel(dateStr: string): string {
+export function formatDateLabel(dateStr: string): string {
   const [y, m, d] = dateStr.split('-').map(Number);
   if (!y || !m || !d) return dateStr;
   const dt = new Date(y, m - 1, d);

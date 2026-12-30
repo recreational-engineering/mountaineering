@@ -17,6 +17,7 @@ import {
   OPENFREEMAP_GLYPHS_URL,
   OPENFREEMAP_VECTOR_URL,
   OPENSNOWMAP_PISTES_TILES,
+  SHEET_LAYOUT_QUERY,
   SWISS_BOUNDS,
   WAYMARKED_HIKING_TILES,
 } from '../config/alps';
@@ -123,6 +124,13 @@ function createHutIconCanvas(): HTMLCanvasElement {
 
   return c;
 }
+
+/** Greyscale and inverted, so the light topo sheets read as a dark map with light lettering. */
+const DARK_TOPO_PAINT = {
+  'raster-saturation': -1,
+  'raster-brightness-min': 0.92,
+  'raster-brightness-max': 0.04,
+};
 
 export class MapController {
   readonly map: MapLibreMap;
@@ -326,12 +334,14 @@ export class MapController {
           type: 'raster',
           source: 'opentopomap',
           layout: { visibility: initial.basemap === 'topo' ? 'visible' : 'none' },
+          paint: DARK_TOPO_PAINT,
         },
         {
           id: 'base-swisstopo-topo',
           type: 'raster',
           source: 'swisstopo-topo',
           layout: { visibility: initial.basemap === 'topo' ? 'visible' : 'none' },
+          paint: DARK_TOPO_PAINT,
         },
         {
           id: 'base-esri-satellite',
@@ -352,7 +362,7 @@ export class MapController {
           layout: { visibility: initial.hillshade ? 'visible' : 'none' },
           paint: {
             'hillshade-exaggeration': 0.34,
-            'hillshade-shadow-color': '#1e293b',
+            'hillshade-shadow-color': '#000000',
             'hillshade-highlight-color': '#ffffff',
             'hillshade-illumination-direction': 315,
           },
@@ -981,6 +991,14 @@ export class MapController {
     );
   }
 
+  /** Keeps a fitted tour clear of the open tour panel. */
+  private panelPadding() {
+    const { clientHeight } = this.map.getContainer();
+    return window.matchMedia(SHEET_LAYOUT_QUERY).matches
+      ? { top: 50, left: 40, right: 40, bottom: clientHeight * 0.52 + 70 }
+      : { top: 70, left: 70, right: 410, bottom: 70 };
+  }
+
   fitTour(waypoints: TourWaypoint[]): void {
     if (waypoints.length === 0) return;
     if (waypoints.length === 1) {
@@ -994,8 +1012,109 @@ export class MapController {
         [Math.min(...lngs), Math.min(...lats)],
         [Math.max(...lngs), Math.max(...lats)],
       ],
-      { padding: 70, duration: 800, maxZoom: 14 }
+      { padding: this.panelPadding(), duration: 800, maxZoom: 14 }
     );
+  }
+
+  /** Turns zoom, pan and tilt by the user on or off (off while a video frame is locked). */
+  setUserInteraction(enabled: boolean): void {
+    if (!enabled) this.map.stop();
+    const { map } = this;
+    for (const handler of [
+      map.scrollZoom,
+      map.boxZoom,
+      map.dragRotate,
+      map.dragPan,
+      map.keyboard,
+      map.doubleClickZoom,
+      map.touchZoomRotate,
+      map.touchPitch,
+    ]) {
+      if (enabled) handler.enable();
+      else handler.disable();
+    }
+  }
+
+  /**
+   * Fixes the map size and raises the pixel ratio for a recording, so resizing the
+   * window cannot shift the locked frame. Returns a function that undoes both.
+   */
+  beginCapture(pixelRatio: number): () => void {
+    const el = this.map.getContainer();
+    const previousStyle = el.getAttribute('style');
+    const previousRatio = this.map.getPixelRatio();
+    const { width, height } = el.getBoundingClientRect();
+    Object.assign(el.style, {
+      right: 'auto',
+      bottom: 'auto',
+      width: `${width}px`,
+      height: `${height}px`,
+    });
+    this.map.setPixelRatio(pixelRatio);
+    return () => {
+      if (previousStyle === null) el.removeAttribute('style');
+      else el.setAttribute('style', previousStyle);
+      this.map.setPixelRatio(previousRatio);
+      this.map.resize();
+    };
+  }
+
+  /**
+   * Calls `draw` in the same frame in which the map has finished loading and drawing.
+   * The WebGL canvas can only be read inside that frame.
+   */
+  captureWhenSettled(
+    layers: LayerId[],
+    signal: AbortSignal,
+    draw: (canvas: HTMLCanvasElement, scale: number) => void
+  ): Promise<void> {
+    const { map } = this;
+    const sources = layers.map((id) =>
+      id === 'avalanche-detail' ? 'slabs' : WEATHER_LAYER_SET.has(id) ? `weather-${id}` : id
+    );
+    return new Promise<void>((resolve, reject) => {
+      let timer = 0;
+      let lateFrame = false;
+      const finish = (err?: unknown) => {
+        window.clearTimeout(timer);
+        map.off('idle', capture);
+        map.off('render', captureLate);
+        signal.removeEventListener('abort', onAbort);
+        if (err === undefined) resolve();
+        else reject(err);
+      };
+      const capture = () => {
+        try {
+          const canvas = map.getCanvas();
+          draw(canvas, canvas.width / map.getContainer().clientWidth);
+          finish();
+        } catch (err) {
+          finish(err);
+        }
+      };
+      const captureLate = () => {
+        if (lateFrame) capture();
+      };
+      const onAbort = () => finish(signal.reason);
+      const onTimeout = () => {
+        // Browsers pause drawing in background tabs, so time spent there does not count
+        if (document.hidden) {
+          timer = window.setTimeout(onTimeout, 20_000);
+        } else if (sources.every((id) => map.isSourceLoaded(id))) {
+          // Only the base map is slow: record rather than wait forever
+          lateFrame = true;
+          map.triggerRepaint();
+        } else {
+          finish(new Error('The overlay did not finish loading. Please try again.'));
+        }
+      };
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort);
+      map.on('idle', capture);
+      map.on('render', captureLate);
+      timer = window.setTimeout(onTimeout, 20_000);
+      map.triggerRepaint();
+    });
   }
 
   getViewState() {

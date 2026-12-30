@@ -156,7 +156,7 @@ function renderOfficialBulletin(avy: AvalancheRegionData | null): string {
         
       </div>
       <div class="row">
-        ${buildAspectRoseSvg(avy.criticalAspects, avy.maxLevel >= 1 ? scale.color : '#cbd5e1')}
+        ${avy.maxLevel >= 1 ? buildAspectRoseSvg(avy.criticalAspects, scale.color) : ''}
         <div style="flex:1;min-width:0">
           ${ratingsHtml || ''}
           ${avy.bulletinDate ? `<div class="note">Issued ${escapeHtml(avy.bulletinDate)}</div>` : ''}
@@ -261,7 +261,7 @@ export function buildExpandedInspectorHtml(
             <div class="metric-box">
               <div class="metric-label">Slope</div>
               <div class="metric-value" style="color:${slopeColor}">${dem.slopeDeg.toFixed(1)}°</div>
-              <div class="metric-sub">${escapeHtml(slopeSteepnessLabel(dem.slopeDeg))}</div>
+              <div class="metric-sub">${escapeHtml(slopeSteepnessLabel(dem.slopeDeg).replace(/ \(.*\)$/, ''))}</div>
             </div>
             <div class="metric-box">
               <div class="metric-label">Aspect</div>

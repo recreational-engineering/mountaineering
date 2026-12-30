@@ -1,11 +1,11 @@
 import { searchUnified } from '../data/geocoder';
-import type { AppMode, SavedTour, SearchSuggestion, SeasonMode } from '../types';
+import type { AppMode, SavedTour, SearchSuggestion } from '../types';
 import { escapeHtml } from '../utils/html';
 
 export interface TopBarCallbacks {
   onSelectMode: (mode: AppMode) => void;
   onToggleSettings: () => void;
-  onToggleSeason: () => void;
+  onToggleVideo: () => void;
   onSelectSuggestion: (suggestion: SearchSuggestion) => void;
   getTours: () => SavedTour[];
 }
@@ -15,7 +15,7 @@ export class TopBar {
   private readonly tourBtn: HTMLButtonElement;
   private readonly settingsBtn: HTMLButtonElement;
   private readonly searchBtn: HTMLButtonElement;
-  private readonly seasonBtn: HTMLButtonElement;
+  private readonly videoBtn: HTMLButtonElement;
   private readonly offlinePill: HTMLElement;
   private readonly searchPopover: HTMLElement;
   private readonly searchInput: HTMLInputElement;
@@ -75,8 +75,12 @@ export class TopBar {
 
       <span class="offline-pill hidden" id="top-offline-pill" title="Using downloaded data">Offline</span>
 
-      <button type="button" class="season-pill winter" id="top-season-btn" title="Toggle Winter / Summer mode">
-        Winter
+      <button type="button" class="top-tool-btn" id="top-video-btn" title="Video" aria-label="Video" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="6" width="13" height="12" rx="2"/>
+          <path d="m15 11 7-4v10l-7-4"/>
+        </svg>
+        <span>Video</span>
       </button>
 
       <div class="glass-card search-popover hidden" id="unified-search-popover">
@@ -95,7 +99,7 @@ export class TopBar {
     this.tourBtn = container.querySelector<HTMLButtonElement>('#tool-tour-btn')!;
     this.settingsBtn = container.querySelector<HTMLButtonElement>('#tool-settings-btn')!;
     this.searchBtn = container.querySelector<HTMLButtonElement>('#tool-search-btn')!;
-    this.seasonBtn = container.querySelector<HTMLButtonElement>('#top-season-btn')!;
+    this.videoBtn = container.querySelector<HTMLButtonElement>('#top-video-btn')!;
     this.offlinePill = container.querySelector<HTMLElement>('#top-offline-pill')!;
     this.searchPopover = container.querySelector<HTMLElement>('#unified-search-popover')!;
     this.searchInput = container.querySelector<HTMLInputElement>('#unified-search-input')!;
@@ -113,7 +117,10 @@ export class TopBar {
       this.closeSearch();
       callbacks.onToggleSettings();
     });
-    this.seasonBtn.addEventListener('click', () => callbacks.onToggleSeason());
+    this.videoBtn.addEventListener('click', () => {
+      this.closeSearch();
+      callbacks.onToggleVideo();
+    });
     this.searchBtn.addEventListener('click', () => {
       const opening = this.searchPopover.classList.contains('hidden');
       this.searchPopover.classList.toggle('hidden', !opening);
@@ -153,9 +160,9 @@ export class TopBar {
     this.settingsBtn.classList.toggle('active', settingsOpen);
   }
 
-  syncSeason(season: SeasonMode): void {
-    this.seasonBtn.className = `season-pill ${season}`;
-    this.seasonBtn.textContent = season === 'winter' ? 'Winter' : 'Summer';
+  syncVideo(active: boolean): void {
+    this.videoBtn.classList.toggle('active', active);
+    this.videoBtn.setAttribute('aria-pressed', String(active));
   }
 
   syncConnectivity(online: boolean): void {
@@ -197,13 +204,11 @@ export class TopBar {
       btn.type = 'button';
       btn.className = 'search-result-btn';
 
-      const eleStr = s.elevationM ? `${Math.round(s.elevationM)} m` : '';
       btn.innerHTML = `
         <div class="truncate">
           <div class="search-result-name truncate">${escapeHtml(s.name)}</div>
-          <div class="search-result-sub truncate">${escapeHtml(s.subtitle)}${eleStr ? ` · ${escapeHtml(eleStr)}` : ''}</div>
+          <div class="search-result-sub truncate">${escapeHtml(s.subtitle)}</div>
         </div>
-        <span class="search-kind-badge">${escapeHtml(s.kind)}</span>
       `;
       btn.addEventListener('click', () => {
         this.searchInput.value = s.name;
