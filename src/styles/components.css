@@ -227,6 +227,14 @@
   min-height: 40px;
 }
 
+.location-note:empty {
+  display: none;
+}
+
+.search-results .location-note {
+  padding: 0 12px 10px;
+}
+
 .search-result-btn:hover {
   background: var(--bg-hover);
 }

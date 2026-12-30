@@ -107,59 +107,32 @@ export async function initNativePlatform(): Promise<void> {
   }
 }
 
-export async function getCurrentGpsPosition(): Promise<GpsPosition> {
-  if (isNativeApp()) {
-    try {
-      const perms = await Geolocation.checkPermissions();
-      if (perms.location !== 'granted' && perms.coarseLocation !== 'granted') {
-        const req = await Geolocation.requestPermissions();
-        if (req.location !== 'granted' && req.coarseLocation !== 'granted') {
-          throw new Error('Location permission denied');
-        }
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message === 'Location permission denied') {
-        throw err;
+export async function getNativePosition(): Promise<GpsPosition> {
+  try {
+    const perms = await Geolocation.checkPermissions();
+    if (perms.location !== 'granted' && perms.coarseLocation !== 'granted') {
+      const req = await Geolocation.requestPermissions();
+      if (req.location !== 'granted' && req.coarseLocation !== 'granted') {
+        throw new Error('Location permission denied');
       }
     }
-
-    const pos = await Geolocation.getCurrentPosition({
-      enableHighAccuracy: true,
-      timeout: 12000,
-      maximumAge: 5000,
-    });
-    return {
-      lat: pos.coords.latitude,
-      lng: pos.coords.longitude,
-      accuracyM: pos.coords.accuracy,
-      altitudeM: pos.coords.altitude ?? null,
-    };
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Location permission denied') {
+      throw err;
+    }
   }
 
-  if (typeof navigator === 'undefined' || !navigator.geolocation) {
-    throw new Error('GPS geolocation is unavailable in this browser');
-  }
-
-  return new Promise<GpsPosition>((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        resolve({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracyM: pos.coords.accuracy,
-          altitudeM: pos.coords.altitude ?? null,
-        });
-      },
-      (err) => {
-        reject(new Error(err.message || 'Unable to acquire GPS fix'));
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 12000,
-        maximumAge: 5000,
-      }
-    );
+  const pos = await Geolocation.getCurrentPosition({
+    enableHighAccuracy: true,
+    timeout: 12000,
+    maximumAge: 5000,
   });
+  return {
+    lat: pos.coords.latitude,
+    lng: pos.coords.longitude,
+    accuracyM: pos.coords.accuracy,
+    altitudeM: pos.coords.altitude ?? null,
+  };
 }
 
 export async function exportGpxFile(filename: string, xml: string): Promise<void> {

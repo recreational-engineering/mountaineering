@@ -364,6 +364,8 @@ export interface AppSettings {
   windArrows: boolean;
   /** Color legends and the distance bar on the map. */
   showScale: boolean;
+  /** Marker at the device position. */
+  showLocation: boolean;
 }
 
 export interface AppUrlState {

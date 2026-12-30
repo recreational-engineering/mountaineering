@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   snowlineMask: false,
   windArrows: true,
   showScale: false,
+  showLocation: false,
 };
 
 function safeGetItem(key: string): string | null {
