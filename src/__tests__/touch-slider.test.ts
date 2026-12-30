@@ -200,6 +200,7 @@ describe('layer card', () => {
               textContent: '',
               checked: false,
               classes,
+              style: {},
               classList: {
                 toggle: (name: string, on: boolean) => (on ? classes.add(name) : classes.delete(name)),
               },
@@ -220,6 +221,7 @@ describe('layer card', () => {
       onChangeOpacity: vi.fn(),
       onToggleSnowlineMask: vi.fn(),
       onToggleScale: vi.fn(),
+      onResetNorth: vi.fn(),
     });
     card.sync('winter', 'topo', layers, true);
     container.querySelector('#layer-card-toggle').dispatchEvent(new Event('click'));

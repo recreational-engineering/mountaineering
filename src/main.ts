@@ -1045,6 +1045,7 @@ function bootstrap(): void {
     bottomBar.setContinuous(layers.cloud.visible || visibleSurfaceLayers().length > 0);
 
   const layerCard = new LayerCard(layerCardMount, settings.showScale, {
+    onResetNorth: () => mapController.map.easeTo({ bearing: 0 }),
     onToggleScale: (visible) => {
       settings.showScale = visible;
       saveSettings(settings);
@@ -1370,28 +1371,15 @@ function bootstrap(): void {
   });
 
   // Map controls
-  const map3dBtn = document.getElementById('map-3d-btn')!;
-  const compassSvg = document.querySelector<SVGElement>('#map-compass-btn svg')!;
   const set3D = (enabled: boolean) => {
     settings.is3D = enabled;
     saveSettings(settings);
     mapController.set3D(enabled);
-    map3dBtn.setAttribute('aria-pressed', String(enabled));
     persistUrl();
   };
-  const syncCompass = () => {
-    compassSvg.style.transform = `rotate(${-mapController.map.getBearing()}deg)`;
-  };
-  map3dBtn.setAttribute('aria-pressed', String(settings.is3D));
-  map3dBtn.addEventListener('click', () => {
-    set3D(!settings.is3D);
-    if (settingsOpen) void renderSettingsPanel();
-  });
+  const syncCompass = () => layerCard.setBearing(mapController.map.getBearing());
   mapController.map.on('rotate', syncCompass);
   syncCompass();
-  document
-    .getElementById('map-compass-btn')!
-    .addEventListener('click', () => mapController.map.easeTo({ bearing: 0 }));
   document
     .getElementById('map-zoom-in-btn')!
     .addEventListener('click', () => mapController.map.zoomIn());

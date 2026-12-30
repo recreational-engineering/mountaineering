@@ -248,12 +248,17 @@
 }
 
 /* Layers */
-.layer-card-compact-btn {
+.layer-card-compact {
+  display: inline-flex;
+  margin: 10px;
+}
+
+.layer-card-compact-btn,
+.layer-card-compass {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   height: 36px;
-  margin: 10px;
   padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -264,7 +269,20 @@
   cursor: pointer;
 }
 
-.layer-card-compact-btn:hover {
+.layer-card-compass {
+  justify-content: center;
+  width: 38px;
+  padding: 0;
+  border-left: 0;
+}
+
+.layer-card-compass svg {
+  width: 26px;
+  height: 26px;
+}
+
+.layer-card-compact-btn:hover,
+.layer-card-compass:hover {
   background: var(--bg-hover);
 }
 
@@ -1211,16 +1229,6 @@ input[type='range']::-moz-range-thumb {
   color: var(--ink);
 }
 
-.map-ctl[aria-pressed='true'] {
-  background: var(--bg-active);
-  color: var(--ink);
-}
-
-#map-compass-btn svg {
-  width: 26px;
-  height: 26px;
-}
-
 /* Video export: recording square, controls and result */
 .video-root {
   position: absolute;
@@ -1441,6 +1449,15 @@ body.video-mode .wp-marker {
   .layer-item-row,
   .check-row {
     min-height: 40px;
+  }
+
+  .layer-card-compact-btn,
+  .layer-card-compass {
+    height: 40px;
+  }
+
+  .layer-card-compass {
+    width: 42px;
   }
 
   .map-ctl {
