@@ -54,15 +54,14 @@ function stopsToGradientCss(stops: ColorStop[], spacing: 'value' | 'even'): stri
 // 1. Cloud Cover — Unified Single Mode:
 // - Green draped overlay: open sky, i.e. no cloud vertically above that piece of ground
 // - Translucent grey 3D cloud models (rendered separately): clouds between ground and 4000 m
-// - Red draped overlay: clouds above 4000 m
+// - Red draped overlay: a cloud vertically above, at any altitude
 // Saturated and opaque on purpose: it must not be mistaken for forest or meadow on satellite images.
 // `cloud-overlay.ts` shades it with the relief, which a flat color this strong would hide.
 export const CLOUD_CLEAR_GREEN_RGBA: Rgba = [0, 230, 64, 255];
 export const CLOUD_CLEAR_GREEN_HEX = '#00e640';
-/** High cloud thinner than this counts as open sky, like the 3D clouds below 4000 m. */
-export const CLOUD_HIGH_MIN_PCT = 12;
 export const CLOUD_3D_GREY_HEX = '#94a3b8';
-export const CLOUD_HIGH_RED_HEX = '#ef4444';
+export const CLOUD_ABOVE_RED_RGBA: Rgba = [240, 38, 38, 255];
+export const CLOUD_ABOVE_RED_HEX = '#f02626';
 
 const CLOUD_GREY_STOPS: ColorStop[] = [
   { value: 0, color: [226, 232, 240, 0] },
@@ -78,21 +77,6 @@ export function cloudTotalToRgba(pct: number): Rgba {
 
 // Backward-compatible alias
 export const cloudCoverToRgba = cloudTotalToRgba;
-
-/**
- * Ground color of the cloud layer. Has no soft transition: a piece of ground is below a cloud or
- * it is not.
- * - High cloud (> 4000 m ASL) -> red
- * - 3D cloud vertically above -> transparent
- * - Neither -> green
- */
-export function cloudGroundRgba(below3dCloud: boolean, highCloudPct: number): Rgba {
-  if (highCloudPct >= CLOUD_HIGH_MIN_PCT) {
-    const t = Math.min(1, (highCloudPct - CLOUD_HIGH_MIN_PCT) / (100 - CLOUD_HIGH_MIN_PCT));
-    return [Math.round(239 - 19 * t), Math.round(68 - 30 * t), Math.round(68 - 30 * t), Math.round(110 + 75 * t)];
-  }
-  return below3dCloud ? [0, 0, 0, 0] : CLOUD_CLEAR_GREEN_RGBA;
-}
 
 // 2. Wind Strength — green (weak) -> yellow -> orange -> red (strong)
 // Stops are closest together below 50 km/h, where most tour decisions are made.
@@ -289,10 +273,10 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'cloud',
     title: 'Cloud Cover',
     unit: '',
-    gradientCss: 'linear-gradient(90deg, #00e640 0% 33%, #94a3b8 33% 67%, #ef4444 67% 100%)',
+    gradientCss: 'linear-gradient(90deg, #00e640 0% 33%, #f02626 33% 67%, #94a3b8 67% 100%)',
     lowLabel: 'No cloud above',
-    midLabel: '3D < 4 km',
-    highLabel: '> 4000 m',
+    midLabel: 'Cloud above',
+    highLabel: '3D < 4 km',
   },
   wind: {
     id: 'wind',

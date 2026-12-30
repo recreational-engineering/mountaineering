@@ -44,6 +44,7 @@ vi.mock('maplibre-gl', () => {
 });
 
 import { ALPS_WEATHER_BBOX } from '../config/alps';
+import { CloudForecastStore } from '../data/cloud-forecast';
 import { CloudOverlayManager } from '../data/cloud-overlay';
 import { DemTileCache } from '../data/dem';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
@@ -91,19 +92,20 @@ describe('MapController cloud layer', () => {
   });
 
   it('reloads the ground overlay when the hour changes, never when only the map moved', () => {
-    const grid = makeGrid('g', ALPS_WEATHER_BBOX, { cloudTotal: 50, cloud850: 50 });
-    const show = (hourIdx: number, weatherVersion: number) => {
+    const grid = makeGrid('g', ALPS_WEATHER_BBOX, { cloudTotal: 50, cloudLow: 50, cloud850: 50 });
+    const store = new CloudForecastStore();
+    const show = (hour: number, weatherVersion: number) => {
       // What a settled pan does: other weather layers get a new version, clouds are shown again
       controller.refreshWeatherSources(weatherVersion, ['cloud']);
-      const { field, version } = overlay.update(grid, hourIdx);
+      const { field, version } = overlay.show(store.getField(grid, `2026-12-30T${hour}:00`));
       controller.setCloudField(field, version);
     };
-    show(0, 2);
+    show(12, 2);
     expect(cloudTiles).toEqual([['clouds://v1/{z}/{x}/{y}']]);
-    show(0, 3);
-    show(0, 4);
+    show(12, 3);
+    show(12, 4);
     expect(cloudTiles).toHaveLength(1);
-    show(1, 5);
+    show(13, 5);
     expect(cloudTiles).toHaveLength(2);
   });
 });

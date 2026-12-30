@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CLOUD_CLEAR_GREEN_RGBA } from '../config/scales';
-import { rasterizeCloudTops, renderCloudTileRgba } from '../data/cloud-overlay';
+import { mixCloudFields, type CloudField } from '../data/cloud-field';
+import { renderCloudTileRgba } from '../data/cloud-overlay';
 import {
   FINEST_LEVEL,
   latticeToLngLat,
@@ -8,122 +8,68 @@ import {
   parseSurfaceNode,
   SurfaceWeatherStore,
 } from '../data/surface-weather';
-import {
-  altitudeFromMercatorZ,
-  buildCloudField,
-  PUFF_INSTANCE_STRIDE_FLOATS as STRIDE,
-  type CloudField,
-} from '../map/cloud-3d-geometry';
-import { createCloudMorph } from '../map/cloud-morph';
 import { interpolateGrid } from '../video/interpolate';
-import { makeGrid, type PointOpts } from './cloud-fixtures';
+import { cloudsOf, coveredShare, isRed, makeGrid, tileAt, type PointOpts } from './cloud-fixtures';
 
 const BBOX: [number, number, number, number] = [10.5, 46.8, 12.5, 47.8];
-const fieldOf = (opts: PointOpts | ((lng: number, lat: number) => PointOpts)) =>
-  buildCloudField(makeGrid('clouds', BBOX, opts, 5, 5), 0);
 const low = (pct: number): PointOpts => ({ cloudTotal: pct, cloudLow: pct, cloud850: pct });
-const mid = (pct: number): PointOpts => ({ cloudTotal: pct, cloudMid: pct, cloud750: pct });
-const TILE = { z: 9, x: 272, y: 179, tileSize: 128 };
-
-function coveredShare(field: CloudField): number {
-  const tops = rasterizeCloudTops({ field, ...TILE });
-  return tops.filter((v) => v > -Infinity).length / tops.length;
-}
-
-/** Largest change of any puff size or position between two moments, in lattice cells. */
-function largestJump(p: CloudField, q: CloudField): number {
-  let max = 0;
-  for (let i = 0; i < p.instances.length; i++) {
-    if (i % STRIDE < 4) max = Math.max(max, Math.abs(p.instances[i] - q.instances[i]));
-  }
-  return max / (0.1 / 360);
-}
+const mid = (pct: number): PointOpts => ({ cloudTotal: pct, cloudMid: pct, cloud700: pct });
+const TILE = { ...tileAt(11.4, 47.27, 8), tileSize: 96 };
 
 describe('3D clouds between two forecast hours', () => {
+  const west = (edge: number) => (lng: number) => (lng < edge ? low(90) : {});
   const cases: Array<[string, CloudField, CloudField]> = [
-    ['forming', fieldOf({}), fieldOf(low(70))],
-    ['dissolving', fieldOf(low(70)), fieldOf({})],
-    ['closing up', fieldOf(low(30)), fieldOf(low(100))],
-    ['moving in from the west', fieldOf((l) => (l < 11.2 ? low(90) : {})), fieldOf((l) => (l < 12 ? low(90) : {}))],
-    ['a low deck giving way to a high one', fieldOf(low(60)), fieldOf(mid(60))],
+    ['forming', cloudsOf({}), cloudsOf(low(70))],
+    ['dissolving', cloudsOf(low(70)), cloudsOf({})],
+    ['closing up', cloudsOf(low(30)), cloudsOf(low(100))],
+    ['moving in from the west', cloudsOf(west(10)), cloudsOf(west(13))],
+    ['a low deck giving way to a high one', cloudsOf(low(60)), cloudsOf(mid(60))],
   ];
 
   it('shows exactly the forecast clouds on the hour', () => {
     for (const [, a, b] of cases) {
-      const at = createCloudMorph(a, b);
-      expect(at(0)).toBe(a);
-      expect(at(1)).toBe(b);
-    }
-  });
-
-  it('starts and ends without a visible jump', () => {
-    for (const [name, a, b] of cases) {
-      const at = createCloudMorph(a, b);
-      expect(Math.abs(coveredShare(at(1e-6)) - coveredShare(a)), name).toBeLessThan(0.005);
-      expect(Math.abs(coveredShare(at(1 - 1e-6)) - coveredShare(b)), name).toBeLessThan(0.005);
+      expect(mixCloudFields(a, b, 0)).toBe(a);
+      expect(mixCloudFields(a, b, 1)).toBe(b);
     }
   });
 
   it('never lets a cloud pop in, vanish or leap from one video frame to the next', () => {
     for (const [name, a, b] of cases) {
-      const at = createCloudMorph(a, b);
-      const frames = Array.from({ length: 29 }, (_, i) => at((i + 1) / 30));
-      for (let i = 1; i < frames.length; i++) {
-        expect(frames[i].puffCount).toBe(frames[0].puffCount);
-        // A cell is about 7 km wide
-        expect(largestJump(frames[i - 1], frames[i]), name).toBeLessThan(0.15);
+      let before = coveredShare(a, TILE);
+      let largest = 0;
+      for (let i = 1; i <= 30; i++) {
+        const now = coveredShare(mixCloudFields(a, b, i / 30), TILE);
+        largest = Math.max(largest, Math.abs(now - before));
+        before = now;
       }
+      expect(largest, name).toBeLessThan(0.1);
     }
   });
 
-  it('changes the clouds one after another, not all at once', () => {
+  it('grows a forming cloud outwards from its core, without moving it', () => {
     const [, a, b] = cases[0];
-    const quarter = createCloudMorph(a, b)(0.25);
-    const radii = Array.from({ length: quarter.puffCount }, (_, i) => quarter.instances[i * STRIDE + 2]);
-    expect(radii.some((r) => r === 0)).toBe(true);
-    expect(radii.some((r) => r > 0)).toBe(true);
+    const redAt = (t: number) => {
+      const { rgba } = renderCloudTileRgba({ field: mixCloudFields(a, b, t), ...TILE });
+      return Array.from({ length: rgba.length / 4 }, (_, i) => isRed(rgba, i));
+    };
+    const early = redAt(0.4);
+    const late = redAt(0.8);
+    expect(early.some(Boolean)).toBe(true);
+    expect(early.every((red, i) => !red || late[i])).toBe(true);
+    expect(late.filter(Boolean).length).toBeGreaterThan(early.filter(Boolean).length * 1.3);
   });
 
   it('lifts a cloud deck that rises between the hours', () => {
-    const a = fieldOf({ ...low(90), gh850: 1400 });
-    const b = fieldOf({ ...low(90), gh850: 1900 });
-    const meanTopM = (f: CloudField) => {
-      let sum = 0;
-      for (let i = 0; i < f.puffCount; i++) sum += altitudeFromMercatorZ(f.instances[i * STRIDE + 5], 47.3);
-      return sum / f.puffCount;
-    };
-    const half = meanTopM(createCloudMorph(a, b)(0.5));
-    expect(meanTopM(b)).toBeGreaterThan(meanTopM(a) + 100);
-    expect(half).toBeCloseTo((meanTopM(a) + meanTopM(b)) / 2, -1);
+    const a = cloudsOf({ ...low(90), gh850: 1400 });
+    const b = cloudsOf({ ...low(90), gh850: 1900 });
+    const topKm = (f: CloudField) => f.low[2];
+    expect(topKm(b)).toBeGreaterThan(topKm(a) + 0.3);
+    expect(topKm(mixCloudFields(a, b, 0.5))).toBeCloseTo((topKm(a) + topKm(b)) / 2, 2);
   });
 
-  it('keeps the edge of the green ground exactly below the morphing clouds', () => {
-    const field = createCloudMorph(cases[2][1], cases[2][2])(0.4);
-    const tops = rasterizeCloudTops({ field, ...TILE });
-    const { rgba } = renderCloudTileRgba({ field, ...TILE });
-    let green = 0;
-    for (let i = 0; i < tops.length; i++) {
-      const isGreen = rgba[i * 4 + 3] === CLOUD_CLEAR_GREEN_RGBA[3];
-      expect(isGreen).toBe(tops[i] === -Infinity);
-      if (isGreen) green++;
-    }
-    expect(green).toBeGreaterThan(0);
-    expect(green).toBeLessThan(tops.length);
-  });
-
-  it('keeps every puff inside the bounds that decide what is drawn', () => {
-    for (const [, a, b] of cases) {
-      const field = createCloudMorph(a, b)(0.5);
-      expect(field.blocks.reduce((n, k) => n + k.count, 0)).toBe(field.puffCount);
-      for (const block of field.blocks) {
-        for (let i = block.start; i < block.start + block.count; i++) {
-          const x = field.instances[i * STRIDE];
-          const rx = field.instances[i * STRIDE + 2];
-          expect(x - rx).toBeGreaterThanOrEqual(block.minX - 1e-9);
-          expect(x + rx).toBeLessThanOrEqual(block.maxX + 1e-9);
-        }
-      }
-    }
+  it('forms a new deck at its own altitude', () => {
+    const [, a, b] = cases[4];
+    expect(mixCloudFields(a, b, 0.2).mid[1]).toBeCloseTo(b.mid[1], 1);
   });
 });
 

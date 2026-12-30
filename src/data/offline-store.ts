@@ -5,6 +5,7 @@ export const OFFLINE_DB_VERSION = 1;
 export const MAX_PASSIVE_TILES = 1500;
 export const LEGACY_SW_CACHE_NAME = 'mt-offline-v1';
 
+export const KV_CLOUD_PACK_PREFIX = 'weather:cloudpack:';
 const STORE_TILES = 'tiles';
 const STORE_PACKS = 'packs';
 const STORE_KV = 'kv';
@@ -386,6 +387,7 @@ export async function deleteOfflinePack(packId: string): Promise<void> {
     memoryAdapter.packs.delete(packId);
     memoryAdapter.kv.delete(`weather:pack:${packId}`);
     memoryAdapter.kv.delete(`weather:surfacepack:${packId}`);
+    memoryAdapter.kv.delete(`${KV_CLOUD_PACK_PREFIX}${packId}`);
     return;
   }
 
@@ -419,6 +421,7 @@ export async function deleteOfflinePack(packId: string): Promise<void> {
     tx.objectStore(STORE_PACKS).delete(packId);
     tx.objectStore(STORE_KV).delete(`weather:pack:${packId}`);
     tx.objectStore(STORE_KV).delete(`weather:surfacepack:${packId}`);
+    tx.objectStore(STORE_KV).delete(`${KV_CLOUD_PACK_PREFIX}${packId}`);
     await txDone(tx);
   } catch {
     // Ignore storage errors

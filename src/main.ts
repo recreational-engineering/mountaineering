@@ -10,7 +10,8 @@ import {
   WINTER_ONLY_LAYERS,
 } from './config/alps';
 import { AvalancheService } from './data/avalanche';
-import { CloudGridService } from './data/cloud-grid';
+import { mixCloudFields } from './data/cloud-field';
+import { CloudForecastStore } from './data/cloud-forecast';
 import { CloudOverlayManager } from './data/cloud-overlay';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
@@ -82,8 +83,6 @@ import { TopBar } from './ui/top-bar';
 import { TourPanel } from './ui/tour-panel';
 import { VideoPanel } from './ui/video-panel';
 import { readUrlState, writeUrlState } from './ui/url-state';
-import { buildCloudField, type CloudField } from './map/cloud-3d-geometry';
-import { createCloudMorph } from './map/cloud-morph';
 import { buildVideoNotes } from './video/composer';
 import { interpolateGrid } from './video/interpolate';
 import { renderVideo } from './video/render-video';
@@ -204,7 +203,7 @@ function bootstrap(): void {
   const terrainProtocol = new TerrainProtocolManager(demCache);
   const surfaceStore = new SurfaceWeatherStore();
   const weatherProtocol = new WeatherProtocolManager(surfaceStore, demCache);
-  const cloudGrid = new CloudGridService();
+  const cloudStore = new CloudForecastStore();
   const cloudOverlay = new CloudOverlayManager(demCache);
   let scheduleRefreshTimer: number | null = null;
   let persistUrlTimer: number | null = null;
@@ -316,17 +315,32 @@ function bootstrap(): void {
     }
   };
 
+  let cloudsReady = false;
+  let cloudRetryTimer: number | null = null;
+  const cloudsInFlight = new Set<Promise<unknown>>();
+
   // Depends on the forecast and the selected hour only, so moving the map never changes the clouds
   const renderClouds = () => {
     const base = weatherService.getBaseGrid();
-    if (!base || !layers.cloud.visible) return;
-    if (!cloudGrid.isSettled()) {
-      void cloudGrid.ensure(base).then(renderClouds);
-      return;
-    }
-    const { grid, hourIdx } = cloudGrid.resolve(base, getCurrentHourIdx());
-    const { field, version } = cloudOverlay.update(grid, hourIdx);
+    if (!base || !cloudsReady || !layers.cloud.visible) return;
+    const { field, version } = cloudOverlay.show(cloudStore.getField(base, getSurfaceTime()));
     mapController.setCloudField(field, version);
+  };
+
+  /** Loads finer cloud forecast points around the map centre and redraws only if some arrived. */
+  const ensureCloudsLoaded = async () => {
+    if (videoExporting || !layers.cloud.visible) return;
+    if (cloudRetryTimer !== null) window.clearTimeout(cloudRetryTimer);
+    cloudRetryTimer = null;
+    const { lng, lat } = mapController.map.getCenter();
+    const request = cloudStore.ensureView([lng, lat], mapController.map.getZoom());
+    cloudsInFlight.add(request);
+    const { retryInMs } = await request.finally(() => cloudsInFlight.delete(request));
+    cloudsReady = true;
+    renderClouds();
+    if (retryInMs !== null) {
+      cloudRetryTimer = window.setTimeout(() => void ensureCloudsLoaded(), retryInMs);
+    }
   };
 
   const renderWeatherLayers = () => {
@@ -363,7 +377,8 @@ function bootstrap(): void {
       );
     }
 
-    if (targetZoom < 9 || !anyGridLayerVisible()) return;
+    // Clouds have their own finer points, so the request limit is kept for those
+    if (targetZoom < 9 || !GRID_LAYERS.some((w) => w !== 'cloud' && layers[w].visible)) return;
     if (!weatherService.needsRefinedGrid(targetBbox, targetZoom)) return;
 
     const seq = ++refinedRequestSeq;
@@ -386,6 +401,8 @@ function bootstrap(): void {
 
   const ensureWeatherLoaded = async (trigger?: WeatherLayerId, forceRefresh = false) => {
     void ensureSurfaceLoaded();
+    if (forceRefresh) cloudStore.invalidate();
+    void ensureCloudsLoaded();
     for (const w of GRID_LAYERS) {
       if (w === trigger || layers[w].visible) {
         if (forceRefresh || layers[w].status === 'idle') layers[w].status = 'loading';
@@ -395,7 +412,6 @@ function bootstrap(): void {
 
     try {
       const grid = await weatherService.ensureBaseGrid(forceRefresh);
-      if (forceRefresh) cloudGrid.invalidate();
       const dates = weatherService.getAvailableDates();
       if (dates.length > 0 && !dates.includes(selectedDate)) {
         selectedDate = dates.includes(defaultSchedule.dateStr)
@@ -680,8 +696,8 @@ function bootstrap(): void {
           weatherService.prefetchAreaWeather(opts.bbox, opts.id),
           surfaceStore.prefetchPack(opts.bbox, opts.id).catch(() => false),
         ]);
-        const base = weatherService.getBaseGrid();
-        if (base) await cloudGrid.ensure(base); // Stores the cloud grid for offline use
+        // Last, so that it takes no requests from the others. Without it, coarser clouds are shown.
+        await cloudStore.prefetchPack(opts.bbox, opts.id).catch(() => false);
         return grid && surface;
       },
       prefetchAvalanche: async () => {
@@ -828,6 +844,7 @@ function bootstrap(): void {
       onViewportSettle: (bbox, zoom) => {
         void maybeLoadRefinedWeather(bbox, zoom);
         void ensureSurfaceLoaded();
+        void ensureCloudsLoaded();
       },
       onIdle: () => {
         if (visibleSurfaceLayers().length > 0) syncLegends();
@@ -976,6 +993,7 @@ function bootstrap(): void {
           layers[id].status = weatherService.getActiveGrid()?.isCached ? 'cached' : 'live';
           layerCard.sync(season, basemap, layers, settings.snowlineMask);
           renderWeatherLayers();
+          void ensureCloudsLoaded();
           if (mapController.map.getZoom() >= 9) {
             void maybeLoadRefinedWeather();
           }
@@ -1330,40 +1348,18 @@ function bootstrap(): void {
     base: weatherService.getBaseGrid(),
     refined: weatherService.getRefinedGrid(),
     surface: surfaceStore.getVersion(),
+    clouds: cloudStore.getVersion(),
   });
   let videoGrids = currentGrids();
   let videoStepTime = '';
-  let videoClouds: { key: string; to: CloudField; at: (t: number) => CloudField } | null = null;
-
-  /** The clouds between two forecast hours, prepared once per hour. */
-  const getVideoClouds = (base: WeatherGrid, fromIdx: number, toIdx: number, t: number): CloudField => {
-    const key = `${fromIdx}-${toIdx}`;
-    if (videoClouds?.key !== key) {
-      const a = cloudGrid.resolve(base, fromIdx);
-      const b = cloudGrid.resolve(base, toIdx);
-      const kept = videoClouds?.to;
-      const from =
-        kept?.grid === a.grid && kept.hourIdx === a.hourIdx
-          ? kept
-          : buildCloudField(a.grid, a.hourIdx);
-      const to = buildCloudField(b.grid, b.hourIdx);
-      videoClouds = {
-        key,
-        to,
-        // Hours from different grids have no common points to interpolate between
-        at: a.grid === b.grid ? createCloudMorph(from, to) : (k) => (k < 0.5 ? from : to),
-      };
-    }
-    return videoClouds.at(t);
-  };
-
   const showVideoMoment = async (moment: VideoMoment): Promise<string> => {
     const { from: step, to, t } = moment;
-    const { base, refined, surface } = currentGrids();
+    const { base, refined, surface, clouds } = currentGrids();
     if (
       base !== videoGrids.base ||
       refined !== videoGrids.refined ||
-      surface !== videoGrids.surface
+      surface !== videoGrids.surface ||
+      clouds !== videoGrids.clouds
     ) {
       throw new Error('The forecast was updated while recording. Please export again.');
     }
@@ -1412,7 +1408,12 @@ function bootstrap(): void {
         );
       }
       if (base && layers.cloud.visible) {
-        const { field, version } = cloudOverlay.show(getVideoClouds(base, fromIdx, toIdx, t));
+        const clouds = mixCloudFields(
+          cloudStore.getField(base, step.time),
+          cloudStore.getField(base, to.time),
+          t
+        );
+        const { field, version } = cloudOverlay.show(clouds);
         mapController.setCloudField(field, version);
       }
     }
@@ -1456,15 +1457,13 @@ function bootstrap(): void {
       // Finish loading the detailed forecast for this view, then keep it for the whole video
       await maybeLoadRefinedWeather();
       await ensureSurfaceLoaded();
-      while (refinedInFlight.size + surfaceInFlight.size > 0) {
-        await Promise.allSettled([...refinedInFlight, ...surfaceInFlight]);
+      // Otherwise the first frames could be recorded before any cloud is shown
+      await ensureCloudsLoaded();
+      while (refinedInFlight.size + surfaceInFlight.size + cloudsInFlight.size > 0) {
+        await Promise.allSettled([...refinedInFlight, ...surfaceInFlight, ...cloudsInFlight]);
       }
-      const cloudBase = weatherService.getBaseGrid();
-      if (layers.cloud.visible) {
-        if (!cloudBase) throw new Error('The cloud forecast could not be loaded. Please try again while online.');
-        // Otherwise the first frames could be recorded before any cloud is shown
-        await cloudGrid.ensure(cloudBase);
-        renderClouds();
+      if (layers.cloud.visible && !weatherService.getBaseGrid()) {
+        throw new Error('The cloud forecast could not be loaded. Please try again while online.');
       }
       signal.throwIfAborted();
       videoGrids = currentGrids();
@@ -1477,7 +1476,6 @@ function bootstrap(): void {
       const before = { date: selectedDate, hour: selectedHour };
       videoExporting = true;
       videoStepTime = '';
-      videoClouds = null;
       cloudOverlay.keepGround(true);
       weatherProtocol.setKeepTerrain(true);
       try {
@@ -1493,10 +1491,10 @@ function bootstrap(): void {
         });
       } finally {
         videoExporting = false;
-        videoClouds = null;
         cloudOverlay.keepGround(false);
         weatherProtocol.setKeepTerrain(false);
         void ensureSurfaceLoaded();
+        void ensureCloudsLoaded();
         selectedDate = before.date;
         selectedHour = before.hour;
         bottomBar.setSchedule(weatherService.getAvailableDates(), selectedDate, selectedHour);

@@ -1,3 +1,8 @@
+import { ALPS_WEATHER_BBOX } from '../config/alps';
+import type { CloudField } from '../data/cloud-field';
+import { CloudForecastStore } from '../data/cloud-forecast';
+import { renderCloudTileRgba, type CloudTileParams } from '../data/cloud-overlay';
+import { mercatorXfromLng, mercatorYfromLat } from '../map/cloud-3d-geometry';
 import type { WeatherGrid, WeatherGridPoint } from '../types';
 
 export interface PointOpts {
@@ -90,4 +95,26 @@ export function makeGrid(
     fetchedAt: Date.now(),
     isCached: false,
   };
+}
+
+/** Clouds of a made-up forecast over the whole Alps. */
+export function cloudsOf(opts: PointOpts | ((lng: number, lat: number) => PointOpts)): CloudField {
+  const grid = makeGrid('clouds', ALPS_WEATHER_BBOX, opts, 14, 6);
+  return new CloudForecastStore().getField(grid, grid.times[0]);
+}
+
+export function tileAt(lng: number, lat: number, z: number): { z: number; x: number; y: number } {
+  const n = Math.pow(2, z);
+  return { z, x: Math.floor(mercatorXfromLng(lng) * n), y: Math.floor(mercatorYfromLat(lat) * n) };
+}
+
+export const isRed = (rgba: Uint8ClampedArray, pixel: number): boolean =>
+  rgba[pixel * 4] > rgba[pixel * 4 + 1];
+
+/** Share of the ground with a cloud above it. */
+export function coveredShare(field: CloudField, tile: Omit<CloudTileParams, 'field'>): number {
+  const { rgba } = renderCloudTileRgba({ field, ...tile });
+  let red = 0;
+  for (let i = 0; i < rgba.length / 4; i++) if (isRed(rgba, i)) red++;
+  return red / (rgba.length / 4);
 }

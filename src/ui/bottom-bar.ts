@@ -1,6 +1,6 @@
 import {
+  CLOUD_ABOVE_RED_HEX,
   CLOUD_CLEAR_GREEN_HEX,
-  CLOUD_HIGH_RED_HEX,
   LAYER_LEGENDS,
 } from '../config/scales';
 import type { LayerId } from '../types';
@@ -46,13 +46,13 @@ export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges 
                 <div class="colorbar-discrete-swatch" style="background:${CLOUD_CLEAR_GREEN_HEX}"></div>
                 <div class="colorbar-labels"><span>No cloud above</span></div>
               </div>
+              <div class="colorbar-discrete-entry" title="A cloud vertically above this ground, at any altitude">
+                <div class="colorbar-discrete-swatch" style="background:${CLOUD_ABOVE_RED_HEX}"></div>
+                <div class="colorbar-labels"><span>Cloud above</span></div>
+              </div>
               <div class="colorbar-discrete-entry" title="3D translucent grey cloud models between ground and 4000 m">
                 <div class="colorbar-discrete-swatch" style="background:linear-gradient(180deg, #dde3ea 0%, #7d8794 100%)"></div>
                 <div class="colorbar-labels"><span>3D &lt; 4 km</span></div>
-              </div>
-              <div class="colorbar-discrete-entry" title="High clouds above 4000 m">
-                <div class="colorbar-discrete-swatch" style="background:${CLOUD_HIGH_RED_HEX}"></div>
-                <div class="colorbar-labels"><span>&gt; 4000 m</span></div>
               </div>
             </div>
           </div>

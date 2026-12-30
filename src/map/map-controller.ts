@@ -26,6 +26,7 @@ import {
   CLOUD_TILE_SIZE,
   type CloudOverlayManager,
 } from '../data/cloud-overlay';
+import type { CloudField } from '../data/cloud-field';
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
 import { SURFACE_MAX_ZOOM, SURFACE_TILE_SIZE } from '../data/surface-tile';
@@ -42,7 +43,6 @@ import type {
   TourWaypoint,
   WeatherLayerId,
 } from '../types';
-import type { CloudField } from './cloud-3d-geometry';
 import { Cloud3DLayer } from './cloud-3d-layer';
 
 export interface MapControllerCallbacks {

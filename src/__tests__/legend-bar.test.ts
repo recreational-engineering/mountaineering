@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLOUD_CLEAR_GREEN_HEX, CLOUD_HIGH_RED_HEX } from '../config/scales';
+import { CLOUD_ABOVE_RED_HEX, CLOUD_CLEAR_GREEN_HEX } from '../config/scales';
 import type { LayerId } from '../types';
 import { buildLegendMarkup } from '../ui/bottom-bar';
 
@@ -31,15 +31,16 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
     expect(buildLegendMarkup(['snow-quality'])).toContain('100 Fresh');
   });
 
-  it('renders a single unified cloud legend with Green (No cloud above), Grey (3D < 4 km), and Red (> 4000 m)', () => {
+  it('renders a single unified cloud legend with Green (No cloud above), Red (Cloud above) and Grey (3D < 4 km)', () => {
     const html = buildLegendMarkup(['cloud']);
     expect(html).toContain('Cloud Cover');
     expect(html).toContain('colorbar-cloud-modes');
     expect(html).toContain(CLOUD_CLEAR_GREEN_HEX);
-    expect(html).toContain(CLOUD_HIGH_RED_HEX);
+    expect(html).toContain(CLOUD_ABOVE_RED_HEX);
     expect(html).toContain('No cloud above');
     expect(html).toContain('3D &lt; 4 km');
-    expect(html).toContain('&gt; 4000 m');
+    expect(html).toContain('<span>Cloud above</span>');
+    expect(html).not.toContain('4000 m</span>');
     expect(html).not.toContain('Pin');
     expect(html).not.toContain('View:');
   });
