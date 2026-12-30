@@ -1,6 +1,8 @@
 import { ALWAYS_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
 import type { BasemapId, LayerId, LayerState, SeasonMode } from '../types';
 import { escapeHtml } from '../utils/html';
+import { afterPaint } from './slider-activity';
+import { attachTouchSlider } from './touch-slider';
 
 export interface LayerCardCallbacks {
   onChangeBasemap: (id: BasemapId) => void;
@@ -22,6 +24,23 @@ const LAYER_LABELS: Record<LayerId, string> = {
   'snow-quality': 'Snow Quality',
 };
 
+function statusTextOf(st: LayerState): string {
+  switch (st.status) {
+    case 'loading':
+      return 'Loading…';
+    case 'live':
+      return st.detail ?? 'Live';
+    case 'cached':
+      return 'Cached';
+    case 'unavailable':
+      return 'No bulletin';
+    case 'error':
+      return st.detail ?? 'Error';
+    default:
+      return '';
+  }
+}
+
 export class LayerCard {
   private readonly container: HTMLElement;
   private readonly callbacks: LayerCardCallbacks;
@@ -31,6 +50,8 @@ export class LayerCard {
   private snowlineMask = true;
   private showScale: boolean;
   private layers: Record<LayerId, LayerState> | null = null;
+  /** What the markup on the page was built for. */
+  private builtFor = '';
 
   constructor(container: HTMLElement, showScale: boolean, callbacks: LayerCardCallbacks) {
     this.showScale = showScale;
@@ -48,7 +69,38 @@ export class LayerCard {
     this.basemap = basemap;
     this.layers = layers;
     this.snowlineMask = snowlineMask;
-    this.render();
+    // New markup would end a drag, lose a tap and scroll the panel back to the top
+    if (this.builtFor !== this.markupKey()) this.render();
+    else if (this.expanded) this.update();
+  }
+
+  private markupKey(): string {
+    return this.expanded ? `expanded ${this.season}` : `compact ${this.countActive()}`;
+  }
+
+  private countActive(): number {
+    return this.getVisibleIds().filter((id) => this.layers![id].visible).length;
+  }
+
+  /** Brings the expanded card up to date without replacing its controls. */
+  private update(): void {
+    const el = <T extends HTMLElement>(id: string) => this.container.querySelector<T>(`#${id}`)!;
+    el('basemap-topo-btn').classList.toggle('active', this.basemap === 'topo');
+    el('basemap-sat-btn').classList.toggle('active', this.basemap === 'satellite');
+    for (const id of this.getVisibleIds()) {
+      const st = this.layers![id];
+      el(`layer-item-${id}`).classList.toggle('active', st.visible);
+      el<HTMLInputElement>(`layer-toggle-${id}`).checked = st.visible;
+      const status = el(`layer-status-${id}`);
+      status.className = `layer-status ${st.status}`;
+      status.textContent = statusTextOf(st);
+      const pct = String(Math.round(st.opacity * 100));
+      const slider = el<HTMLInputElement>(`layer-opacity-${id}`);
+      if (slider.value !== pct) slider.value = pct;
+      el(`layer-opacity-val-${id}`).textContent = `${pct}%`;
+    }
+    const mask = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
+    if (mask) mask.checked = this.snowlineMask;
   }
 
   /** On small screens the expanded card and the side panel share the same space. */
@@ -67,7 +119,8 @@ export class LayerCard {
   private render(): void {
     if (!this.layers) return;
     const ids = this.getVisibleIds();
-    const activeCount = ids.filter((id) => this.layers![id].visible).length;
+    const activeCount = this.countActive();
+    this.builtFor = this.markupKey();
 
     if (!this.expanded) {
       this.container.innerHTML = `
@@ -99,25 +152,13 @@ export class LayerCard {
               const st = this.layers![id];
               const name = LAYER_LABELS[id];
               const pct = Math.round(st.opacity * 100);
-              const statusText =
-                st.status === 'loading'
-                  ? 'Loading…'
-                  : st.status === 'live'
-                    ? st.detail ?? 'Live'
-                    : st.status === 'cached'
-                      ? 'Cached'
-                      : st.status === 'unavailable'
-                        ? 'No bulletin'
-                        : st.status === 'error'
-                          ? st.detail ?? 'Error'
-                          : '';
               return `
                 <div class="layer-item${st.visible ? ' active' : ''}" id="layer-item-${id}">
                   <div class="layer-item-row">
                     <label class="layer-item-label" for="layer-toggle-${id}">
                       <span>${name}</span>
                     </label>
-                    <span class="layer-status ${st.status}" id="layer-status-${id}">${escapeHtml(statusText)}</span>
+                    <span class="layer-status ${st.status}" id="layer-status-${id}">${escapeHtml(statusTextOf(st))}</span>
                     <label class="switch" aria-label="Toggle ${name}">
                       <input type="checkbox" id="layer-toggle-${id}" ${st.visible ? 'checked' : ''} />
                       <span class="switch-track"></span>
@@ -136,7 +177,9 @@ export class LayerCard {
                         : ''
                     }
                     <div class="slider-row">
-                      <input type="range" aria-label="${name} opacity" min="15" max="100" value="${pct}" id="layer-opacity-${id}" />
+                      <div class="slider-hit in-panel" id="layer-opacity-hit-${id}">
+                        <input type="range" aria-label="${name} opacity" min="15" max="100" value="${pct}" id="layer-opacity-${id}" />
+                      </div>
                       <span class="mono" id="layer-opacity-val-${id}">${pct}%</span>
                     </div>
                   </div>
@@ -183,11 +226,11 @@ export class LayerCard {
 
     this.container
       .querySelector<HTMLButtonElement>('#basemap-topo-btn')!
-      .addEventListener('click', () => this.callbacks.onChangeBasemap('topo'));
+      .addEventListener('click', () => this.selectBasemap('topo'));
 
     this.container
       .querySelector<HTMLButtonElement>('#basemap-sat-btn')!
-      .addEventListener('click', () => this.callbacks.onChangeBasemap('satellite'));
+      .addEventListener('click', () => this.selectBasemap('satellite'));
 
     const scaleCb = this.container.querySelector<HTMLInputElement>('#scale-toggle')!;
     scaleCb.addEventListener('change', () => {
@@ -200,9 +243,16 @@ export class LayerCard {
 
     for (const id of ids) {
       const cb = this.container.querySelector<HTMLInputElement>(`#layer-toggle-${id}`);
-      cb?.addEventListener('change', () => this.callbacks.onToggleLayer(id, cb.checked));
+      cb?.addEventListener('change', () => {
+        const visible = cb.checked;
+        this.layers![id].visible = visible;
+        this.update();
+        afterPaint(() => this.callbacks.onToggleLayer(id, visible));
+      });
 
       const slider = this.container.querySelector<HTMLInputElement>(`#layer-opacity-${id}`);
+      const hitArea = this.container.querySelector<HTMLElement>(`#layer-opacity-hit-${id}`);
+      if (slider && hitArea) attachTouchSlider(hitArea, slider, { scrolls: true });
       slider?.addEventListener('input', () => {
         const val = Number(slider.value);
         const valEl = this.container.querySelector<HTMLElement>(`#layer-opacity-val-${id}`);
@@ -213,5 +263,11 @@ export class LayerCard {
         this.callbacks.onChangeOpacity(id, val / 100);
       });
     }
+  }
+
+  private selectBasemap(id: BasemapId): void {
+    this.basemap = id;
+    this.update();
+    afterPaint(() => this.callbacks.onChangeBasemap(id));
   }
 }

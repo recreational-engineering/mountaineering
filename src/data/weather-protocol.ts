@@ -313,7 +313,9 @@ export class WeatherProtocolManager {
 
   constructor(
     private readonly surface: SurfaceWeatherStore,
-    private readonly demCache: DemTileCache
+    private readonly demCache: DemTileCache,
+    /** Tiles are drawn on the page's own thread. Each one waits for its turn, so controls stay quick. */
+    private readonly turn: () => Promise<void> = () => Promise.resolve()
   ) {}
 
   register(): void {
@@ -339,6 +341,11 @@ export class WeatherProtocolManager {
 
       if (isSurfaceLayer(layer)) {
         return this.renderSurface(layer, z, x, y, abortController.signal);
+      }
+
+      await this.turn();
+      if (abortController.signal.aborted) {
+        throw new DOMException('Tile request aborted', 'AbortError');
       }
 
       const { rgba, hasVisible } = renderWeatherTileRgba({
@@ -386,6 +393,7 @@ export class WeatherProtocolManager {
         this.terrain.set(key, terrain);
       }
     }
+    await this.turn();
     if (signal.aborted) throw new DOMException('Tile request aborted', 'AbortError');
 
     const stamp = this.surfaceStamp;
