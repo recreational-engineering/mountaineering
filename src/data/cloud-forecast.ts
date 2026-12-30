@@ -311,7 +311,7 @@ export class CloudForecastStore {
       }
     }
 
-    if (this.failed !== failed) {
+    if ((loaded || failed) && this.failed !== failed) {
       this.failed = failed;
       this.version += 1;
     }

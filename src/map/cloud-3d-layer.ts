@@ -325,6 +325,8 @@ export class Cloud3DLayer implements CustomLayerInterface {
   private gpu: GpuResources | null = null;
   private field: CloudField | null = null;
   private fieldDirty = false;
+  private hasLow = false;
+  private hasMid = false;
   private visible = false;
   private opacity = 0.85;
   private readonly rtcMatrix = new Float32Array(16);
@@ -355,6 +357,9 @@ export class Cloud3DLayer implements CustomLayerInterface {
   setField(field: CloudField): void {
     if (this.field === field) return;
     this.field = field;
+    const hasClouds = (values: Float32Array) => values.some((v, i) => i % 4 === 0 && v > 0);
+    this.hasLow = hasClouds(field.low);
+    this.hasMid = hasClouds(field.mid);
     this.fieldDirty = true;
     this.map?.triggerRepaint();
   }
@@ -438,6 +443,7 @@ export class Cloud3DLayer implements CustomLayerInterface {
   render(gl: WebGL2RenderingContext, options: CustomRenderMethodInput): void {
     const { field, map } = this;
     if (!this.visible || this.opacity <= 0.01 || !field || !map) return;
+    if (!this.hasLow && !this.hasMid) return;
     if (!this.initGpu(gl) || !this.program || !this.gpu) return;
     const { gpu, uniforms } = this;
 
@@ -505,10 +511,11 @@ export class Cloud3DLayer implements CustomLayerInterface {
 
     const sides = map.getPitch() >= UNDERSIDE_MIN_PITCH ? [0, 1] : [0];
     const drawClouds = () => {
-      for (const [texture, offset] of [
-        [gpu.low, NOISE_OFFSETS.low],
-        [gpu.mid, NOISE_OFFSETS.mid],
+      for (const [texture, offset, hasClouds] of [
+        [gpu.low, NOISE_OFFSETS.low, this.hasLow],
+        [gpu.mid, NOISE_OFFSETS.mid, this.hasMid],
       ] as const) {
+        if (!hasClouds) continue;
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.uniform2f(uniforms.u_offset, offset[0], offset[1]);
         for (const underside of sides) {
