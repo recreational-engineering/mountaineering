@@ -50,6 +50,8 @@ VITE_BASE_PATH=/mountaineering/ npm run build
 
 The deployment runs every 3 hours and prepares new files. It publishes them only if all overlay checks pass with their raw data, and keeps the last checked forecast if the weather services cannot be reached.
 
+GitHub pauses scheduled runs after 60 days without a commit. After 30 quiet days, `scripts/refresh-test-data.sh` therefore commits the latest checked forecast to `main` as new test data.
+
 ### Overlay Checks
 Both run with `npm test`, and a failure blocks publishing:
 - `overlay-zoom.test.ts` zooms in and out at five places, on a desktop and a phone screen, and compares what every overlay draws.
