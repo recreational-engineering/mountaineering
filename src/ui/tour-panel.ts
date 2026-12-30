@@ -74,13 +74,13 @@ function buildMiniProfileSvg(profile: TourProfilePoint[]): string {
 
   return `
     <svg class="profile-svg" id="tour-profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Tour elevation profile">
-      <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="#e2e8f0" stroke-width="1"/>
-      <line x1="${padL}" y1="${baseLineY}" x2="${W - padR}" y2="${baseLineY}" stroke="#cbd5e1" stroke-width="1"/>
-      <path d="${areaPath}" fill="rgba(3,105,161,0.12)"/>
+      <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="#2f343b" stroke-width="1"/>
+      <line x1="${padL}" y1="${baseLineY}" x2="${W - padR}" y2="${baseLineY}" stroke="#59616c" stroke-width="1"/>
+      <path d="${areaPath}" fill="rgba(255,255,255,0.06)"/>
       ${segs.join('')}
-      <text x="${padL - 4}" y="${padT + 4}" text-anchor="end" font-size="8.5" font-family="JetBrains Mono, monospace" fill="#64748b">${Math.round(maxEle)}</text>
-      <text x="${padL - 4}" y="${baseLineY}" text-anchor="end" font-size="8.5" font-family="JetBrains Mono, monospace" fill="#64748b">${Math.round(minEle)}</text>
-      <text x="${W - padR}" y="${H - 3}" text-anchor="end" font-size="8.5" font-family="JetBrains Mono, monospace" fill="#64748b">${(totalDist / 1000).toFixed(1)} km</text>
+      <text x="${padL - 4}" y="${padT + 4}" text-anchor="end" font-size="8.5" font-family="JetBrains Mono, monospace" fill="#8f97a2">${Math.round(maxEle)}</text>
+      <text x="${padL - 4}" y="${baseLineY}" text-anchor="end" font-size="8.5" font-family="JetBrains Mono, monospace" fill="#8f97a2">${Math.round(minEle)}</text>
+      <text x="${W - padR}" y="${H - 3}" text-anchor="end" font-size="8.5" font-family="JetBrains Mono, monospace" fill="#8f97a2">${(totalDist / 1000).toFixed(1)} km</text>
     </svg>
   `;
 }
@@ -115,7 +115,6 @@ export class TourPanel {
     offlineStatus?: string;
   }): void {
     const {
-      season,
       rankedTours,
       activeFilters,
       selectedTourId,
@@ -138,28 +137,27 @@ export class TourPanel {
       ? (() => {
           const stats = computeTourStats(drawWaypoints, drawProfile);
           return `
-            <div class="section-divider" style="display:flex;flex-direction:column;gap:7px">
-              <div style="display:flex;align-items:center;justify-content:space-between">
-                <p class="section-label" style="margin:0">New Tour (${drawWaypoints.length} pts)</p>
-                <div style="display:flex;gap:4px">
+            <div class="panel-section">
+              <div class="row">
+                <p class="section-label">New tour</p>
+                <div class="btn-row">
                   <button type="button" class="btn" id="draw-undo-btn" ${drawWaypoints.length === 0 ? 'disabled' : ''}>Undo</button>
                   <button type="button" class="btn danger" id="draw-cancel-btn">Cancel</button>
                 </div>
               </div>
-              <div style="font-size:11px;color:var(--ink-muted)">Tap on the map to add waypoints.</div>
               ${
                 drawWaypoints.length >= 2
-                  ? `<div class="mono" style="font-size:11px;color:var(--ink-2)">${stats.distanceKm.toFixed(1)} km · +${stats.ascentM} m · -${stats.descentM} m · ${formatDuration(stats.estimatedMinutes)}</div>${buildMiniProfileSvg(drawProfile)}`
-                  : ''
+                  ? `<div class="note">${stats.distanceKm.toFixed(1)} km · +${stats.ascentM} m · -${stats.descentM} m · ${formatDuration(stats.estimatedMinutes)}</div>${buildMiniProfileSvg(drawProfile)}`
+                  : '<p class="note">Tap the map to add points</p>'
               }
-              <input type="text" id="draw-tour-name" value="${escapeHtml(this.draftName)}" placeholder="Tour name…" style="padding:5px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:#fff" />
+              <input type="text" id="draw-tour-name" value="${escapeHtml(this.draftName)}" class="text-input" placeholder="Name" aria-label="Tour name" />
               <div class="attr-filter-row">
                 ${ALL_TOUR_ATTRIBUTES.map(
                   (a) =>
                     `<button type="button" class="attr-chip${this.draftAttrs.has(a) ? ' active' : ''}" data-draft-attr="${a}">${a}</button>`
                 ).join('')}
               </div>
-              <button type="button" class="btn primary" id="draw-save-btn" ${drawWaypoints.length < 2 ? 'disabled' : ''}>Save Tour Candidate</button>
+              <button type="button" class="btn primary" id="draw-save-btn" ${drawWaypoints.length < 2 ? 'disabled' : ''}>Save tour</button>
             </div>
           `;
         })()
@@ -187,37 +185,34 @@ export class TourPanel {
                 ? Math.round((offlineProgress.done / offlineProgress.total) * 100)
                 : 0;
             return `
-              <div class="section-divider" style="display:flex;flex-direction:column;gap:6px">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                  <strong style="font-size:12px">${escapeHtml(t.name)}</strong>
-                  <span class="tour-score-badge ${selectedEntry.evaluation.grade}">${selectedEntry.evaluation.score}/100</span>
+              <div class="panel-section">
+                <div class="row">
+                  <p class="section-label truncate">${escapeHtml(t.name)}</p>
+                  <span class="tour-score-badge ${selectedEntry.evaluation.grade}">${selectedEntry.evaluation.score}</span>
                 </div>
-                <div class="mono" style="font-size:10.5px;color:var(--ink-2)">
+                <div class="note">
                   ${stats.distanceKm.toFixed(1)} km · +${stats.ascentM} m · -${stats.descentM} m · Max ${stats.maxElevationM} m · ${formatDuration(stats.estimatedMinutes)}
                 </div>
                 ${buildMiniProfileSvg(selectedProfile)}
                 ${
                   selectedPack
-                    ? `<div class="offline-pack-summary">
-                        <span class="tag-chip offline">Offline Ready</span>
-                        <span class="mono" style="font-size:10px;color:var(--ink-2)">${selectedPack.tileCount} tiles · ${formatMb(selectedPack.bytesTotal)} · ${escapeHtml(new Date(selectedPack.updatedAt).toLocaleDateString())}</span>
-                      </div>`
+                    ? `<p class="note ok">Offline · ${formatMb(selectedPack.bytesTotal)} · ${escapeHtml(new Date(selectedPack.updatedAt).toLocaleDateString())}</p>`
                     : ''
                 }
-                <div style="display:flex;gap:5px;flex-wrap:wrap">
-                  <button type="button" class="btn primary" id="tour-export-gpx-btn">Export GPX</button>
-                  <button type="button" class="btn${selectedPack ? '' : ' primary'}" id="tour-cache-offline-btn" ${isDownloadingSelected ? 'disabled' : ''}>${isDownloadingSelected ? 'Downloading…' : selectedPack ? 'Update Offline' : 'Download Offline Map'}</button>
-                  ${selectedPack ? `<button type="button" class="btn danger" id="tour-delete-offline-btn" ${isDownloadingSelected ? 'disabled' : ''}>Remove Offline</button>` : ''}
+                <div class="btn-row">
+                  <button type="button" class="btn" id="tour-export-gpx-btn">Export GPX</button>
+                  <button type="button" class="btn${selectedPack ? '' : ' primary'}" id="tour-cache-offline-btn" ${isDownloadingSelected ? 'disabled' : ''}>${isDownloadingSelected ? 'Downloading…' : selectedPack ? 'Update offline map' : 'Download offline map'}</button>
+                  ${selectedPack ? `<button type="button" class="btn danger" id="tour-delete-offline-btn" ${isDownloadingSelected ? 'disabled' : ''}>Remove offline map</button>` : ''}
                   ${!t.isSeed ? `<button type="button" class="btn danger" id="tour-delete-btn">Delete</button>` : ''}
                 </div>
                 ${
                   isDownloadingSelected && offlineProgress
                     ? `<div class="offline-progress-wrap">
                         <div class="offline-progress-track"><div class="offline-progress-bar" style="width:${pct}%"></div></div>
-                        <div style="font-size:10.5px;color:var(--accent)">${escapeHtml(offlineProgress.message)}</div>
+                        <div class="note">${escapeHtml(offlineProgress.message)}</div>
                       </div>`
                     : offlineStatus
-                      ? `<div style="font-size:10.5px;color:var(--ok)">${escapeHtml(offlineStatus)}</div>`
+                      ? `<div class="note ok">${escapeHtml(offlineStatus)}</div>`
                       : ''
                 }
               </div>
@@ -228,20 +223,17 @@ export class TourPanel {
     this.container.innerHTML = `
       <aside class="glass-card drawer-panel" id="tour-panel" aria-label="Tour candidates">
         <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Tours · ${season === 'winter' ? 'Winter' : 'Summer'} Ranked</h2>
-          </div>
-          <div style="display:flex;align-items:center;gap:4px">
-            <button type="button" class="btn" id="tour-import-gpx-btn" title="Import GPX track">+ GPX</button>
+          <h2 class="panel-title">Tours</h2>
+          <div class="panel-actions">
+            <button type="button" class="btn" id="tour-import-gpx-btn" title="Import GPX">Import</button>
             <input type="file" id="tour-gpx-file-input" accept=".gpx,application/gpx+xml,application/xml,text/xml" class="hidden" />
-            <button type="button" class="btn primary" id="tour-new-draw-btn">${drawMode ? 'Drawing…' : '+ Draw'}</button>
-            <button type="button" class="icon-btn" id="tour-panel-close" aria-label="Close tour panel">&times;</button>
+            <button type="button" class="btn" id="tour-new-draw-btn" ${drawMode ? 'disabled' : ''}>Draw</button>
+            <button type="button" class="icon-btn" id="tour-panel-close" aria-label="Close tour panel"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
           </div>
         </div>
 
         <div class="panel-scroll">
-          <div>
-            <p class="section-label">Filter Attributes</p>
+          <div class="panel-section">
             <div class="attr-filter-row" role="group" aria-label="Tour attribute filters">
               ${ALL_TOUR_ATTRIBUTES.map(
                 (a) =>
@@ -253,11 +245,10 @@ export class TourPanel {
           ${drawSection}
           ${selectedDetailHtml}
 
-          <div style="display:flex;flex-direction:column;gap:6px">
-            <p class="section-label">Best Conditions First (${rankedTours.length})</p>
+          <div class="tour-list">
             ${
               rankedTours.length === 0
-                ? `<div style="font-size:11.5px;color:var(--ink-muted)">No tours match all selected filters.</div>`
+                ? `<div class="search-empty">No matching tours</div>`
                 : rankedTours
                     .map(({ tour, evaluation }) => {
                       const isSel = tour.id === selectedTourId;
@@ -266,20 +257,17 @@ export class TourPanel {
                         offlinePacks.some((p) => p.id === `tour-${tour.id}`);
                       return `
                         <div class="tour-card${isSel ? ' selected' : ''}" data-tour-id="${escapeHtml(tour.id)}">
-                          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                            <span style="font-weight:700;font-size:12px;color:var(--ink)">${escapeHtml(tour.name)}</span>
-                            <span class="tour-score-badge ${evaluation.grade}">${evaluation.score} · ${evaluation.grade}</span>
+                          <div class="row">
+                            <span class="tour-name truncate">${escapeHtml(tour.name)}</span>
+                            <span class="tour-score-badge ${evaluation.grade}">${evaluation.score}</span>
                           </div>
-                          <div style="font-size:11px;color:var(--ink-2)">${escapeHtml(evaluation.summary)}</div>
                           <div class="tag-row">
-                            ${hasPack ? `<span class="tag-chip offline">Offline</span>` : ''}
-                            ${tour.attributes.map((a) => `<span class="tag-chip">${escapeHtml(a)}</span>`).join('')}
-                            ${tour.region ? `<span class="tag-chip" style="background:#fff">${escapeHtml(tour.region)}</span>` : ''}
+                            ${escapeHtml([tour.region, ...tour.attributes, hasPack ? 'offline' : ''].filter(Boolean).join(' · '))}
                           </div>
                           ${
                             evaluation.warnings.length
-                              ? `<div style="font-size:10px;color:var(--warn)">⚠ ${escapeHtml(evaluation.warnings.join(' · '))}</div>`
-                              : ''
+                              ? `<div class="note warn">${escapeHtml([evaluation.grade, ...evaluation.warnings].join(' · '))}</div>`
+                              : `<div class="note ok">${escapeHtml(evaluation.summary)}</div>`
                           }
                         </div>
                       `;

@@ -11,6 +11,8 @@ import {
   WINTER_ONLY_LAYERS,
 } from './config/alps';
 import { AvalancheService } from './data/avalanche';
+import { CloudGridService } from './data/cloud-grid';
+import { CloudOverlayManager } from './data/cloud-overlay';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
 import {
@@ -202,6 +204,8 @@ function bootstrap(): void {
   const terrainProtocol = new TerrainProtocolManager(demCache);
   const surfaceStore = new SurfaceWeatherStore();
   const weatherProtocol = new WeatherProtocolManager(surfaceStore, demCache);
+  const cloudGrid = new CloudGridService();
+  const cloudOverlay = new CloudOverlayManager(demCache);
   let scheduleRefreshTimer: number | null = null;
   let persistUrlTimer: number | null = null;
 
@@ -312,6 +316,19 @@ function bootstrap(): void {
     }
   };
 
+  // Depends on the forecast and the selected hour only, so moving the map never changes the clouds
+  const renderClouds = () => {
+    const base = weatherService.getBaseGrid();
+    if (!base || !layers.cloud.visible) return;
+    if (!cloudGrid.isSettled()) {
+      void cloudGrid.ensure(base).then(renderClouds);
+      return;
+    }
+    const { grid, hourIdx } = cloudGrid.resolve(base, getCurrentHourIdx());
+    const { field, version } = cloudOverlay.update(grid, hourIdx);
+    mapController.setCloudField(field, version);
+  };
+
   const renderWeatherLayers = () => {
     renderSurfaceLayers();
     const baseGrid = weatherService.getBaseGrid();
@@ -322,7 +339,7 @@ function bootstrap(): void {
     const version = weatherProtocol.updateState(baseGrid, refinedGrid, hourIdx);
     const visibleWeather = GRID_LAYERS.filter((w) => layers[w].visible);
     mapController.refreshWeatherSources(version, visibleWeather);
-    mapController.setCloud3DData(baseGrid, refinedGrid, hourIdx);
+    renderClouds();
     mapController.setSnowLabels(
       weatherService.getOverlayVectors(hourIdx, mapController.getViewportBbox()).snowLabels
     );
@@ -378,6 +395,7 @@ function bootstrap(): void {
 
     try {
       const grid = await weatherService.ensureBaseGrid(forceRefresh);
+      if (forceRefresh) cloudGrid.invalidate();
       const dates = weatherService.getAvailableDates();
       if (dates.length > 0 && !dates.includes(selectedDate)) {
         selectedDate = dates.includes(defaultSchedule.dateStr)
@@ -440,7 +458,7 @@ function bootstrap(): void {
       layers['avalanche-official'].status = nextStatus;
       layers['avalanche-official'].detail = detail;
       layers['avalanche-detail'].status = nextStatus;
-      layers['avalanche-detail'].detail = loadedRegions > 0 ? 'SLABS-1LR' : 'No bulletin';
+      layers['avalanche-detail'].detail = loadedRegions > 0 ? 'Live' : 'No bulletin';
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
       pushSlabsWorkerState();
       syncLegends();
@@ -495,6 +513,7 @@ function bootstrap(): void {
     placeName?: string,
     category: PinLocation['category'] = 'point'
   ) => {
+    layerCard.collapseOnSmallScreen();
     const seq = ++inspectSeq;
     const wasTour = mode === 'tour';
     settingsOpen = false;
@@ -663,6 +682,8 @@ function bootstrap(): void {
           weatherService.prefetchAreaWeather(opts.bbox, opts.id),
           surfaceStore.prefetchPack(opts.bbox, opts.id).catch(() => false),
         ]);
+        const base = weatherService.getBaseGrid();
+        if (base) await cloudGrid.ensure(base); // Stores the cloud grid for offline use
         return grid && surface;
       },
       prefetchAvalanche: async () => {
@@ -753,6 +774,7 @@ function bootstrap(): void {
     mapEl,
     terrainProtocol,
     weatherProtocol,
+    cloudOverlay,
     {
       lng: urlState.lng ?? DEFAULT_VIEW.lng,
       lat: urlState.lat ?? DEFAULT_VIEW.lat,
@@ -818,6 +840,7 @@ function bootstrap(): void {
   // Initialize UI Components
   const topBar = new TopBar(topMount, {
     onSelectMode: (nextMode) => {
+      layerCard.collapseOnSmallScreen();
       mode = nextMode;
       settingsOpen = false;
       topBar.syncMode(mode, false);
@@ -843,6 +866,7 @@ function bootstrap(): void {
       persistUrl();
     },
     onToggleSettings: () => {
+      layerCard.collapseOnSmallScreen();
       settingsOpen = !settingsOpen;
       topBar.syncMode(mode, settingsOpen);
       if (settingsOpen) {
@@ -1186,12 +1210,7 @@ function bootstrap(): void {
       else if (lastInspection) inspectorCard.render(lastInspection, season);
     },
     onChangeSeason: (next) => applySeason(next, true),
-    onToggle3D: (enabled) => {
-      settings.is3D = enabled;
-      saveSettings(settings);
-      mapController.set3D(enabled);
-      persistUrl();
-    },
+    onToggle3D: (enabled) => set3D(enabled),
     onToggleHillshade: (enabled) => {
       settings.hillshade = enabled;
       saveSettings(settings);
@@ -1222,13 +1241,13 @@ function bootstrap(): void {
     },
     onClearFallbackCache: async () => {
       await clearPassiveTileCache();
-      settingsOfflineStatusMsg = 'Passive fallback cache cleared (downloaded packs kept).';
+      settingsOfflineStatusMsg = 'Cache cleared.';
       await renderSettingsPanel();
     },
     onClearAllOfflineData: async () => {
       await clearAllOfflineStorage();
       await refreshOfflinePacks();
-      settingsOfflineStatusMsg = 'All offline maps & cached data cleared.';
+      settingsOfflineStatusMsg = 'Offline data deleted.';
       await renderSettingsPanel();
     },
     onViewOfflinePack: (pack) => {
@@ -1247,10 +1266,40 @@ function bootstrap(): void {
     onDeleteOfflinePack: async (packId) => {
       await deleteOfflinePack(packId);
       await refreshOfflinePacks();
-      settingsOfflineStatusMsg = 'Offline pack removed.';
+      settingsOfflineStatusMsg = 'Offline map removed.';
       await renderSettingsPanel();
     },
   });
+
+  // Map controls
+  const map3dBtn = document.getElementById('map-3d-btn')!;
+  const compassSvg = document.querySelector<SVGElement>('#map-compass-btn svg')!;
+  const set3D = (enabled: boolean) => {
+    settings.is3D = enabled;
+    saveSettings(settings);
+    mapController.set3D(enabled);
+    map3dBtn.setAttribute('aria-pressed', String(enabled));
+    persistUrl();
+  };
+  const syncCompass = () => {
+    compassSvg.style.transform = `rotate(${-mapController.map.getBearing()}deg)`;
+  };
+  map3dBtn.setAttribute('aria-pressed', String(settings.is3D));
+  map3dBtn.addEventListener('click', () => {
+    set3D(!settings.is3D);
+    if (settingsOpen) void renderSettingsPanel();
+  });
+  mapController.map.on('rotate', syncCompass);
+  syncCompass();
+  document
+    .getElementById('map-compass-btn')!
+    .addEventListener('click', () => mapController.map.easeTo({ bearing: 0 }));
+  document
+    .getElementById('map-zoom-in-btn')!
+    .addEventListener('click', () => mapController.map.zoomIn());
+  document
+    .getElementById('map-zoom-out-btn')!
+    .addEventListener('click', () => mapController.map.zoomOut());
 
   // On-device GPS button (CoreLocation on iOS, Geolocation API on web)
   gpsLocateBtn?.addEventListener('click', () => {
@@ -1374,6 +1423,12 @@ function bootstrap(): void {
       await ensureSurfaceLoaded();
       while (refinedInFlight.size + surfaceInFlight.size > 0) {
         await Promise.allSettled([...refinedInFlight, ...surfaceInFlight]);
+      }
+      const cloudBase = weatherService.getBaseGrid();
+      if (layers.cloud.visible && cloudBase) {
+        // Otherwise the first frames could be recorded before any cloud is shown
+        await cloudGrid.ensure(cloudBase);
+        renderClouds();
       }
       signal.throwIfAborted();
       videoGrids = currentGrids();

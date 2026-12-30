@@ -190,3 +190,7 @@ export const AVALANCHE_PROVIDERS: Record<string, { name: string; url: string }> 
   'IT-57': { name: 'AINEVA', url: 'https://bollettini.aineva.it/' },
   SI: { name: 'ARSO Slovenia', url: 'https://meteo.arso.gov.si/met/sl/weather/bulletin/avalanche/' },
 };
+
+/** Matches the breakpoint in layout.css where the side panel becomes a bottom sheet. */
+export const SHEET_LAYOUT_QUERY = 
+  '(max-width: 820px) and (orientation: portrait), (max-width: 560px)';

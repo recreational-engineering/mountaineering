@@ -42,9 +42,9 @@ export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges 
           <div class="colorbar-pill" id="legend-${id}">
             <span class="colorbar-title">${escapeHtml(spec.title)}</span>
             <div class="colorbar-cloud-modes">
-              <div class="colorbar-discrete-entry" title="No clouds at any height">
+              <div class="colorbar-discrete-entry" title="No cloud vertically above this ground">
                 <div class="colorbar-discrete-swatch" style="background:${CLOUD_CLEAR_GREEN_HEX}"></div>
-                <div class="colorbar-labels"><span>No clouds</span></div>
+                <div class="colorbar-labels"><span>No cloud above</span></div>
               </div>
               <div class="colorbar-discrete-entry" title="3D translucent grey cloud models between ground and 4000 m">
                 <div class="colorbar-discrete-swatch" style="background:linear-gradient(180deg, #dde3ea 0%, #7d8794 100%)"></div>
@@ -61,11 +61,7 @@ export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges 
 
       const range = ranges[id];
       const note =
-        id === 'avalanche-detail'
-          ? 'Exposure aid · green ≠ safe'
-          : range
-            ? formatRange(id, range)
-            : '';
+        id === 'avalanche-detail' ? 'Green ≠ safe' : range ? formatRange(id, range) : '';
 
       return `
         <div class="colorbar-pill" id="legend-${id}">

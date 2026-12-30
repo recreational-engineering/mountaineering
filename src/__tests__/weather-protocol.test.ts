@@ -112,7 +112,7 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
       snowQuality: 78,
     });
 
-    const layers: GridTileLayerId[] = ['cloud', 'snow-height', 'snow-quality'];
+    const layers: GridTileLayerId[] = ['snow-height', 'snow-quality'];
 
     for (const layer of layers) {
       const res = renderWeatherTileRgba({
@@ -131,66 +131,6 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
       }
       expect(nonZeroAlpha).toBeGreaterThan(500);
     }
-  });
-
-  it('renders unified cloud overlay: green when clear, transparent when only < 4000 m, and red when > 4000 m', () => {
-    const clearGrid = makeUniformGrid('clear', ALPS_WEATHER_BBOX, {
-      cloudTotal: 0,
-      cloud850: 0,
-      cloud600: 0,
-    });
-    const lowCloudGrid = makeUniformGrid('low', ALPS_WEATHER_BBOX, {
-      cloudTotal: 85,
-      cloud850: 85,
-      gh850: 1500,
-      cloud600: 0,
-    });
-    const highCloudGrid = makeUniformGrid('high', ALPS_WEATHER_BBOX, {
-      cloudTotal: 90,
-      cloud850: 0,
-      cloud600: 90,
-      gh600: 4250,
-    });
-
-    const clearRes = renderWeatherTileRgba({
-      layer: 'cloud',
-      ...INNSBRUCK_TILE,
-      tileSize: 16,
-      baseGrid: clearGrid,
-      refinedGrid: null,
-      hourIdx: 0,
-    });
-    const lowRes = renderWeatherTileRgba({
-      layer: 'cloud',
-      ...INNSBRUCK_TILE,
-      tileSize: 16,
-      baseGrid: lowCloudGrid,
-      refinedGrid: null,
-      hourIdx: 0,
-    });
-    const highRes = renderWeatherTileRgba({
-      layer: 'cloud',
-      ...INNSBRUCK_TILE,
-      tileSize: 16,
-      baseGrid: highCloudGrid,
-      refinedGrid: null,
-      hourIdx: 0,
-    });
-
-    const mid = (8 * 16 + 8) * 4;
-    // Clear sky at all heights -> green overlay
-    expect(clearRes.hasVisible).toBe(true);
-    expect(clearRes.rgba[mid + 1]).toBeGreaterThan(clearRes.rgba[mid] + 50);
-    expect(clearRes.rgba[mid + 1]).toBeGreaterThan(clearRes.rgba[mid + 2] + 50);
-
-    // Clouds only below 4000 m -> transparent draped tile (shown as 3D grey clouds)
-    expect(lowRes.hasVisible).toBe(false);
-    expect(lowRes.rgba[mid + 3]).toBe(0);
-
-    // Clouds above 4000 m -> red overlay
-    expect(highRes.hasVisible).toBe(true);
-    expect(highRes.rgba[mid]).toBeGreaterThan(highRes.rgba[mid + 1] + 100);
-    expect(highRes.rgba[mid]).toBeGreaterThan(highRes.rgba[mid + 2] + 100);
   });
 
   it('falls back seamlessly from refinedGrid to baseGrid outside refinedGrid bbox', () => {
@@ -271,62 +211,5 @@ describe('renderWeatherTileRgba (weather:// protocol)', () => {
     const vHour = mgr.updateState(grid, null, 1);
     expect(vHour).toBe(v1 + 1);
     expect(mgr.getVersion()).toBe(vHour);
-  });
-
-  it('smoothly feathers clear-sky green to high-cloud red across a gradient grid', () => {
-    // 4x4 grid over Innsbruck: west side clear (0% cloud), east side high cloud (90% at 4250 m)
-    const bbox: [number, number, number, number] = [10.0, 46.5, 12.5, 48.0];
-    const cols = 4;
-    const rows = 4;
-    const points: WeatherGridPoint[] = [];
-    for (let r = 0; r < rows; r++) {
-      const lat = bbox[1] + ((bbox[3] - bbox[1]) * r) / (rows - 1);
-      for (let c = 0; c < cols; c++) {
-        const lng = bbox[0] + ((bbox[2] - bbox[0]) * c) / (cols - 1);
-        const cloudy = c >= 2;
-        points.push(
-          makeGridPoint(lng, lat, {
-            cloudTotal: cloudy ? 90 : 0,
-            cloud600: cloudy ? 90 : 0,
-            gh600: 4250,
-          })
-        );
-      }
-    }
-    const gradGrid: WeatherGrid = {
-      id: 'grad',
-      bbox,
-      cols,
-      rows,
-      times: ['2026-12-30T12:00'],
-      points,
-      fetchedAt: Date.now(),
-      isCached: false,
-    };
-
-    const res = renderWeatherTileRgba({
-      layer: 'cloud',
-      ...INNSBRUCK_TILE,
-      tileSize: 64,
-      baseGrid: gradGrid,
-      refinedGrid: null,
-      hourIdx: 0,
-    });
-
-    expect(res.hasVisible).toBe(true);
-    const row = 32;
-    let sawGreen = false;
-    let sawFeathered = false;
-    let sawRed = false;
-    for (let px = 0; px < 64; px++) {
-      const p = (row * 64 + px) * 4;
-      const [r, g, b, a] = [res.rgba[p], res.rgba[p + 1], res.rgba[p + 2], res.rgba[p + 3]];
-      if (g > r + 40 && a >= 80) sawGreen = true;
-      if (a > 0 && a <= 60) sawFeathered = true;
-      if (r > b + 40 && r > g + 40 && a >= 80) sawRed = true;
-    }
-    expect(sawGreen).toBe(true);
-    expect(sawFeathered).toBe(true);
-    expect(sawRed).toBe(true);
   });
 });

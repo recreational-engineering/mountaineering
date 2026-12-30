@@ -1,42 +1,48 @@
 :root {
-  --bg-chrome: rgba(248, 250, 252, 0.94);
-  --bg-glass: rgba(248, 250, 252, 0.9);
-  --bg-solid: #ffffff;
-  --bg-subtle: #f1f5f9;
-  --bg-hover: #e2e8f0;
+  color-scheme: dark;
 
-  --border: #cbd5e1;
-  --border-strong: #94a3b8;
+  --bg-chrome: #0f1114;
+  --bg-glass: #17191d;
+  --bg-solid: #1b1e23;
+  --bg-subtle: #22262c;
+  --bg-hover: #2b3037;
+  --bg-active: #383e47;
 
-  --ink: #0f172a;
-  --ink-2: #334155;
-  --ink-muted: #64748b;
+  --border: #2f343b;
+  --border-strong: #59616c;
 
-  --accent: #0369a1;
-  --accent-hover: #075985;
-  --accent-soft: #e0f2fe;
-  --accent-ink: #ffffff;
+  --ink: #f4f5f7;
+  --ink-2: #c3c8cf;
+  --ink-muted: #8f97a2;
 
-  --ok: #15803d;
-  --ok-soft: #dcfce7;
-  --warn: #b45309;
-  --warn-soft: #fef3c7;
-  --danger: #dc2626;
-  --danger-soft: #fee2e2;
+  --accent: #ffb82e;
+  --accent-hover: #ffc95c;
+  --accent-soft: #33290f;
+  --accent-ink: #14110a;
+  --track: #ff3ec8;
+
+  --ok: #4ade80;
+  --ok-soft: #12301e;
+  --warn: #fbbf24;
+  --warn-soft: #30260d;
+  --danger: #ff6b6b;
+  --danger-soft: #3a1618;
 
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --shadow-sm: 0 2px 8px -2px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 10px 28px -10px rgba(15, 23, 42, 0.24), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --shadow-sm: none;
+  --shadow-md: none;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
+  --radius-sm: 2px;
+  --radius-md: 2px;
+  --radius-lg: 2px;
 
-  --top-h: 44px;
-  --fav-h: 34px;
-  --bot-h: 42px;
+  --top-h: 40px;
+  --fav-h: 32px;
+  --bot-h: 44px;
+  --layers-w: 264px;
+  --drawer-w: 340px;
 
   --z-map: 0;
   --z-overlay: 15;
@@ -63,7 +69,7 @@ body {
   font-size: 13px;
   line-height: 1.4;
   color: var(--ink);
-  background: #dbe4ee;
+  background: #000;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   -webkit-touch-callout: none;
@@ -88,9 +94,10 @@ select {
 
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
 }
 
 .mono {

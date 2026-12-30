@@ -31,13 +31,13 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
     expect(buildLegendMarkup(['snow-quality'])).toContain('100 Fresh');
   });
 
-  it('renders a single unified cloud legend with Green (No clouds), Grey (3D < 4 km), and Red (> 4000 m)', () => {
+  it('renders a single unified cloud legend with Green (No cloud above), Grey (3D < 4 km), and Red (> 4000 m)', () => {
     const html = buildLegendMarkup(['cloud']);
     expect(html).toContain('Cloud Cover');
     expect(html).toContain('colorbar-cloud-modes');
     expect(html).toContain(CLOUD_CLEAR_GREEN_HEX);
     expect(html).toContain(CLOUD_HIGH_RED_HEX);
-    expect(html).toContain('No clouds');
+    expect(html).toContain('No cloud above');
     expect(html).toContain('3D &lt; 4 km');
     expect(html).toContain('&gt; 4000 m');
     expect(html).not.toContain('Pin');
@@ -46,7 +46,7 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
 
   it('retains the SLABS safety notice for avalanche-detail', () => {
     const html = buildLegendMarkup(['avalanche-detail']);
-    expect(html).toContain('green ≠ safe');
+    expect(html).toContain('Green ≠ safe');
     expect(html).not.toContain('View:');
   });
 });

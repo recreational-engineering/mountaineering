@@ -83,8 +83,8 @@ export async function initNativePlatform(): Promise<void> {
         // Ignore on unsupported runtimes
       }
       try {
-        // Capacitor Style.Light renders dark text for light backgrounds
-        await StatusBar.setStyle({ style: Style.Light });
+        // Capacitor Style.Dark renders light text for dark backgrounds
+        await StatusBar.setStyle({ style: Style.Dark });
       } catch {
         // Ignore on unsupported runtimes
       }

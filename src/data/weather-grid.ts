@@ -1,6 +1,5 @@
 import { ALPS_WEATHER_BBOX, formatLocalDate } from '../config/alps';
 import {
-  cloudOverlayToRgba,
   groundTempToRgba,
   precipitationToRgba,
   snowHeightToRgba,
@@ -27,14 +26,14 @@ import {
 import { recordOpenMeteoCalls, weightedCalls } from './open-meteo-budget';
 import { deriveSnowQualitySeries, snowQualityLabel } from './snow-quality';
 
-const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
+export const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
 const WEATHER_CACHE_KEY = 'mt_weather_cache_v2';
 const WEATHER_KV_BASE_KEY = 'weather:base:v2';
 const WEATHER_KV_REFINED_PREFIX = 'weather:refined:';
 const WEATHER_KV_PACK_PREFIX = 'weather:pack:';
 const MAX_PASSIVE_REFINED_KV = 10;
 
-function createTimeoutSignal(ms: number): { signal: AbortSignal; cleanup: () => void } {
+export function createTimeoutSignal(ms: number): { signal: AbortSignal; cleanup: () => void } {
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
     return { signal: AbortSignal.timeout(ms), cleanup: () => {} };
   }
@@ -79,7 +78,7 @@ const HOURLY_VARS = [
   'freezing_level_height',
 ].join(',');
 
-interface OpenMeteoResponse {
+export interface OpenMeteoResponse {
   latitude: number;
   longitude: number;
   elevation?: number;
@@ -146,7 +145,7 @@ interface SerializedGridPoint {
   fl: number[];
 }
 
-interface SerializedWeatherGrid {
+export interface SerializedWeatherGrid {
   v: 1;
   id: string;
   bbox: [number, number, number, number];
@@ -192,7 +191,7 @@ function toFloat32WithFallback(
   return out;
 }
 
-function normalizeGridPoint(
+export function normalizeGridPoint(
   raw: OpenMeteoResponse,
   fallbackLng: number,
   fallbackLat: number
@@ -248,7 +247,7 @@ function normalizeGridPoint(
   };
 }
 
-function buildCoords(
+export function buildCoords(
   bbox: [number, number, number, number],
   cols: number,
   rows: number
@@ -881,87 +880,6 @@ function renderGridToDataUrl(
   return canvas.toDataURL('image/png');
 }
 
-function renderCloudOverlayToDataUrl(
-  grid: WeatherGrid,
-  hourIdx: number,
-  width = 220,
-  height = 140
-): string {
-  if (typeof document === 'undefined') return '';
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-
-  const img = ctx.createImageData(width, height);
-  const data = img.data;
-
-  const count = grid.cols * grid.rows;
-  const totalGrid = new Float32Array(count);
-  const highGrid = new Float32Array(count);
-  const lowMidGrid = new Float32Array(count);
-
-  for (let i = 0; i < grid.points.length; i++) {
-    const profile = analyzePointCloudProfile(grid.points[i], hourIdx);
-    totalGrid[i] = profile.totalPct;
-    highGrid[i] = profile.highCloudAbove4000Pct;
-    lowMidGrid[i] = profile.lowMidCloudBelow4000Pct;
-  }
-
-  for (let py = 0; py < height; py++) {
-    const v = 1 - py / (height - 1);
-    const fyGrid = v * (grid.rows - 1);
-    const r0 = Math.floor(fyGrid);
-    const r1 = Math.min(grid.rows - 1, r0 + 1);
-    const fy = fyGrid - r0;
-
-    for (let px = 0; px < width; px++) {
-      const u = px / (width - 1);
-      const fxGrid = u * (grid.cols - 1);
-      const c0 = Math.floor(fxGrid);
-      const c1 = Math.min(grid.cols - 1, c0 + 1);
-      const fx = fxGrid - c0;
-
-      const i00 = r0 * grid.cols + c0;
-      const i10 = r0 * grid.cols + c1;
-      const i01 = r1 * grid.cols + c0;
-      const i11 = r1 * grid.cols + c1;
-
-      const w00 = (1 - fx) * (1 - fy);
-      const w10 = fx * (1 - fy);
-      const w01 = (1 - fx) * fy;
-      const w11 = fx * fy;
-
-      const total =
-        totalGrid[i00] * w00 +
-        totalGrid[i10] * w10 +
-        totalGrid[i01] * w01 +
-        totalGrid[i11] * w11;
-      const high =
-        highGrid[i00] * w00 +
-        highGrid[i10] * w10 +
-        highGrid[i01] * w01 +
-        highGrid[i11] * w11;
-      const lowMid =
-        lowMidGrid[i00] * w00 +
-        lowMidGrid[i10] * w10 +
-        lowMidGrid[i01] * w01 +
-        lowMidGrid[i11] * w11;
-
-      const rgba: Rgba = cloudOverlayToRgba(total, high, lowMid);
-      const offset = (py * width + px) * 4;
-      data[offset] = rgba[0];
-      data[offset + 1] = rgba[1];
-      data[offset + 2] = rgba[2];
-      data[offset + 3] = rgba[3];
-    }
-  }
-
-  ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL('image/png');
-}
-
 function buildOverlayFeatures(
   grid: WeatherGrid,
   hourIdx: number
@@ -1080,7 +998,7 @@ function roundArray(arr: Float32Array, decimals = 1): number[] {
   return out;
 }
 
-function serializeGrid(grid: WeatherGrid): SerializedWeatherGrid {
+export function serializeGrid(grid: WeatherGrid): SerializedWeatherGrid {
   return {
     v: 1,
     id: grid.id,
@@ -1123,7 +1041,7 @@ function serializeGrid(grid: WeatherGrid): SerializedWeatherGrid {
   };
 }
 
-function deserializeGrid(raw: SerializedWeatherGrid): WeatherGrid | null {
+export function deserializeGrid(raw: SerializedWeatherGrid): WeatherGrid | null {
   if (
     !raw ||
     raw.v !== 1 ||
@@ -1644,7 +1562,7 @@ export class WeatherService {
   }
 
   renderLayer(
-    layer: WeatherLayerId,
+    layer: Exclude<WeatherLayerId, 'cloud'>,
     hourIdx: number,
     gridOverride?: WeatherGrid | null
   ): RenderedWeatherOverlay | null {
@@ -1653,9 +1571,6 @@ export class WeatherService {
 
     let dataUrl = '';
     switch (layer) {
-      case 'cloud':
-        dataUrl = renderCloudOverlayToDataUrl(grid, hourIdx);
-        break;
       case 'wind':
         dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.windSpeedKmh, windSpeedToRgba);
         break;

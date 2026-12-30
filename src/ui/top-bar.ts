@@ -37,7 +37,7 @@ export class TopBar {
       </div>
 
       <nav class="top-tools" aria-label="Primary tools">
-        <button type="button" class="top-tool-btn active" id="tool-location-btn" title="Location mode">
+        <button type="button" class="top-tool-btn active" id="tool-location-btn" title="Location" aria-label="Location">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/>
             <circle cx="12" cy="10" r="3"/>
@@ -45,7 +45,7 @@ export class TopBar {
           <span>Location</span>
         </button>
 
-        <button type="button" class="top-tool-btn" id="tool-tour-btn" title="Tour mode">
+        <button type="button" class="top-tool-btn" id="tool-tour-btn" title="Tour" aria-label="Tour">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="5" cy="19" r="2.5"/>
             <circle cx="19" cy="5" r="2.5"/>
@@ -54,7 +54,7 @@ export class TopBar {
           <span>Tour</span>
         </button>
 
-        <button type="button" class="top-tool-btn" id="tool-settings-btn" title="Settings">
+        <button type="button" class="top-tool-btn" id="tool-settings-btn" title="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
@@ -62,7 +62,7 @@ export class TopBar {
           <span>Settings</span>
         </button>
 
-        <button type="button" class="top-tool-btn" id="tool-search-btn" title="Search peaks, huts, cities, and tours">
+        <button type="button" class="top-tool-btn" id="tool-search-btn" title="Search" aria-label="Search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="8"/>
             <path d="m21 21-4.3-4.3"/>
@@ -73,9 +73,9 @@ export class TopBar {
 
       <div class="top-spacer"></div>
 
-      <span class="offline-pill hidden" id="top-offline-pill" title="Offline — using downloaded &amp; cached on-device data">Offline</span>
+      <span class="offline-pill hidden" id="top-offline-pill" title="Using downloaded data">Offline</span>
 
-      <button type="button" class="top-tool-btn" id="top-video-btn" title="Record a video of the overlays over time" aria-label="Video" aria-pressed="false">
+      <button type="button" class="top-tool-btn" id="top-video-btn" title="Video" aria-label="Video" aria-pressed="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2" y="6" width="13" height="12" rx="2"/>
           <path d="m15 11 7-4v10l-7-4"/>
@@ -88,8 +88,8 @@ export class TopBar {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
           </svg>
-          <input type="text" id="unified-search-input" class="search-input" placeholder="Search peaks, huts, cities, or tours…" autocomplete="off" aria-label="Search locations and tours" />
-          <button type="button" class="icon-btn" id="unified-search-close" aria-label="Close search">&times;</button>
+          <input type="text" id="unified-search-input" class="search-input" placeholder="Peak, hut, city or tour" autocomplete="off" aria-label="Search locations and tours" />
+          <button type="button" class="icon-btn" id="unified-search-close" aria-label="Close search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
         </div>
         <ul class="search-results" id="unified-search-results" role="listbox"></ul>
       </div>
@@ -186,13 +186,13 @@ export class TopBar {
       this.renderResults(suggestions, callbacks);
     } catch {
       if (id !== this.reqId) return;
-      this.resultsEl.innerHTML = `<li style="padding:7px 8px;color:var(--ink-muted);font-size:11.5px">Search unavailable offline</li>`;
+      this.resultsEl.innerHTML = `<li class="search-empty">Search unavailable offline</li>`;
     }
   }
 
   private renderResults(suggestions: SearchSuggestion[], callbacks: TopBarCallbacks): void {
     if (suggestions.length === 0) {
-      this.resultsEl.innerHTML = `<li style="padding:7px 8px;color:var(--ink-muted);font-size:11.5px">No matching locations or tours</li>`;
+      this.resultsEl.innerHTML = `<li class="search-empty">No matches</li>`;
       return;
     }
 
@@ -204,13 +204,11 @@ export class TopBar {
       btn.type = 'button';
       btn.className = 'search-result-btn';
 
-      const eleStr = s.elevationM ? `${Math.round(s.elevationM)} m` : '';
       btn.innerHTML = `
-        <div style="min-width:0;flex:1">
-          <div style="font-weight:600;font-size:12px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(s.name)}</div>
-          <div style="font-size:10.5px;color:var(--ink-muted)">${escapeHtml(s.subtitle)}${eleStr ? ` · ${escapeHtml(eleStr)}` : ''}</div>
+        <div class="truncate">
+          <div class="search-result-name truncate">${escapeHtml(s.name)}</div>
+          <div class="search-result-sub truncate">${escapeHtml(s.subtitle)}</div>
         </div>
-        <span class="search-kind-badge ${escapeHtml(s.kind)}">${escapeHtml(s.kind)}</span>
       `;
       btn.addEventListener('click', () => {
         this.searchInput.value = s.name;

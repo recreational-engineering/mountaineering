@@ -52,11 +52,15 @@ function stopsToGradientCss(stops: ColorStop[], spacing: 'value' | 'even'): stri
 }
 
 // 1. Cloud Cover — Unified Single Mode:
-// - Green draped overlay: no clouds at any height
+// - Green draped overlay: open sky, i.e. no cloud vertically above that piece of ground
 // - Translucent grey 3D cloud models (rendered separately): clouds between ground and 4000 m
 // - Red draped overlay: clouds above 4000 m
-export const CLOUD_CLEAR_GREEN_RGBA: Rgba = [34, 197, 94, 118]; // #22c55e clear sky
-export const CLOUD_CLEAR_GREEN_HEX = '#22c55e';
+// Saturated and opaque on purpose: it must not be mistaken for forest or meadow on satellite images.
+// `cloud-overlay.ts` shades it with the relief, which a flat color this strong would hide.
+export const CLOUD_CLEAR_GREEN_RGBA: Rgba = [0, 230, 64, 255];
+export const CLOUD_CLEAR_GREEN_HEX = '#00e640';
+/** High cloud thinner than this counts as open sky, like the 3D clouds below 4000 m. */
+export const CLOUD_HIGH_MIN_PCT = 12;
 export const CLOUD_3D_GREY_HEX = '#94a3b8';
 export const CLOUD_HIGH_RED_HEX = '#ef4444';
 
@@ -76,45 +80,18 @@ export function cloudTotalToRgba(pct: number): Rgba {
 export const cloudCoverToRgba = cloudTotalToRgba;
 
 /**
- * Unified 2D draped cloud overlay color:
- * - High clouds (> 4000 m ASL) >= 8% -> RED overlay
- * - No clouds at any height (<= 5%, feathered to 12%) -> GREEN overlay
- * - Clouds only between ground and 4000 m -> transparent (rendered as 3D grey cloud models)
+ * Ground color of the cloud layer. Has no soft transition: a piece of ground is below a cloud or
+ * it is not.
+ * - High cloud (> 4000 m ASL) -> red
+ * - 3D cloud vertically above -> transparent
+ * - Neither -> green
  */
-export function cloudOverlayToRgba(
-  totalPct: number,
-  highAbove4000Pct: number,
-  lowMidBelow4000Pct: number
-): Rgba {
-  const total = Number.isFinite(totalPct) ? Math.max(0, Math.min(100, totalPct)) : 0;
-  const high = Number.isFinite(highAbove4000Pct) ? Math.max(0, Math.min(100, highAbove4000Pct)) : 0;
-  const lowMid = Number.isFinite(lowMidBelow4000Pct)
-    ? Math.max(0, Math.min(100, lowMidBelow4000Pct))
-    : 0;
-
-  if (high >= 8) {
-    const colorT = Math.min(1, Math.max(0, (high - 40) / 60));
-    const r = Math.round(239 + (220 - 239) * colorT);
-    const g = Math.round(68 + (38 - 68) * colorT);
-    const b = Math.round(68 + (38 - 68) * colorT);
-    const alpha =
-      high < 25
-        ? Math.round(((high - 8) / 17) * 95)
-        : Math.round(95 + ((high - 25) / 75) * 90);
-    return [r, g, b, alpha];
+export function cloudGroundRgba(below3dCloud: boolean, highCloudPct: number): Rgba {
+  if (highCloudPct >= CLOUD_HIGH_MIN_PCT) {
+    const t = Math.min(1, (highCloudPct - CLOUD_HIGH_MIN_PCT) / (100 - CLOUD_HIGH_MIN_PCT));
+    return [Math.round(239 - 19 * t), Math.round(68 - 30 * t), Math.round(68 - 30 * t), Math.round(110 + 75 * t)];
   }
-
-  const effectiveCloud = Math.max(total, high, lowMid);
-  if (effectiveCloud <= 5) {
-    return CLOUD_CLEAR_GREEN_RGBA;
-  }
-  if (effectiveCloud < 12) {
-    const t = (effectiveCloud - 5) / 7;
-    const alpha = Math.round(CLOUD_CLEAR_GREEN_RGBA[3] * (1 - t));
-    return [CLOUD_CLEAR_GREEN_RGBA[0], CLOUD_CLEAR_GREEN_RGBA[1], CLOUD_CLEAR_GREEN_RGBA[2], alpha];
-  }
-
-  return [0, 0, 0, 0];
+  return below3dCloud ? [0, 0, 0, 0] : CLOUD_CLEAR_GREEN_RGBA;
 }
 
 // 2. Wind Strength — green (weak) -> yellow -> orange -> red (strong)
@@ -312,8 +289,8 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     id: 'cloud',
     title: 'Cloud Cover',
     unit: '',
-    gradientCss: 'linear-gradient(90deg, #22c55e 0% 33%, #94a3b8 33% 67%, #ef4444 67% 100%)',
-    lowLabel: 'No clouds',
+    gradientCss: 'linear-gradient(90deg, #00e640 0% 33%, #94a3b8 33% 67%, #ef4444 67% 100%)',
+    lowLabel: 'No cloud above',
     midLabel: '3D < 4 km',
     highLabel: '> 4000 m',
   },

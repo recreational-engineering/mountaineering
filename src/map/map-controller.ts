@@ -17,9 +17,15 @@ import {
   OPENFREEMAP_GLYPHS_URL,
   OPENFREEMAP_VECTOR_URL,
   OPENSNOWMAP_PISTES_TILES,
+  SHEET_LAYOUT_QUERY,
   SWISS_BOUNDS,
   WAYMARKED_HIKING_TILES,
 } from '../config/alps';
+import {
+  CLOUD_TILE_MAX_ZOOM,
+  CLOUD_TILE_SIZE,
+  type CloudOverlayManager,
+} from '../data/cloud-overlay';
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
 import { SURFACE_MAX_ZOOM, SURFACE_TILE_SIZE } from '../data/surface-tile';
@@ -34,9 +40,9 @@ import type {
   LayerId,
   SeasonMode,
   TourWaypoint,
-  WeatherGrid,
   WeatherLayerId,
 } from '../types';
+import type { CloudField } from './cloud-3d-geometry';
 import { Cloud3DLayer } from './cloud-3d-layer';
 
 export interface MapControllerCallbacks {
@@ -125,6 +131,13 @@ function createHutIconCanvas(): HTMLCanvasElement {
   return c;
 }
 
+/** Greyscale and inverted, so the light topo sheets read as a dark map with light lettering. */
+const DARK_TOPO_PAINT = {
+  'raster-saturation': -1,
+  'raster-brightness-min': 0.92,
+  'raster-brightness-max': 0.04,
+};
+
 export class MapController {
   readonly map: MapLibreMap;
   private is3D = DEFAULT_VIEW.is3D;
@@ -137,6 +150,7 @@ export class MapController {
   private readyQueue: Array<() => void> = [];
   private readonly cloud3DLayer = new Cloud3DLayer();
   private desiredWeatherVersion = 1;
+  private cloudVersion: number;
   private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
   private slabsVersion = 1;
   private appliedSlabsVersion = 1;
@@ -145,6 +159,7 @@ export class MapController {
     container: HTMLElement,
     terrainProtocol: TerrainProtocolManager,
     weatherProtocol: WeatherProtocolManager,
+    cloudOverlay: CloudOverlayManager,
     initial: {
       lng: number;
       lat: number;
@@ -161,16 +176,18 @@ export class MapController {
     setWorkerUrl(workerUrl);
     terrainProtocol.register();
     weatherProtocol.register();
+    cloudOverlay.register();
     registerCachedTileProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
     this.desiredWeatherVersion = weatherProtocol.getVersion();
+    this.cloudVersion = cloudOverlay.getVersion();
     this.slabsVersion = terrainProtocol.getSlabsVersion();
     this.appliedSlabsVersion = this.slabsVersion;
 
     const weatherV = this.desiredWeatherVersion;
     this.appliedWeatherVersions = {
-      cloud: weatherV,
+      cloud: this.cloudVersion,
       wind: weatherV,
       temp: weatherV,
       precip: weatherV,
@@ -272,9 +289,9 @@ export class MapController {
         },
         'weather-cloud': {
           type: 'raster',
-          tiles: [`weather://v${weatherV}/cloud/{z}/{x}/{y}`],
-          tileSize: 512,
-          maxzoom: 13,
+          tiles: [`clouds://v${this.cloudVersion}/{z}/{x}/{y}`],
+          tileSize: CLOUD_TILE_SIZE,
+          maxzoom: CLOUD_TILE_MAX_ZOOM,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-wind': {
@@ -320,19 +337,21 @@ export class MapController {
         {
           id: 'bg',
           type: 'background',
-          paint: { 'background-color': '#dbe4ee' },
+          paint: { 'background-color': '#000000' },
         },
         {
           id: 'base-opentopomap',
           type: 'raster',
           source: 'opentopomap',
           layout: { visibility: initial.basemap === 'topo' ? 'visible' : 'none' },
+          paint: DARK_TOPO_PAINT,
         },
         {
           id: 'base-swisstopo-topo',
           type: 'raster',
           source: 'swisstopo-topo',
           layout: { visibility: initial.basemap === 'topo' ? 'visible' : 'none' },
+          paint: DARK_TOPO_PAINT,
         },
         {
           id: 'base-esri-satellite',
@@ -353,7 +372,7 @@ export class MapController {
           layout: { visibility: initial.hillshade ? 'visible' : 'none' },
           paint: {
             'hillshade-exaggeration': 0.34,
-            'hillshade-shadow-color': '#1e293b',
+            'hillshade-shadow-color': '#000000',
             'hillshade-highlight-color': '#ffffff',
             'hillshade-illumination-direction': 315,
           },
@@ -457,14 +476,14 @@ export class MapController {
           type: 'line',
           source: 'tour-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.92 },
+          paint: { 'line-color': '#000000', 'line-width': 6, 'line-opacity': 0.75 },
         },
         {
           id: 'tour-line-core',
           type: 'line',
           source: 'tour-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: { 'line-color': '#0369a1', 'line-width': 3.5, 'line-dasharray': [2, 1.2] },
+          paint: { 'line-color': '#ff3ec8', 'line-width': 3 },
         },
         // Peak Names when zooming in (both seasons, both basemaps)
         {
@@ -485,8 +504,8 @@ export class MapController {
             'text-padding': 4,
           },
           paint: {
-            'text-color': '#0f172a',
-            'text-halo-color': 'rgba(255, 255, 255, 0.92)',
+            'text-color': '#ffffff',
+            'text-halo-color': 'rgba(0, 0, 0, 0.85)',
             'text-halo-width': 1.8,
           },
         },
@@ -515,8 +534,8 @@ export class MapController {
             'text-anchor': 'top',
           },
           paint: {
-            'text-color': '#78350f',
-            'text-halo-color': 'rgba(255, 255, 255, 0.94)',
+            'text-color': '#ffd27a',
+            'text-halo-color': 'rgba(0, 0, 0, 0.85)',
             'text-halo-width': 1.8,
           },
         },
@@ -533,8 +552,8 @@ export class MapController {
             'text-allow-overlap': false,
           },
           paint: {
-            'text-color': '#14532d',
-            'text-halo-color': 'rgba(255,255,255,0.92)',
+            'text-color': '#ffffff',
+            'text-halo-color': 'rgba(0, 0, 0, 0.85)',
             'text-halo-width': 1.6,
           },
         },
@@ -757,11 +776,14 @@ export class MapController {
   }
 
   private syncWeatherSourceVersion(layer: WeatherLayerId): void {
-    const targetVersion = this.desiredWeatherVersion;
+    const isCloud = layer === 'cloud';
+    const targetVersion = isCloud ? this.cloudVersion : this.desiredWeatherVersion;
     if (this.appliedWeatherVersions[layer] === targetVersion) return;
     if (
       this.reloadRasterSource(`weather-${layer}`, [
-        `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
+        isCloud
+          ? `clouds://v${targetVersion}/{z}/{x}/{y}`
+          : `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
       ])
     ) {
       this.appliedWeatherVersions[layer] = targetVersion;
@@ -878,12 +900,11 @@ export class MapController {
     });
   }
 
-  setCloud3DData(
-    baseGrid: WeatherGrid | null,
-    refinedGrid: WeatherGrid | null,
-    hourIdx: number
-  ): void {
-    this.cloud3DLayer.setWeatherData(baseGrid, refinedGrid, hourIdx);
+  /** Shows the clouds and the ground overlay of the same field. Repeating a version is a no-op. */
+  setCloudField(field: CloudField, version: number): void {
+    this.cloudVersion = version;
+    this.cloud3DLayer.setField(field);
+    this.whenReady(() => this.syncWeatherSourceVersion('cloud'));
   }
 
   setSnowLabels(fc: GeoJsonFeatureCollection): void {
@@ -910,7 +931,7 @@ export class MapController {
     if (!this.pinMarker) {
       const el = document.createElement('div');
       el.className = 'pin-marker';
-      this.pinMarker = new Marker({ element: el, anchor: 'bottom' })
+      this.pinMarker = new Marker({ element: el, anchor: 'center' })
         .setLngLat([lng, lat])
         .addTo(this.map);
     } else {
@@ -985,6 +1006,14 @@ export class MapController {
     );
   }
 
+  /** Keeps a fitted tour clear of the open tour panel. */
+  private panelPadding() {
+    const { clientHeight } = this.map.getContainer();
+    return window.matchMedia(SHEET_LAYOUT_QUERY).matches
+      ? { top: 50, left: 40, right: 40, bottom: clientHeight * 0.52 + 70 }
+      : { top: 70, left: 70, right: 410, bottom: 70 };
+  }
+
   fitTour(waypoints: TourWaypoint[]): void {
     if (waypoints.length === 0) return;
     if (waypoints.length === 1) {
@@ -998,7 +1027,7 @@ export class MapController {
         [Math.min(...lngs), Math.min(...lats)],
         [Math.max(...lngs), Math.max(...lats)],
       ],
-      { padding: 70, duration: 800, maxZoom: 14 }
+      { padding: this.panelPadding(), duration: 800, maxZoom: 14 }
     );
   }
 
