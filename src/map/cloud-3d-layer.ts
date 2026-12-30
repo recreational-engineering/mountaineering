@@ -1,16 +1,22 @@
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl';
-import type { WeatherGrid } from '../types';
 import {
-  buildCloud3DMesh,
-  CLOUD_VERTEX_STRIDE_FLOATS,
-  type Cloud3DMeshData,
+  PUFF_INSTANCE_STRIDE_FLOATS,
+  PUFF_TEMPLATE,
+  PUFF_VERTEX_STRIDE_FLOATS,
+  type CloudBlock,
+  type CloudField,
 } from './cloud-3d-geometry';
+
+/** Below this zoom a whole cloud is only a few pixels wide, so fewer triangles look the same. */
+const FAR_DETAIL_BELOW_ZOOM = 9;
 
 const VERTEX_SHADER_SRC = `
 precision highp float;
-attribute vec3 a_pos;
+attribute vec3 a_shape;       // PUFF_TEMPLATE: x, y, h
 attribute vec3 a_normal;
-attribute vec2 a_meta;
+attribute vec4 a_center_radius; // cx, cy, rx, ry
+attribute vec4 a_z_rot;         // base z, top z, cos, sin
+attribute vec3 a_look;          // deck height at base, at top, density
 
 uniform mat4 u_matrix;
 uniform float u_z_scale;
@@ -18,11 +24,16 @@ uniform float u_z_scale;
 varying vec3 v_normal;
 varying vec2 v_meta;
 
+vec2 rotate(vec2 p) {
+  return vec2(p.x * a_z_rot.z - p.y * a_z_rot.w, p.x * a_z_rot.w + p.y * a_z_rot.z);
+}
+
 void main() {
-  vec3 pos = vec3(a_pos.xy, a_pos.z * u_z_scale);
-  gl_Position = u_matrix * vec4(pos, 1.0);
-  v_normal = a_normal;
-  v_meta = a_meta;
+  vec2 xy = a_center_radius.xy + rotate(a_shape.xy) * a_center_radius.zw;
+  float z = mix(a_z_rot.x, a_z_rot.y, a_shape.z);
+  gl_Position = u_matrix * vec4(xy, z * u_z_scale, 1.0);
+  v_normal = vec3(rotate(a_normal.xy), a_normal.z);
+  v_meta = vec2(mix(a_look.x, a_look.y, a_shape.z), a_look.z);
 }
 `;
 
@@ -63,14 +74,8 @@ void main() {
 }
 `;
 
-interface GpuChunk {
-  vbo: WebGLBuffer;
-  ibo: WebGLBuffer;
-  indexCount: number;
-}
-
 function compileShader(
-  gl: WebGLRenderingContext | WebGL2RenderingContext,
+  gl: WebGL2RenderingContext,
   type: number,
   src: string
 ): WebGLShader | null {
@@ -87,7 +92,7 @@ function compileShader(
 }
 
 function createProgram(
-  gl: WebGLRenderingContext | WebGL2RenderingContext
+  gl: WebGL2RenderingContext
 ): WebGLProgram | null {
   const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
   const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
@@ -135,6 +140,53 @@ function buildRtcMatrix(
   return out;
 }
 
+/** False only when the whole block lies outside one side of the view. */
+export function isBlockInView(
+  block: CloudBlock,
+  matrix: ArrayLike<number>,
+  zScale: number
+): boolean {
+  let left = 0;
+  let right = 0;
+  let below = 0;
+  let above = 0;
+  let behind = 0;
+  for (let i = 0; i < 8; i++) {
+    const x = i & 1 ? block.maxX : block.minX;
+    const y = i & 2 ? block.maxY : block.minY;
+    const z = i & 4 ? block.maxZ * zScale : 0;
+    const cx = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
+    const cy = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
+    const cw = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
+    if (cx < -cw) left++;
+    if (cx > cw) right++;
+    if (cy < -cw) below++;
+    if (cy > cw) above++;
+    if (cw <= 0) behind++;
+  }
+  return left < 8 && right < 8 && below < 8 && above < 8 && behind < 8;
+}
+
+/** [attribute, components, offset in floats] */
+type AttributeSpec = readonly [name: string, size: number, offset: number];
+const SHAPE_ATTRIBUTES: readonly AttributeSpec[] = [
+  ['a_shape', 3, 0],
+  ['a_normal', 3, 3],
+];
+const INSTANCE_ATTRIBUTES: readonly AttributeSpec[] = [
+  ['a_center_radius', 4, 0],
+  ['a_z_rot', 4, 4],
+  ['a_look', 3, 8],
+];
+const UNIFORMS = ['u_matrix', 'u_z_scale', 'u_opacity', 'u_depth_only'] as const;
+
+interface GpuBuffers {
+  shape: WebGLBuffer;
+  indicesNear: WebGLBuffer;
+  indicesFar: WebGLBuffer;
+  instances: WebGLBuffer;
+}
+
 export class Cloud3DLayer implements CustomLayerInterface {
   readonly id = 'layer-cloud-3d';
   readonly type = 'custom' as const;
@@ -142,33 +194,22 @@ export class Cloud3DLayer implements CustomLayerInterface {
 
   private map: MapLibreMap | null = null;
   private program: WebGLProgram | null = null;
-  private aPos = -1;
-  private aNormal = -1;
-  private aMeta = -1;
-  private uMatrix: WebGLUniformLocation | null = null;
-  private uZScale: WebGLUniformLocation | null = null;
-  private uOpacity: WebGLUniformLocation | null = null;
-  private uDepthOnly: WebGLUniformLocation | null = null;
-
-  private gpuChunks: GpuChunk[] = [];
-  private meshData: Cloud3DMeshData | null = null;
-  private meshDirty = false;
+  private locations = new Map<string, number>();
+  private uniforms = {} as Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>;
+  private buffers: GpuBuffers | null = null;
+  private field: CloudField | null = null;
+  private fieldDirty = false;
   private visible = false;
   private opacity = 0.85;
   private readonly rtcMatrix = new Float32Array(16);
 
-  private lastBaseGrid: WeatherGrid | null = null;
-  private lastRefinedGrid: WeatherGrid | null = null;
-  private lastHourIdx = -1;
-
   private onContextLostBound = () => {
     this.program = null;
-    this.gpuChunks = [];
-    this.meshDirty = this.meshData !== null;
+    this.buffers = null;
+    this.fieldDirty = true;
   };
 
   private onContextRestoredBound = () => {
-    this.meshDirty = this.meshData !== null;
     this.map?.triggerRepaint();
   };
 
@@ -185,42 +226,29 @@ export class Cloud3DLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
-  setWeatherData(
-    baseGrid: WeatherGrid | null,
-    refinedGrid: WeatherGrid | null,
-    hourIdx: number
-  ): void {
-    if (
-      this.lastBaseGrid === baseGrid &&
-      this.lastRefinedGrid === refinedGrid &&
-      this.lastHourIdx === hourIdx
-    ) {
-      return;
-    }
-    this.lastBaseGrid = baseGrid;
-    this.lastRefinedGrid = refinedGrid;
-    this.lastHourIdx = hourIdx;
-
-    this.meshData = buildCloud3DMesh(baseGrid, refinedGrid, hourIdx);
-    this.meshDirty = true;
-    if (this.visible) {
-      this.map?.triggerRepaint();
-    }
+  setField(field: CloudField): void {
+    if (this.field === field) return;
+    this.field = field;
+    this.fieldDirty = true;
+    this.map?.triggerRepaint();
   }
 
-  onAdd(map: MapLibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext): void {
+  onAdd(map: MapLibreMap, gl: WebGL2RenderingContext): void {
     this.map = map;
-    this.initProgram(gl);
+    this.initGpu(gl);
     const canvas = map.getCanvas();
     canvas.addEventListener('webglcontextlost', this.onContextLostBound);
     canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound);
   }
 
-  onRemove(map: MapLibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext): void {
+  onRemove(map: MapLibreMap, gl: WebGL2RenderingContext): void {
     const canvas = map.getCanvas();
     canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
     canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
-    this.disposeBuffers(gl);
+    if (this.buffers) {
+      for (const buffer of Object.values(this.buffers)) gl.deleteBuffer(buffer);
+      this.buffers = null;
+    }
     if (this.program) {
       gl.deleteProgram(this.program);
       this.program = null;
@@ -228,104 +256,105 @@ export class Cloud3DLayer implements CustomLayerInterface {
     this.map = null;
   }
 
-  private initProgram(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
-    if (this.program) return true;
-    const prog = createProgram(gl);
-    if (!prog) return false;
-    this.program = prog;
-    this.aPos = gl.getAttribLocation(prog, 'a_pos');
-    this.aNormal = gl.getAttribLocation(prog, 'a_normal');
-    this.aMeta = gl.getAttribLocation(prog, 'a_meta');
-    this.uMatrix = gl.getUniformLocation(prog, 'u_matrix');
-    this.uZScale = gl.getUniformLocation(prog, 'u_z_scale');
-    this.uOpacity = gl.getUniformLocation(prog, 'u_opacity');
-    this.uDepthOnly = gl.getUniformLocation(prog, 'u_depth_only');
+  private initGpu(gl: WebGL2RenderingContext): boolean {
+    if (this.program && this.buffers) return true;
+    this.program ??= createProgram(gl);
+    if (!this.program) return false;
+    const program = this.program;
+    for (const [name] of [...SHAPE_ATTRIBUTES, ...INSTANCE_ATTRIBUTES]) {
+      this.locations.set(name, gl.getAttribLocation(program, name));
+    }
+    for (const name of UNIFORMS) this.uniforms[name] = gl.getUniformLocation(program, name);
+
+    const shape = gl.createBuffer();
+    const indicesNear = gl.createBuffer();
+    const indicesFar = gl.createBuffer();
+    const instances = gl.createBuffer();
+    if (!shape || !indicesNear || !indicesFar || !instances) return false;
+
+    gl.bindVertexArray(null); // Never mutate a MapLibre VAO
+    gl.bindBuffer(gl.ARRAY_BUFFER, shape);
+    gl.bufferData(gl.ARRAY_BUFFER, PUFF_TEMPLATE.vertices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indicesNear);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, PUFF_TEMPLATE.indicesNear, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indicesFar);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, PUFF_TEMPLATE.indicesFar, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.buffers = { shape, indicesNear, indicesFar, instances };
+    this.fieldDirty = true;
     return true;
   }
 
-  private disposeBuffers(gl: WebGLRenderingContext | WebGL2RenderingContext): void {
-    for (const chunk of this.gpuChunks) {
-      gl.deleteBuffer(chunk.vbo);
-      gl.deleteBuffer(chunk.ibo);
-    }
-    this.gpuChunks = [];
-  }
+  render(gl: WebGL2RenderingContext, options: CustomRenderMethodInput): void {
+    const field = this.field;
+    if (!this.visible || this.opacity <= 0.01 || !field || field.puffCount === 0) return;
+    if (!this.initGpu(gl) || !this.program || !this.buffers) return;
 
-  private uploadMesh(gl: WebGLRenderingContext | WebGL2RenderingContext): void {
-    this.disposeBuffers(gl);
-    this.meshDirty = false;
-    if (!this.meshData || this.meshData.chunks.length === 0) return;
+    // Unbind any active VAO so MapLibre's internal VAOs are never mutated
+    gl.bindVertexArray(null);
 
-    for (const chunk of this.meshData.chunks) {
-      const vbo = gl.createBuffer();
-      const ibo = gl.createBuffer();
-      if (!vbo || !ibo) {
-        if (vbo) gl.deleteBuffer(vbo);
-        if (ibo) gl.deleteBuffer(ibo);
-        continue;
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, chunk.vertices, gl.STATIC_DRAW);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, chunk.indices, gl.STATIC_DRAW);
-      this.gpuChunks.push({ vbo, ibo, indexCount: chunk.indexCount });
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
-  }
-
-  render(
-    gl: WebGLRenderingContext | WebGL2RenderingContext,
-    options: CustomRenderMethodInput
-  ): void {
-    if (!this.visible || this.opacity <= 0.01) return;
-    if (!this.meshData || this.meshData.chunks.length === 0) return;
-
-    if (!this.initProgram(gl) || !this.program) return;
-
-    // Unbind any active WebGL2 VAO so MapLibre's internal VAOs are never mutated
-    if ('bindVertexArray' in gl && typeof gl.bindVertexArray === 'function') {
-      gl.bindVertexArray(null);
+    if (this.fieldDirty) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.instances);
+      gl.bufferData(gl.ARRAY_BUFFER, field.instances, gl.STATIC_DRAW);
+      this.fieldDirty = false;
     }
 
-    if (this.meshDirty) {
-      this.uploadMesh(gl);
-    }
-    if (this.gpuChunks.length === 0) return;
+    buildRtcMatrix(
+      options.defaultProjectionData.mainMatrix,
+      field.originX,
+      field.originY,
+      this.rtcMatrix
+    );
+    const zScale = this.map?.getTerrain()?.exaggeration ?? 1.0;
+    const blocks = field.blocks.filter((b) => isBlockInView(b, this.rtcMatrix, zScale));
+    if (blocks.length === 0) return;
 
-    const mainMatrix = options.defaultProjectionData.mainMatrix;
-    buildRtcMatrix(mainMatrix, this.meshData.originX, this.meshData.originY, this.rtcMatrix);
-
-    const terrainExaggeration = this.map?.getTerrain()?.exaggeration ?? 1.0;
-    const strideBytes = CLOUD_VERTEX_STRIDE_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+    const far = (this.map?.getZoom() ?? 0) < FAR_DETAIL_BELOW_ZOOM;
+    const indexCount = (far ? PUFF_TEMPLATE.indicesFar : PUFF_TEMPLATE.indicesNear).length;
 
     gl.useProgram(this.program);
-    gl.uniformMatrix4fv(this.uMatrix, false, this.rtcMatrix);
-    gl.uniform1f(this.uZScale, terrainExaggeration);
-    gl.uniform1f(this.uOpacity, this.opacity);
+    gl.uniformMatrix4fv(this.uniforms.u_matrix, false, this.rtcMatrix);
+    gl.uniform1f(this.uniforms.u_z_scale, zScale);
+    gl.uniform1f(this.uniforms.u_opacity, this.opacity);
 
     gl.enable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
 
-    const drawAllChunks = () => {
-      for (const chunk of this.gpuChunks) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, chunk.vbo);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, chunk.ibo);
+    const bindAttributes = (
+      attributes: readonly AttributeSpec[],
+      strideFloats: number,
+      divisor: number,
+      firstRecord: number
+    ) => {
+      for (const [name, size, offset] of attributes) {
+        const loc = this.locations.get(name) ?? -1;
+        if (loc < 0) continue;
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(
+          loc,
+          size,
+          gl.FLOAT,
+          false,
+          strideFloats * 4,
+          (firstRecord * strideFloats + offset) * 4
+        );
+        gl.vertexAttribDivisor(loc, divisor);
+      }
+    };
 
-        if (this.aPos >= 0) {
-          gl.enableVertexAttribArray(this.aPos);
-          gl.vertexAttribPointer(this.aPos, 3, gl.FLOAT, false, strideBytes, 0);
-        }
-        if (this.aNormal >= 0) {
-          gl.enableVertexAttribArray(this.aNormal);
-          gl.vertexAttribPointer(this.aNormal, 3, gl.FLOAT, false, strideBytes, 3 * 4);
-        }
-        if (this.aMeta >= 0) {
-          gl.enableVertexAttribArray(this.aMeta);
-          gl.vertexAttribPointer(this.aMeta, 2, gl.FLOAT, false, strideBytes, 6 * 4);
-        }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.shape);
+    bindAttributes(SHAPE_ATTRIBUTES, PUFF_VERTEX_STRIDE_FLOATS, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.instances);
+    gl.bindBuffer(
+      gl.ELEMENT_ARRAY_BUFFER,
+      far ? this.buffers.indicesFar : this.buffers.indicesNear
+    );
 
-        gl.drawElements(gl.TRIANGLES, chunk.indexCount, gl.UNSIGNED_SHORT, 0);
+    const drawBlocks = () => {
+      for (const block of blocks) {
+        bindAttributes(INSTANCE_ATTRIBUTES, PUFF_INSTANCE_STRIDE_FLOATS, 1, block.start);
+        gl.drawElementsInstanced(gl.TRIANGLES, indexCount, gl.UNSIGNED_SHORT, 0, block.count);
       }
     };
 
@@ -333,24 +362,24 @@ export class Cloud3DLayer implements CustomLayerInterface {
     gl.colorMask(false, false, false, false);
     gl.depthMask(true);
     gl.depthFunc(gl.LEQUAL);
-    gl.uniform1f(this.uDepthOnly, 1.0);
-    drawAllChunks();
+    gl.uniform1f(this.uniforms.u_depth_only, 1.0);
+    drawBlocks();
 
     // Pass 2: Translucent sunlit grey cloud surfaces against prepass depth
     gl.colorMask(true, true, true, true);
     gl.depthMask(false);
-    gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.uniform1f(this.uDepthOnly, 0.0);
-    drawAllChunks();
+    gl.uniform1f(this.uniforms.u_depth_only, 0.0);
+    drawBlocks();
 
     // Cleanly restore WebGL state for MapLibre's subsequent symbol layers
     gl.depthMask(true);
-    gl.depthFunc(gl.LEQUAL);
-    if (this.aPos >= 0) gl.disableVertexAttribArray(this.aPos);
-    if (this.aNormal >= 0) gl.disableVertexAttribArray(this.aNormal);
-    if (this.aMeta >= 0) gl.disableVertexAttribArray(this.aMeta);
+    for (const loc of this.locations.values()) {
+      if (loc < 0) continue;
+      gl.vertexAttribDivisor(loc, 0);
+      gl.disableVertexAttribArray(loc);
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
   }
