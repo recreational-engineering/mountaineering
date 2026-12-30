@@ -7,6 +7,10 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: ['', '1']
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,11 +36,10 @@ jobs:
         run: npm run build
 
       - name: Install the test browser
-        run: npx playwright install --with-deps --only-shell chromium
+        run: npx playwright install --with-deps chromium
 
       - name: Use a downloaded area without internet
         env:
-          DEBUG: pw:browser
-        run: |
-          (while sleep 5; do free -m | sed -n 2p; ps -eo rss,args --sort=-rss | grep -E 'type=(renderer|gpu)' | grep -v grep | head -4 | cut -c1-9; done) &
-          npm run test:offline -- --project=desktop -g 'downloads the area'
+          DEBUG: ${{ matrix.shell && 'pw:browser,pw:api' || '' }}
+          SHELL_ONLY: ${{ matrix.shell }}
+        run: npm run test:offline -- --project=desktop
