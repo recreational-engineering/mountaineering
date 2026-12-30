@@ -32,6 +32,14 @@ import {
   saveSettings,
   upsertTour,
 } from './data/storage';
+import {
+  focusBbox,
+  isSurfaceLayer,
+  levelForView,
+  levelSpacingKm,
+  SURFACE_LAYERS,
+  SurfaceWeatherStore,
+} from './data/surface-weather';
 import { TerrainProtocolManager } from './data/terrain-protocol';
 import { WeatherService } from './data/weather-grid';
 import { WeatherProtocolManager } from './data/weather-protocol';
@@ -63,7 +71,7 @@ import type {
   TourWaypoint,
   WeatherLayerId,
 } from './types';
-import { BottomBar } from './ui/bottom-bar';
+import { BottomBar, type LegendRanges } from './ui/bottom-bar';
 import { FavoritesBar } from './ui/favorites-bar';
 import { InspectorCard } from './ui/inspector-card';
 import { LayerCard } from './ui/layer-card';
@@ -80,6 +88,9 @@ const WEATHER_LAYERS: WeatherLayerId[] = [
   'snow-height',
   'snow-quality',
 ];
+
+/** Layers drawn from the base and refined grids; the rest use the surface store. */
+const GRID_LAYERS = WEATHER_LAYERS.filter((id) => !isSurfaceLayer(id));
 
 function isWeatherLayer(id: LayerId): id is WeatherLayerId {
   return (WEATHER_LAYERS as string[]).includes(id);
@@ -117,9 +128,9 @@ function bootstrap(): void {
 
   const layers: Record<LayerId, LayerState> = {
     cloud: { visible: initialLayerSet.has('cloud'), opacity: 0.65, status: 'idle' },
-    wind: { visible: initialLayerSet.has('wind'), opacity: 0.58, status: 'idle' },
-    temp: { visible: initialLayerSet.has('temp'), opacity: 0.55, status: 'idle' },
-    precip: { visible: initialLayerSet.has('precip'), opacity: 0.62, status: 'idle' },
+    wind: { visible: initialLayerSet.has('wind'), opacity: 0.72, status: 'idle' },
+    temp: { visible: initialLayerSet.has('temp'), opacity: 0.72, status: 'idle' },
+    precip: { visible: initialLayerSet.has('precip'), opacity: 0.72, status: 'idle' },
     'avalanche-detail': {
       visible: season === 'winter' && initialLayerSet.has('avalanche-detail'),
       opacity: 0.72,
@@ -184,7 +195,8 @@ function bootstrap(): void {
   const weatherService = new WeatherService();
   const avalancheService = new AvalancheService();
   const terrainProtocol = new TerrainProtocolManager(demCache);
-  const weatherProtocol = new WeatherProtocolManager();
+  const surfaceStore = new SurfaceWeatherStore();
+  const weatherProtocol = new WeatherProtocolManager(surfaceStore, demCache);
   let scheduleRefreshTimer: number | null = null;
   let persistUrlTimer: number | null = null;
 
@@ -195,6 +207,10 @@ function bootstrap(): void {
     (Object.keys(layers) as LayerId[]).filter((id) => layers[id].visible);
 
   const anyWeatherVisible = (): boolean => WEATHER_LAYERS.some((w) => layers[w].visible);
+  const anyGridLayerVisible = (): boolean => GRID_LAYERS.some((w) => layers[w].visible);
+  const visibleSurfaceLayers = () => SURFACE_LAYERS.filter((w) => layers[w].visible);
+  const getSurfaceTime = (): string =>
+    `${selectedDate}T${String(selectedHour).padStart(2, '0')}:00`;
 
   const persistUrl = () => {
     if (persistUrlTimer !== null) window.clearTimeout(persistUrlTimer);
@@ -214,7 +230,13 @@ function bootstrap(): void {
   };
 
   const syncLegends = () => {
-    bottomBar.renderLegends(getActiveLayerIds());
+    const ranges: LegendRanges = {};
+    const bbox = mapController.getViewportBbox();
+    for (const id of visibleSurfaceLayers()) {
+      const range = weatherProtocol.getSurfaceRange(id, bbox, mapController.map.getZoom());
+      if (range) ranges[id] = range;
+    }
+    bottomBar.renderLegends(getActiveLayerIds(), ranges);
   };
 
   const pushSlabsWorkerState = () => {
@@ -229,18 +251,69 @@ function bootstrap(): void {
     mapController.refreshSlabsSource(version, layers['avalanche-detail'].visible);
   };
 
+  const renderSurfaceLayers = () => {
+    const visible = visibleSurfaceLayers();
+    if (visible.length === 0 || surfaceStore.size === 0) return;
+    const version = weatherProtocol.updateSurfaceState(getSurfaceTime());
+    mapController.refreshWeatherSources(version, visible);
+    mapController.setWindArrows(
+      surfaceStore.windArrows(mapController.getViewportBbox(), getSurfaceTime())
+    );
+    syncLegends();
+  };
+
+  let surfaceRetryTimer: number | null = null;
+
+  /** Loads forecast points for the current view and redraws only if something arrived. */
+  const ensureSurfaceLoaded = async () => {
+    const visible = visibleSurfaceLayers();
+    if (visible.length === 0) return;
+    if (surfaceRetryTimer !== null) window.clearTimeout(surfaceRetryTimer);
+    surfaceRetryTimer = null;
+
+    const setStatus = (status: LayerState['status'], detail?: string) => {
+      for (const id of SURFACE_LAYERS) {
+        layers[id].status = status;
+        layers[id].detail = detail;
+      }
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+    };
+    if (surfaceStore.size === 0) setStatus('loading');
+
+    const bbox = mapController.getViewportBbox();
+    const center = mapController.map.getCenter();
+    const zoom = mapController.map.getZoom();
+    try {
+      const res = await surfaceStore.ensureView(bbox, [center.lng, center.lat], zoom);
+      renderSurfaceLayers();
+      const level = levelForView(focusBbox(bbox, [center.lng, center.lat], zoom));
+      const km = levelSpacingKm(level);
+      if (res.complete) {
+        setStatus('live', `Live · ${km < 10 ? km.toFixed(1) : Math.round(km)} km grid`);
+      } else if (res.retryInMs !== null) {
+        setStatus(surfaceStore.size > 0 ? 'live' : 'loading', 'Loading detail…');
+        surfaceRetryTimer = window.setTimeout(() => void ensureSurfaceLoaded(), res.retryInMs);
+      } else {
+        setStatus(surfaceStore.size > 0 ? 'cached' : 'error', 'Offline');
+      }
+    } catch {
+      setStatus('error', 'Offline');
+    }
+  };
+
   const renderWeatherLayers = () => {
+    renderSurfaceLayers();
     const baseGrid = weatherService.getBaseGrid();
     const refinedGrid = weatherService.getRefinedGrid();
     if (!baseGrid && !refinedGrid) return;
     const hourIdx = getCurrentHourIdx();
 
     const version = weatherProtocol.updateState(baseGrid, refinedGrid, hourIdx);
-    const visibleWeather = WEATHER_LAYERS.filter((w) => layers[w].visible);
+    const visibleWeather = GRID_LAYERS.filter((w) => layers[w].visible);
     mapController.refreshWeatherSources(version, visibleWeather);
     mapController.setCloud3DData(baseGrid, refinedGrid, hourIdx);
-    mapController.setWeatherVectors(
-      weatherService.getOverlayVectors(hourIdx, mapController.getViewportBbox())
+    mapController.setSnowLabels(
+      weatherService.getOverlayVectors(hourIdx, mapController.getViewportBbox()).snowLabels
     );
     syncLegends();
   };
@@ -255,12 +328,12 @@ function bootstrap(): void {
     const targetZoom = zoom ?? mapController.map.getZoom();
 
     if (weatherService.getActiveGrid()) {
-      mapController.setWeatherVectors(
-        weatherService.getOverlayVectors(getCurrentHourIdx(), targetBbox)
+      mapController.setSnowLabels(
+        weatherService.getOverlayVectors(getCurrentHourIdx(), targetBbox).snowLabels
       );
     }
 
-    if (targetZoom < 9 || !anyWeatherVisible()) return;
+    if (targetZoom < 9 || !anyGridLayerVisible()) return;
     if (!weatherService.needsRefinedGrid(targetBbox, targetZoom)) return;
 
     const seq = ++refinedRequestSeq;
@@ -280,7 +353,8 @@ function bootstrap(): void {
   };
 
   const ensureWeatherLoaded = async (trigger?: WeatherLayerId, forceRefresh = false) => {
-    for (const w of WEATHER_LAYERS) {
+    void ensureSurfaceLoaded();
+    for (const w of GRID_LAYERS) {
       if (w === trigger || layers[w].visible) {
         if (forceRefresh || layers[w].status === 'idle') layers[w].status = 'loading';
       }
@@ -297,7 +371,7 @@ function bootstrap(): void {
       }
       bottomBar.setSchedule(dates, selectedDate, selectedHour);
 
-      for (const w of WEATHER_LAYERS) {
+      for (const w of GRID_LAYERS) {
         layers[w].status = grid.isCached ? 'cached' : 'live';
         layers[w].detail = grid.isCached ? 'Cached' : 'Live';
       }
@@ -309,11 +383,11 @@ function bootstrap(): void {
       if (mode === 'tour' && !settingsOpen) {
         renderTourPanel();
       }
-      if (anyWeatherVisible() && mapController.map.getZoom() >= 9) {
+      if (anyGridLayerVisible() && mapController.map.getZoom() >= 9) {
         void maybeLoadRefinedWeather();
       }
     } catch {
-      for (const w of WEATHER_LAYERS) {
+      for (const w of GRID_LAYERS) {
         if (layers[w].status === 'loading') {
           layers[w].status = 'error';
           layers[w].detail = 'Offline';
@@ -569,7 +643,13 @@ function bootstrap(): void {
       season,
       includeBothBasemaps: opts.includeBothBasemaps,
       onProgress: report,
-      prefetchWeather: () => weatherService.prefetchAreaWeather(opts.bbox, opts.id),
+      prefetchWeather: async () => {
+        const [grid, surface] = await Promise.all([
+          weatherService.prefetchAreaWeather(opts.bbox, opts.id),
+          surfaceStore.prefetchPack(opts.bbox, opts.id).catch(() => false),
+        ]);
+        return grid && surface;
+      },
       prefetchAvalanche: async () => {
         if (season !== 'winter') return false;
         try {
@@ -712,6 +792,10 @@ function bootstrap(): void {
       },
       onViewportSettle: (bbox, zoom) => {
         void maybeLoadRefinedWeather(bbox, zoom);
+        void ensureSurfaceLoaded();
+      },
+      onIdle: () => {
+        if (visibleSurfaceLayers().length > 0) syncLegends();
       },
     }
   );
@@ -838,7 +922,12 @@ function bootstrap(): void {
       mapController.setLayerVisibility(id, visible, settings.windArrows);
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
-      if (visible && isWeatherLayer(id)) {
+      if (visible && isSurfaceLayer(id)) {
+        renderSurfaceLayers();
+        // The base grid also supplies the dates of the time bar
+        if (weatherService.getActiveGrid()) void ensureSurfaceLoaded();
+        else void ensureWeatherLoaded(id);
+      } else if (visible && isWeatherLayer(id)) {
         if (weatherService.getActiveGrid()) {
           layers[id].status = weatherService.getActiveGrid()?.isCached ? 'cached' : 'live';
           layerCard.sync(season, basemap, layers, settings.snowlineMask);

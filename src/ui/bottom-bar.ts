@@ -18,7 +18,17 @@ function formatDateLabel(dateStr: string): string {
   return dt.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
-export function buildLegendMarkup(activeLayers: LayerId[]): string {
+export type LegendRanges = Partial<Record<LayerId, { min: number; max: number }>>;
+
+function formatRange(id: LayerId, range: { min: number; max: number }): string {
+  const digits = id === 'precip' ? 1 : 0;
+  const fmt = (v: number) => v.toFixed(digits).replace(/^-(0(\.0)?)$/, '$1').replace('-', '−');
+  const [lo, hi] = [fmt(range.min), fmt(range.max)];
+  const unit = LAYER_LEGENDS[id].unit;
+  return lo === hi ? `In view: ${lo} ${unit}` : `In view: ${lo} to ${hi} ${unit}`;
+}
+
+export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges = {}): string {
   if (activeLayers.length === 0) return '';
 
   // Show horizontal colorbar(s) for active color overlay(s) (up to 2 stacked compactly)
@@ -49,8 +59,13 @@ export function buildLegendMarkup(activeLayers: LayerId[]): string {
         `;
       }
 
-      const safetyNotice =
-        id === 'avalanche-detail' ? 'Exposure aid · green ≠ safe' : '';
+      const range = ranges[id];
+      const note =
+        id === 'avalanche-detail'
+          ? 'Exposure aid · green ≠ safe'
+          : range
+            ? formatRange(id, range)
+            : '';
 
       return `
         <div class="colorbar-pill" id="legend-${id}">
@@ -63,7 +78,7 @@ export function buildLegendMarkup(activeLayers: LayerId[]): string {
               <span>${escapeHtml(spec.highLabel)}</span>
             </div>
           </div>
-          ${safetyNotice ? `<span class="colorbar-range">${escapeHtml(safetyNotice)}</span>` : ''}
+          ${note ? `<span class="colorbar-range">${escapeHtml(note)}</span>` : ''}
         </div>
       `;
     })
@@ -147,7 +162,7 @@ export class BottomBar {
     this.timeLabelEl.textContent = `${String(this.hour).padStart(2, '0')}:00`;
   }
 
-  renderLegends(activeLayers: LayerId[]): void {
-    this.legendMount.innerHTML = buildLegendMarkup(activeLayers);
+  renderLegends(activeLayers: LayerId[], ranges: LegendRanges = {}): void {
+    this.legendMount.innerHTML = buildLegendMarkup(activeLayers, ranges);
   }
 }

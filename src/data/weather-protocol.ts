@@ -1,20 +1,29 @@
 import { addProtocol } from 'maplibre-gl';
 import {
   cloudOverlayToRgba,
-  groundTempToRgba,
-  precipitationToRgba,
   snowHeightToRgba,
   snowQualityToRgba,
-  windSpeedToRgba,
   type Rgba,
 } from '../config/scales';
 import type { WeatherGrid, WeatherGridPoint, WeatherLayerId } from '../types';
 import { EMPTY_TILE_RESPONSE, rgbaToMapLibreTile, type MapLibreTileData } from '../utils/tile-image';
-import { tileYToLat } from './dem';
+import { tileYToLat, type DemTileCache } from './dem';
+import {
+  loadTerrainWindow,
+  renderSurfaceTile,
+  STATS_BLOCKS,
+  SURFACE_TILE_SIZE,
+  type SurfaceTile,
+} from './surface-tile';
+import { isSurfaceLayer, type SurfaceLayerId, type SurfaceWeatherStore } from './surface-weather';
 import { analyzePointCloudProfile, bboxContains } from './weather-grid';
 
 const DEFAULT_WEATHER_TILE_SIZE = 256;
 const OUTER_EDGE_FEATHER_DEG = 0.12;
+const MAX_STATS_TILES = 600;
+
+/** Layers still drawn from the base and refined grids. */
+export type GridTileLayerId = Exclude<WeatherLayerId, SurfaceLayerId>;
 
 function tileXToLng(x: number, z: number): number {
   return (x / Math.pow(2, z)) * 360 - 180;
@@ -27,14 +36,8 @@ function bboxesIntersect(
   return a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
 }
 
-function layerAccessor(layer: Exclude<WeatherLayerId, 'cloud'>): (pt: WeatherGridPoint) => Float32Array {
+function layerAccessor(layer: Exclude<GridTileLayerId, 'cloud'>): (pt: WeatherGridPoint) => Float32Array {
   switch (layer) {
-    case 'wind':
-      return (p) => p.windSpeedKmh;
-    case 'temp':
-      return (p) => p.groundTempC;
-    case 'precip':
-      return (p) => p.precipMm;
     case 'snow-height':
       return (p) => p.snowDepthCm;
     case 'snow-quality':
@@ -42,14 +45,8 @@ function layerAccessor(layer: Exclude<WeatherLayerId, 'cloud'>): (pt: WeatherGri
   }
 }
 
-function layerColorFn(layer: Exclude<WeatherLayerId, 'cloud'>): (val: number) => Rgba {
+function layerColorFn(layer: Exclude<GridTileLayerId, 'cloud'>): (val: number) => Rgba {
   switch (layer) {
-    case 'wind':
-      return windSpeedToRgba;
-    case 'temp':
-      return groundTempToRgba;
-    case 'precip':
-      return precipitationToRgba;
     case 'snow-height':
       return snowHeightToRgba;
     case 'snow-quality':
@@ -199,7 +196,7 @@ function sampleSliceBicubic(
 }
 
 export interface RenderWeatherTileParams {
-  layer: WeatherLayerId;
+  layer: GridTileLayerId;
   z: number;
   x: number;
   y: number;
@@ -210,7 +207,8 @@ export interface RenderWeatherTileParams {
 }
 
 /**
- * Pure Web Mercator raster tile renderer for weather overlays.
+ * Pure Web Mercator raster tile renderer for the grid-based weather overlays.
+ * Temperature, precipitation and wind are drawn by `renderSurfaceTile` instead.
  * Samples `refinedGrid` inside its bbox with seamless edge blending back into `baseGrid`,
  * using clamped bicubic interpolation for smooth atmospheric fields and crisp 3D draping.
  */
@@ -350,12 +348,29 @@ export function renderWeatherTileRgba(params: RenderWeatherTileParams): {
   return { rgba, hasVisible };
 }
 
+interface SurfaceTileStats extends Pick<SurfaceTile, 'blockMin' | 'blockMax'> {
+  stamp: number;
+  z: number;
+  x: number;
+  y: number;
+}
+
 export class WeatherProtocolManager {
   private registered = false;
   private version = 1;
   private baseGrid: WeatherGrid | null = null;
   private refinedGrid: WeatherGrid | null = null;
   private hourIdx = 0;
+  private surfaceTime = '';
+  private surfaceVersion = 0;
+  /** Counts changes of the surface forecast or hour; tile stats of older states are ignored. */
+  private surfaceStamp = 0;
+  private stats = new Map<string, SurfaceTileStats>();
+
+  constructor(
+    private readonly surface: SurfaceWeatherStore,
+    private readonly demCache: DemTileCache
+  ) {}
 
   register(): void {
     if (this.registered) return;
@@ -377,6 +392,10 @@ export class WeatherProtocolManager {
       const z = Number(match[2]);
       const x = Number(match[3]);
       const y = Number(match[4]);
+
+      if (isSurfaceLayer(layer)) {
+        return this.renderSurface(layer, z, x, y, abortController.signal);
+      }
 
       const { rgba, hasVisible } = renderWeatherTileRgba({
         layer,
@@ -403,6 +422,79 @@ export class WeatherProtocolManager {
         abortController.signal
       );
     });
+  }
+
+  private async renderSurface(
+    layer: SurfaceLayerId,
+    z: number,
+    x: number,
+    y: number,
+    signal: AbortSignal
+  ): Promise<{ data: MapLibreTileData }> {
+    if (!this.surfaceTime || this.surface.size === 0) return EMPTY_TILE_RESPONSE();
+    const terrain = await loadTerrainWindow(layer, z, x, y, (dz, dx, dy) =>
+      this.demCache.getTile(dz, dx, dy, signal)
+    );
+    if (signal.aborted) throw new DOMException('Tile request aborted', 'AbortError');
+
+    const stamp = this.surfaceStamp;
+    const tile = renderSurfaceTile({
+      layer,
+      z,
+      x,
+      y,
+      time: this.surfaceTime,
+      store: this.surface,
+      terrain,
+    });
+    const key = `${layer}/${z}/${x}/${y}`;
+    this.stats.delete(key);
+    this.stats.set(key, { stamp, z, x, y, blockMin: tile.blockMin, blockMax: tile.blockMax });
+    if (this.stats.size > MAX_STATS_TILES) {
+      this.stats.delete(this.stats.keys().next().value!);
+    }
+    if (!tile.hasVisible) return EMPTY_TILE_RESPONSE();
+    return rgbaToMapLibreTile(tile.rgba, SURFACE_TILE_SIZE, SURFACE_TILE_SIZE, signal);
+  }
+
+  /** Lowest and highest value drawn inside the view, from the tiles on screen. */
+  getSurfaceRange(
+    layer: SurfaceLayerId,
+    bbox: [number, number, number, number],
+    zoom: number
+  ): { min: number; max: number } | null {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const [key, t] of this.stats) {
+      if (t.stamp !== this.surfaceStamp || !key.startsWith(`${layer}/`)) continue;
+      if (t.z < Math.floor(zoom) - 1 || t.z > Math.ceil(zoom) + 1) continue;
+      for (let b = 0; b < t.blockMin.length; b++) {
+        const bx = t.x + (b % STATS_BLOCKS) / STATS_BLOCKS;
+        const by = t.y + Math.floor(b / STATS_BLOCKS) / STATS_BLOCKS;
+        const block: [number, number, number, number] = [
+          tileXToLng(bx, t.z),
+          tileYToLat(by + 1 / STATS_BLOCKS, t.z),
+          tileXToLng(bx + 1 / STATS_BLOCKS, t.z),
+          tileYToLat(by, t.z),
+        ];
+        if (!bboxesIntersect(block, bbox)) continue;
+        min = Math.min(min, t.blockMin[b]);
+        max = Math.max(max, t.blockMax[b]);
+      }
+    }
+    return Number.isFinite(min) ? { min, max } : null;
+  }
+
+  /** Points the surface layers at a forecast hour ("YYYY-MM-DDTHH:00"). */
+  updateSurfaceState(time: string): number {
+    const surfaceVersion = this.surface.getVersion();
+    if (this.surfaceTime !== time || this.surfaceVersion !== surfaceVersion) {
+      this.surfaceTime = time;
+      this.surfaceVersion = surfaceVersion;
+      this.surfaceStamp += 1;
+      this.version += 1;
+    }
+    return this.version;
   }
 
   updateState(
