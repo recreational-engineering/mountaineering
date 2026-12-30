@@ -48,6 +48,8 @@ VITE_BASE_PATH=/mountaineering/ npm run build
 
 `omfiles`, which reads the archive, is licensed under GPL-2.0-only. It runs only in this script and is not part of the app.
 
+The deployment runs every 3 hours and prepares new files. It publishes them only if all overlay checks pass with their raw data, and keeps the last checked forecast if the weather services cannot be reached.
+
 ### Overlay Checks
 Both run with `npm test`, and a failure blocks publishing:
 - `overlay-zoom.test.ts` zooms in and out at five places, on a desktop and a phone screen, and compares what every overlay draws.

@@ -5,3 +5,5 @@ dist
 .DS_Store
 coverage
 __pycache__/
+/forecast/
+/forecast-new/
