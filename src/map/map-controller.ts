@@ -21,11 +21,6 @@ import {
   SWISS_BOUNDS,
   WAYMARKED_HIKING_TILES,
 } from '../config/alps';
-import {
-  CLOUD_TILE_MAX_ZOOM,
-  CLOUD_TILE_SIZE,
-  type CloudOverlayManager,
-} from '../data/cloud-overlay';
 import type { CloudField } from '../data/cloud-field';
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
@@ -150,10 +145,10 @@ export class MapController {
   private ready = false;
   private readyQueue: Array<() => void> = [];
   private readonly cloud3DLayer = new Cloud3DLayer();
-  private cloudGroundLayer: CloudGroundLayer | null = null;
-  private hasVideoGround = false;
+  private readonly cloudGroundLayer: CloudGroundLayer;
+  private cloudField: CloudField | null = null;
+  private cloudVisible = false;
   private desiredWeatherVersion = 1;
-  private cloudVersion: number;
   private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
   private slabsVersion = 1;
   private appliedSlabsVersion = 1;
@@ -162,7 +157,7 @@ export class MapController {
     container: HTMLElement,
     terrainProtocol: TerrainProtocolManager,
     weatherProtocol: WeatherProtocolManager,
-    cloudOverlay: CloudOverlayManager,
+    loadDem: LoadDem,
     initial: {
       lng: number;
       lat: number;
@@ -179,18 +174,16 @@ export class MapController {
     setWorkerUrl(workerUrl);
     terrainProtocol.register();
     weatherProtocol.register();
-    cloudOverlay.register();
     registerCachedTileProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
     this.desiredWeatherVersion = weatherProtocol.getVersion();
-    this.cloudVersion = cloudOverlay.getVersion();
+    this.cloudGroundLayer = new CloudGroundLayer(loadDem);
     this.slabsVersion = terrainProtocol.getSlabsVersion();
     this.appliedSlabsVersion = this.slabsVersion;
 
     const weatherV = this.desiredWeatherVersion;
     this.appliedWeatherVersions = {
-      cloud: this.cloudVersion,
       wind: weatherV,
       temp: weatherV,
       precip: weatherV,
@@ -290,13 +283,8 @@ export class MapController {
           attribution:
             '© <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / Euregio</a> · <a href="https://www.slf.ch/" target="_blank" rel="noopener">SLF</a>',
         },
-        'weather-cloud': {
-          type: 'raster',
-          tiles: [`clouds://v${this.cloudVersion}/{z}/{x}/{y}`],
-          tileSize: CLOUD_TILE_SIZE,
-          maxzoom: CLOUD_TILE_MAX_ZOOM,
-          bounds: ALPS_WEATHER_BBOX,
-        },
+        // Always empty. `captureWhenSettled` asks every weather layer for its source.
+        'weather-cloud': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         'weather-wind': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/wind/{z}/{x}/{y}`],
@@ -437,13 +425,7 @@ export class MapController {
           layout: { visibility: 'none' },
           paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
         },
-        {
-          id: 'layer-cloud',
-          type: 'raster',
-          source: 'weather-cloud',
-          layout: { visibility: 'none' },
-          paint: { 'raster-opacity': 0.65, 'raster-fade-duration': 0 },
-        },
+        // The ground below the clouds goes here, see `addCloudLayers`
         {
           id: 'layer-slope',
           type: 'raster',
@@ -599,7 +581,6 @@ export class MapController {
       this.appliedSlabsVersion = 0;
       if (this.ready) {
         const weatherLayers: WeatherLayerId[] = [
-          'cloud',
           'wind',
           'temp',
           'precip',
@@ -616,6 +597,11 @@ export class MapController {
         }
       }
       this.map.triggerRepaint();
+    });
+
+    // MapLibre rebuilds its own layers after a lost context, but not custom ones
+    this.map.on('webglcontextrestored', () => {
+      if (this.ready) this.map.once('style.load', () => this.addCloudLayers());
     });
 
     this.map.addControl(
@@ -639,9 +625,7 @@ export class MapController {
       addCanvasSprite('wind-arrow', createWindArrowCanvas());
       addCanvasSprite('alpine-hut', createHutIconCanvas());
 
-      if (!this.map.getLayer(this.cloud3DLayer.id)) {
-        this.map.addLayer(this.cloud3DLayer, 'alps-peak-labels');
-      }
+      this.addCloudLayers();
 
       if (this.is3D) {
         this.map.setTerrain({ source: 'dem', exaggeration: 1.15 });
@@ -694,6 +678,22 @@ export class MapController {
       // Keep unexpected online errors visible in devtools without throwing uncaught rejections
       console.warn('[map]', msg);
     });
+  }
+
+  private addCloudLayers(): void {
+    for (const [layer, before] of [
+      [this.cloudGroundLayer, 'layer-slope'],
+      [this.cloud3DLayer, 'alps-peak-labels'],
+    ] as const) {
+      if (!this.map.getLayer(layer.id)) this.map.addLayer(layer, before);
+    }
+    this.syncCloudGround();
+  }
+
+  /** A hidden ground overlay holds no terrain and draws nothing. */
+  private syncCloudGround(): void {
+    this.cloudGroundLayer.setField(this.cloudVisible ? this.cloudField : null);
+    this.map.setLayoutProperty(this.cloudGroundLayer.id, 'visibility', this.cloudVisible ? 'visible' : 'none');
   }
 
   private whenReady(fn: () => void): void {
@@ -773,14 +773,12 @@ export class MapController {
   }
 
   private syncWeatherSourceVersion(layer: WeatherLayerId): void {
-    const isCloud = layer === 'cloud';
-    const targetVersion = isCloud ? this.cloudVersion : this.desiredWeatherVersion;
+    if (layer === 'cloud') return; // Drawn from its field, without tiles
+    const targetVersion = this.desiredWeatherVersion;
     if (this.appliedWeatherVersions[layer] === targetVersion) return;
     if (
       this.reloadRasterSource(`weather-${layer}`, [
-        isCloud
-          ? `clouds://v${targetVersion}/{z}/{x}/{y}`
-          : `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
+        `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
       ])
     ) {
       this.appliedWeatherVersions[layer] = targetVersion;
@@ -796,6 +794,7 @@ export class MapController {
 
   setLayerVisibility(id: LayerId, visible: boolean, showWindArrows = true): void {
     if (id === 'cloud') {
+      this.cloudVisible = visible;
       this.cloud3DLayer.setVisible(visible);
     }
     this.whenReady(() => {
@@ -828,8 +827,7 @@ export class MapController {
           this.map.setLayoutProperty('layer-precip', 'visibility', vis);
           break;
         case 'cloud':
-          this.map.setLayoutProperty('layer-cloud', 'visibility', vis);
-          this.cloud3DLayer.setVisible(visible);
+          this.syncCloudGround();
           break;
         case 'wind':
           this.map.setLayoutProperty('layer-wind', 'visibility', vis);
@@ -857,6 +855,8 @@ export class MapController {
     const clamped = Math.max(0, Math.min(1, opacity));
     if (id === 'cloud') {
       this.cloud3DLayer.setOpacity(clamped);
+      this.cloudGroundLayer.setOpacity(clamped);
+      return;
     }
     this.whenReady(() => {
       if (id === 'avalanche-official') {
@@ -897,47 +897,21 @@ export class MapController {
     });
   }
 
-  /** Shows the clouds and the ground overlay of the same field. Repeating a version is a no-op. */
-  setCloudField(field: CloudField, version: number): void {
-    this.cloudVersion = version;
+  /** Shows the clouds and the ground below them. Repeating a field is a no-op. */
+  setCloudField(field: CloudField): void {
+    this.cloudField = field;
     this.cloud3DLayer.setField(field);
-    this.whenReady(() => this.syncWeatherSourceVersion('cloud'));
+    if (this.cloudVisible) this.cloudGroundLayer.setField(field);
   }
 
-  /**
-   * For a video, the red and green ground is drawn on the graphics chip instead of being loaded as
-   * tiles for every frame. Both ways give the same picture.
-   */
-  beginVideoClouds(loadDem: LoadDem): void {
-    this.endVideoClouds();
-    const layer = new CloudGroundLayer(loadDem);
-    layer.setOpacity(this.map.getPaintProperty('layer-cloud', 'raster-opacity') as number);
-    this.map.addLayer(layer, 'layer-cloud');
-    this.map.setLayoutProperty('layer-cloud', 'visibility', 'none');
-    this.cloudGroundLayer = layer;
-  }
-
-  /** Resolves once the terrain below the clouds is there. After the first frame that is at once. */
-  async setVideoClouds(field: CloudField): Promise<void> {
+  /** Draws the map until the terrain below the clouds is there, so that a video starts complete. */
+  async loadCloudGround(): Promise<void> {
     const layer = this.cloudGroundLayer;
-    if (!layer) return;
-    this.cloud3DLayer.setField(field);
-    layer.setField(field);
-    if (this.hasVideoGround) return;
     this.map.redraw();
     for (let loading = layer.whenGroundLoaded(); loading; loading = layer.whenGroundLoaded()) {
       await loading;
       this.map.redraw();
     }
-    this.hasVideoGround = true;
-  }
-
-  endVideoClouds(): void {
-    this.hasVideoGround = false;
-    if (!this.cloudGroundLayer) return;
-    this.map.removeLayer(this.cloudGroundLayer.id);
-    this.cloudGroundLayer = null;
-    this.map.setLayoutProperty('layer-cloud', 'visibility', 'visible');
   }
 
   setSnowLabels(fc: GeoJsonFeatureCollection): void {

@@ -30,7 +30,9 @@ import { getNoiseValues, NOISE_SIZE } from './cloud-noise';
 
 const DEM_MAX_ZOOM = 14;
 /** Terrain textures (2 MB each) that stay loaded besides those of the current view. */
-const MAX_KEPT_GROUNDS = 48;
+const MAX_KEPT_GROUNDS = 24;
+/** Terrain that failed to load is asked for again after this time. */
+const RETRY_GROUND_MS = 10_000;
 /** Width of a tile in the coordinates of MapLibre's tile matrices. */
 const TILE_EXTENT = 8192;
 
@@ -156,10 +158,12 @@ void main() {
 const DRAW_VERTEX_SRC = `#version 300 es
 uniform mat4 u_matrix;
 uniform vec4 u_rect;  // Tile x, y (south-east positive) and size
+uniform vec3 u_part;  // Shown part of the texture: north-west corner and size
 out vec2 v_uv;
 void main() {
-  v_uv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-  gl_Position = u_matrix * vec4(u_rect.xy + v_uv * u_rect.zw, 0.0, 1.0);
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  v_uv = u_part.xy + corner * u_part.z;
+  gl_Position = u_matrix * vec4(u_rect.xy + corner * u_rect.zw, 0.0, 1.0);
 }
 `;
 
@@ -186,7 +190,7 @@ const TILE_UNIFORMS = [
   'u_edge_detail',
   'u_has',
 ] as const;
-const DRAW_UNIFORMS = ['u_matrix', 'u_rect', 'u_tile', 'u_opacity'] as const;
+const DRAW_UNIFORMS = ['u_matrix', 'u_rect', 'u_part', 'u_tile', 'u_opacity'] as const;
 
 type Uniforms<T extends readonly string[]> = Record<T[number], WebGLUniformLocation | null>;
 
@@ -209,12 +213,13 @@ export interface TileId {
   y: number;
 }
 
-/** Terrain of one DEM tile. `data` waits for its upload; both are null while loading or if it failed. */
+/** Terrain of one DEM tile. `data` waits for its upload; both are null while loading or if it `failedAt` a time. */
 interface Ground {
   size: number;
   data: Float32Array | null;
   texture: WebGLTexture | null;
   loading: Promise<void> | null;
+  failedAt: number | null;
 }
 
 interface DrawnTile {
@@ -225,6 +230,16 @@ interface DrawnTile {
   hadGround: boolean;
   hasMipmaps: boolean;
 }
+
+/** A drawn tile, or a part of it, on its place on the map. */
+interface PlacedTile {
+  tile: DrawnTile;
+  area: TileId;
+  part: readonly [x: number, y: number, size: number];
+  wrap: number;
+}
+
+const WHOLE = [0, 0, 1] as const;
 
 const keyOf = ({ z, x, y }: TileId) => `${z}/${x}/${y}`;
 
@@ -255,6 +270,34 @@ export function rectInTile(tile: TileId, target: TileId): [number, number, numbe
   return [x * 2 - 1, 1 - y * 2, size * 2, -size * 2];
 }
 
+/** Where `tile` lies inside `ancestor`, as a share of its size. Null when it does not. */
+export function partOfTile(tile: TileId, ancestor: TileId): readonly [number, number, number] | null {
+  const up = tile.z - ancestor.z;
+  if (up < 0 || tile.x >> up !== ancestor.x || tile.y >> up !== ancestor.y) return null;
+  const size = 1 / 2 ** up;
+  return [tile.x * size - ancestor.x, tile.y * size - ancestor.y, size];
+}
+
+/**
+ * What to show in the place of a tile whose terrain is still loading: a part of the drawn tile
+ * around it, or else the drawn tiles inside it. Never two on top of each other.
+ */
+export function findStandIns<T extends { id: TileId }>(
+  id: TileId,
+  drawn: readonly T[]
+): Array<{ tile: T; area: TileId; part: readonly [number, number, number] }> {
+  const fineFirst = [...drawn].sort((a, b) => b.id.z - a.id.z);
+  for (const tile of fineFirst) {
+    const part = partOfTile(id, tile.id);
+    if (part) return [{ tile, area: id, part }];
+  }
+  const inside: T[] = [];
+  for (const tile of fineFirst.reverse()) {
+    if (partOfTile(tile.id, id) && !inside.some((t) => partOfTile(tile.id, t.id))) inside.push(tile);
+  }
+  return inside.map((tile) => ({ tile, area: tile.id, part: WHOLE }));
+}
+
 /** False for tiles that lie entirely outside the area with a forecast. */
 export function hasForecast({ z, x, y }: TileId): boolean {
   const size = 1 / 2 ** z;
@@ -263,15 +306,18 @@ export function hasForecast({ z, x, y }: TileId): boolean {
   return west < B.maxX && west + size > B.minX && north < B.maxY && north + size > B.minY;
 }
 
+/** Still loading for the first time. After a failure the tile is drawn without terrain. */
+const isAwaited = (ground: Ground) => ground.loading !== null && ground.failedAt === null;
+
 const IDENTITY = Float32Array.from({ length: 16 }, (_, i) => (i % 5 === 0 ? 1 : 0));
 
 /**
- * The red and green ground of `renderCloudTileRgba`, drawn on the GPU, so that a video can change the
- * clouds with every frame without loading tiles. `prerender` draws the tiles that the raster layer
- * would show, at the same size, and both render methods then only place them on the map.
+ * The red and green ground of `renderCloudTileRgba`, drawn on the GPU, so that the clouds can change
+ * with every frame without loading tiles. `prerender` draws the tiles that a raster layer would show,
+ * and both render methods then only place them on the map.
  */
 export class CloudGroundLayer implements CustomLayerInterface {
-  readonly id = 'layer-cloud-ground';
+  readonly id = 'layer-cloud';
   readonly type = 'custom' as const;
   readonly renderingMode = '2d' as const;
   terrainTileRevision = 0;
@@ -284,12 +330,14 @@ export class CloudGroundLayer implements CustomLayerInterface {
   private has = { low: false, mid: false, high: false };
   private opacity = 0.65;
   private tiles = new Map<string, DrawnTile>();
-  private visible: Array<{ tile: DrawnTile; wrap: number }> = [];
+  /** Tiles that cover the view. */
+  private needed: DrawnTile[] = [];
+  private visible: PlacedTile[] = [];
   private readonly grounds = new Map<string, Ground>();
 
   constructor(private readonly getDem: LoadDem) {}
 
-  /** Null hides the layer and frees its tiles and terrain. */
+  /** Null frees the tiles and the terrain. */
   setField(field: CloudField | null): void {
     if (this.field === field) return;
     this.field = field;
@@ -313,10 +361,10 @@ export class CloudGroundLayer implements CustomLayerInterface {
     this.redraw();
   }
 
-  /** Null when all tiles drawn last had their terrain. Draw again after it resolves. */
+  /** Null when all tiles in view had their terrain when they were drawn last. Draw again after it resolves. */
   whenGroundLoaded(): Promise<void> | null {
     const loading = new Set<Promise<void>>();
-    for (const { tile } of this.visible) {
+    for (const tile of this.needed) {
       const ground = this.grounds.get(keyOf(groundTileOf(tile.id)));
       if (ground?.loading) loading.add(ground.loading);
     }
@@ -359,9 +407,10 @@ export class CloudGroundLayer implements CustomLayerInterface {
     gl.bindVertexArray(null); // Never mutate a MapLibre VAO
     const useMipmaps = !map.getTerrain();
     let begun = false;
-    for (const { tile } of this.visible) {
+    for (const tile of this.tiles.values()) {
       const source = groundTileOf(tile.id);
       const ground = this.getGround(source);
+      if (!tile.texture && isAwaited(ground)) continue;
       const hasGround = ground.data !== null || ground.texture !== null;
       const isCurrent = tile.texture && tile.field === field && tile.hadGround === hasGround;
       if (isCurrent && (tile.hasMipmaps || !useMipmaps)) continue;
@@ -414,9 +463,9 @@ export class CloudGroundLayer implements CustomLayerInterface {
   renderToTerrainTile(gl: WebGL2RenderingContext, { tileID }: CustomTerrainRenderInput): void {
     if (!this.beginDraw(gl)) return;
     gl.uniformMatrix4fv(this.gpu!.drawUniforms.u_matrix, false, IDENTITY);
-    for (const { tile, wrap } of this.visible) {
-      const rect = wrap === (tileID.wrap ?? 0) ? rectInTile(tile.id, tileID.canonical) : null;
-      if (rect) this.drawTile(gl, tile, rect);
+    for (const placed of this.visible) {
+      const rect = placed.wrap === (tileID.wrap ?? 0) ? rectInTile(placed.area, tileID.canonical) : null;
+      if (rect) this.drawTile(gl, placed, rect);
     }
     this.unbindTextures(gl);
   }
@@ -427,17 +476,18 @@ export class CloudGroundLayer implements CustomLayerInterface {
     // Keeps the edges sharp on a tilted map, like MapLibre does for its raster layers
     const anisotropic =
       (this.map?.getPitch() ?? 0) > ANISOTROPIC_MIN_PITCH ? gl.getExtension('EXT_texture_filter_anisotropic') : null;
-    for (const { tile, wrap } of this.visible) {
+    for (const placed of this.visible) {
+      const { tile, area, wrap } = placed;
       if (anisotropic && tile.texture) {
         gl.bindTexture(gl.TEXTURE_2D, tile.texture);
         gl.texParameterf(gl.TEXTURE_2D, anisotropic.TEXTURE_MAX_ANISOTROPY_EXT, ANISOTROPY);
       }
       const { mainMatrix } = options.getProjectionData({
-        tileID: { canonical: tile.id, wrap },
+        tileID: { canonical: area, wrap },
         aligned: !this.map?.isMoving(),
       });
       gl.uniformMatrix4fv(this.gpu!.drawUniforms.u_matrix, false, mainMatrix as Float32Array);
-      this.drawTile(gl, tile, [0, 0, TILE_EXTENT, TILE_EXTENT]);
+      this.drawTile(gl, placed, [0, 0, TILE_EXTENT, TILE_EXTENT]);
     }
     this.unbindTextures(gl);
   }
@@ -445,6 +495,7 @@ export class CloudGroundLayer implements CustomLayerInterface {
   private readonly onContextLost = (): void => {
     this.gpu = null;
     this.tiles.clear();
+    this.needed = [];
     this.visible = [];
     this.grounds.clear();
     this.fieldDirty = this.field !== null;
@@ -455,7 +506,7 @@ export class CloudGroundLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   };
 
-  /** The tiles that the raster source of the cloud layer would show in this view. */
+  /** The tiles that a raster source would show in this view. */
   private selectTiles(map: MapLibreMap): void {
     const options = {
       tileSize: CLOUD_TILE_SIZE,
@@ -466,7 +517,9 @@ export class CloudGroundLayer implements CustomLayerInterface {
     };
     const old = this.tiles;
     this.tiles = new Map();
+    this.needed = [];
     this.visible = [];
+    const drawn = [...old.values()].filter((tile) => tile.texture);
     let changed = false;
     for (const { canonical, wrap } of map.coveringTiles(options)) {
       const { z, x, y } = canonical;
@@ -478,7 +531,16 @@ export class CloudGroundLayer implements CustomLayerInterface {
         changed = true;
       }
       this.tiles.set(key, tile);
-      this.visible.push({ tile, wrap });
+      this.needed.push(tile);
+      if (tile.texture || !isAwaited(this.getGround(groundTileOf(tile.id)))) {
+        this.visible.push({ tile, area: tile.id, part: WHOLE, wrap });
+        continue;
+      }
+      // Until its terrain is there, the tiles of the view before stay up in its place
+      for (const standIn of findStandIns(tile.id, drawn)) {
+        this.tiles.set(keyOf(standIn.tile.id), standIn.tile);
+        this.visible.push({ ...standIn, wrap });
+      }
     }
     for (const [key, tile] of old) {
       if (this.tiles.has(key)) continue;
@@ -496,9 +558,10 @@ export class CloudGroundLayer implements CustomLayerInterface {
       // Most recently used last
       this.grounds.delete(key);
       this.grounds.set(key, known);
-      return known;
+      const retry = known.failedAt !== null && !known.loading && Date.now() - known.failedAt > RETRY_GROUND_MS;
+      if (!retry) return known;
     }
-    const ground: Ground = { size: 0, data: null, texture: null, loading: null };
+    const ground: Ground = known ?? { size: 0, data: null, texture: null, loading: null, failedAt: null };
     ground.loading = this.getDem(source.z, source.x, source.y)
       .then((dem) => {
         const light = reliefLight(dem);
@@ -509,9 +572,12 @@ export class CloudGroundLayer implements CustomLayerInterface {
         }
         ground.size = dem.size;
         ground.data = data;
+        ground.failedAt = null;
       })
       // Without terrain the overlay stays usable and treats every cloud as above the ground
-      .catch(() => undefined)
+      .catch(() => {
+        ground.failedAt = Date.now();
+      })
       .then(() => {
         ground.loading = null;
         if (this.grounds.get(key) === ground) this.redraw();
@@ -522,7 +588,7 @@ export class CloudGroundLayer implements CustomLayerInterface {
 
   private evictGrounds(gl: WebGL2RenderingContext): void {
     if (this.grounds.size <= MAX_KEPT_GROUNDS) return;
-    const used = new Set(this.visible.map(({ tile }) => keyOf(groundTileOf(tile.id))));
+    const used = new Set([...this.tiles.values()].map(({ id }) => keyOf(groundTileOf(id))));
     for (const [key, ground] of this.grounds) {
       if (this.grounds.size <= MAX_KEPT_GROUNDS) return;
       if (used.has(key)) continue;
@@ -534,6 +600,7 @@ export class CloudGroundLayer implements CustomLayerInterface {
   private freeTiles(): void {
     for (const { texture } of [...this.tiles.values(), ...this.grounds.values()]) this.gl?.deleteTexture(texture);
     this.tiles.clear();
+    this.needed = [];
     this.visible = [];
     this.grounds.clear();
   }
@@ -642,10 +709,15 @@ export class CloudGroundLayer implements CustomLayerInterface {
     return true;
   }
 
-  private drawTile(gl: WebGL2RenderingContext, tile: DrawnTile, rect: [number, number, number, number]): void {
+  private drawTile(
+    gl: WebGL2RenderingContext,
+    { tile, part }: PlacedTile,
+    rect: [number, number, number, number]
+  ): void {
     if (!tile.texture) return;
     gl.bindTexture(gl.TEXTURE_2D, tile.texture);
     gl.uniform4f(this.gpu!.drawUniforms.u_rect, ...rect);
+    gl.uniform3f(this.gpu!.drawUniforms.u_part, ...part);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
