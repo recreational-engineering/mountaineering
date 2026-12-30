@@ -47,6 +47,7 @@ import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { CloudOverlayManager } from '../data/cloud-overlay';
 import { DemTileCache } from '../data/dem';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
+import { SurfaceWeatherStore } from '../data/surface-weather';
 import { WeatherProtocolManager } from '../data/weather-protocol';
 import { MapController } from '../map/map-controller';
 import { makeGrid } from './cloud-fixtures';
@@ -71,7 +72,7 @@ describe('MapController cloud layer', () => {
     controller = new MapController(
       { querySelector: () => null } as unknown as HTMLElement,
       new TerrainProtocolManager(demCache),
-      new WeatherProtocolManager(),
+      new WeatherProtocolManager(new SurfaceWeatherStore(), new DemTileCache()),
       overlay,
       {
         lng: 11.4,

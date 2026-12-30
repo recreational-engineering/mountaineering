@@ -2,6 +2,7 @@ import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { isDeviceOnline } from '../platform/ios';
 import type { WeatherGrid, WeatherGridPoint } from '../types';
 import { getKvRecord, putKvRecord } from './offline-store';
+import { recordOpenMeteoCalls, weightedCalls } from './open-meteo-budget';
 import {
   buildCoords,
   createTimeoutSignal,
@@ -117,6 +118,7 @@ export class CloudGridService {
       `${OPEN_METEO_URL}?latitude=${coords.map((p) => p.lat).join(',')}` +
       `&longitude=${coords.map((p) => p.lng).join(',')}` +
       `&hourly=${CLOUD_VARS}&forecast_days=5&timezone=auto`;
+    recordOpenMeteoCalls(weightedCalls(coords.length, CLOUD_VARS.split(',').length));
     const timeout = createTimeoutSignal(12_000);
     try {
       const res = await fetch(url, { signal: timeout.signal });

@@ -23,6 +23,7 @@ import {
   listKvByPrefix,
   putKvRecord,
 } from './offline-store';
+import { recordOpenMeteoCalls, weightedCalls } from './open-meteo-budget';
 import { deriveSnowQualitySeries, snowQualityLabel } from './snow-quality';
 
 export const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
@@ -1533,6 +1534,7 @@ export class WeatherService {
     const lngs = coords.map((p) => p.lng).join(',');
 
     const url = `${OPEN_METEO_URL}?latitude=${lats}&longitude=${lngs}&hourly=${HOURLY_VARS}&past_days=3&forecast_days=5&timezone=auto`;
+    recordOpenMeteoCalls(weightedCalls(coords.length, HOURLY_VARS.split(',').length));
     const timeout = createTimeoutSignal(9000);
     let json: unknown;
     try {
@@ -1659,7 +1661,8 @@ export class WeatherService {
     hourIdx: number,
     pinGroundAltM: number | null = null
   ): Promise<WeatherPointSample> {
-    const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+    // ~10 m: rounding further would reuse a valley forecast for the summit above it
+    const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
     let series = this.pointCache.get(key);
 
     if (!series) {
