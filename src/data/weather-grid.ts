@@ -50,7 +50,6 @@ export const STD_ATMOS_HEIGHTS_M = [760, 1460, 2470, 3010, 4200, 5570] as const;
 
 const HOURLY_VARS = [
   'temperature_2m',
-  'soil_temperature_0cm',
   'precipitation',
   'rain',
   'snowfall',
@@ -138,7 +137,6 @@ interface SerializedGridPoint {
   wg: number[];
   wd: number[];
   t2: number[];
-  gt: number[];
   pr: number[];
   rn: number[];
   fl: number[];
@@ -173,23 +171,6 @@ function toFloat32(arr: Array<number | null> | undefined, length: number, scale 
   return out;
 }
 
-function toFloat32WithFallback(
-  primary: Array<number | null> | undefined,
-  fallback: Float32Array,
-  length: number
-): Float32Array {
-  const out = new Float32Array(length);
-  for (let i = 0; i < length; i++) {
-    const v = primary?.[i];
-    if (v !== null && v !== undefined && Number.isFinite(v)) {
-      out[i] = v;
-    } else {
-      out[i] = fallback[i] ?? 0;
-    }
-  }
-  return out;
-}
-
 export function normalizeGridPoint(
   raw: OpenMeteoResponse,
   fallbackLng: number,
@@ -204,7 +185,6 @@ export function normalizeGridPoint(
   const precipMm = toFloat32(h.precipitation, len, 1);
   const rainMm = toFloat32(h.rain, len, 1);
   const temperatureC = toFloat32(h.temperature_2m, len, 1);
-  const groundTempC = toFloat32WithFallback(h.soil_temperature_0cm, temperatureC, len);
 
   const derived = deriveSnowQualitySeries(snowDepthCm, snowfallCm, rainMm, temperatureC);
 
@@ -235,7 +215,6 @@ export function normalizeGridPoint(
     windGustsKmh: toFloat32(h.wind_gusts_10m, len),
     windDirectionDeg: toFloat32(h.wind_direction_10m, len),
     temperatureC,
-    groundTempC,
     precipMm,
     rainMm,
     freezingLevelM: toFloat32(h.freezing_level_height, len),
@@ -736,7 +715,7 @@ export function computeGridViewportRange(
           val = sampleField(grid, (p) => p.windSpeedKmh, hourIdx, lng, lat);
           break;
         case 'temp':
-          val = sampleField(grid, (p) => p.groundTempC, hourIdx, lng, lat);
+          val = sampleField(grid, (p) => p.temperatureC, hourIdx, lng, lat);
           break;
         case 'precip':
           val = sampleField(grid, (p) => p.precipMm, hourIdx, lng, lat);
@@ -804,7 +783,6 @@ export function serializeGrid(grid: WeatherGrid): SerializedWeatherGrid {
       wg: roundArray(p.windGustsKmh, 1),
       wd: roundArray(p.windDirectionDeg, 0),
       t2: roundArray(p.temperatureC, 1),
-      gt: roundArray(p.groundTempC, 1),
       pr: roundArray(p.precipMm, 1),
       rn: roundArray(p.rainMm, 1),
       fl: roundArray(p.freezingLevelM, 0),
@@ -863,7 +841,6 @@ export function deserializeGrid(raw: SerializedWeatherGrid): WeatherGrid | null 
       windGustsKmh: Float32Array.from(p.wg ?? []),
       windDirectionDeg: Float32Array.from(p.wd ?? []),
       temperatureC,
-      groundTempC: Float32Array.from(p.gt ?? p.t2 ?? []),
       precipMm: Float32Array.from(p.pr ?? []),
       rainMm,
       freezingLevelM: Float32Array.from(p.fl ?? []),
@@ -1349,7 +1326,7 @@ export class WeatherService {
         dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.windSpeedKmh, windSpeedToRgba);
         break;
       case 'temp':
-        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.groundTempC, groundTempToRgba);
+        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.temperatureC, groundTempToRgba);
         break;
       case 'snow-height':
         dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.snowDepthCm, snowHeightToRgba);
@@ -1413,7 +1390,6 @@ export class WeatherService {
       windGustsKmh: sampleField(grid, (p) => p.windGustsKmh, idx, lng, lat),
       windDirectionDeg: sampleAngleDeg(grid, idx, lng, lat),
       temperatureC: sampleField(grid, (p) => p.temperatureC, idx, lng, lat),
-      groundTempC: sampleField(grid, (p) => p.groundTempC, idx, lng, lat),
       precipMm: sampleField(grid, (p) => p.precipMm, idx, lng, lat),
       rainMm: sampleField(grid, (p) => p.rainMm, idx, lng, lat),
       freezingLevelM: sampleField(grid, (p) => p.freezingLevelM, idx, lng, lat),
@@ -1468,7 +1444,6 @@ export class WeatherService {
             windGustsKmh: pt.windGustsKmh[i] ?? 0,
             windDirectionDeg: pt.windDirectionDeg[i] ?? 0,
             temperatureC: pt.temperatureC[i] ?? 0,
-            groundTempC: pt.groundTempC[i] ?? 0,
             precipMm: pt.precipMm[i] ?? 0,
             rainMm: pt.rainMm[i] ?? 0,
             freezingLevelM: pt.freezingLevelM[i] ?? 0,

@@ -47,8 +47,7 @@ function rawPoint(lng: number, lat: number) {
     elevation,
     hourly: {
       time: ['2026-12-31T11:00', TIME],
-      temperature_2m: [0, t + 1],
-      soil_temperature_0cm: [0, t] as Array<number | null>,
+      temperature_2m: [0, t] as Array<number | null>,
       precipitation: [0, precip(lng, lat)] as Array<number | null>,
       wind_speed_10m: [0, wind(lng, lat)] as Array<number | null>,
       wind_direction_10m: [0, 270] as Array<number | null>,
@@ -301,7 +300,10 @@ describe('Overlay colors carry information', () => {
   const distance = (a: Rgba, b: Rgba) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
   it('makes everyday differences visible', () => {
-    expect(distance(groundTempToRgba(-8), groundTempToRgba(-2))).toBeGreaterThan(90);
+    // 5 °C is about 770 m of altitude; a winter day needs as much contrast as a summer day
+    for (let t = -30; t <= 20; t += 1) {
+      expect(distance(groundTempToRgba(t), groundTempToRgba(t + 5)), `${t} °C`).toBeGreaterThan(50);
+    }
     expect(distance(groundTempToRgba(-2), groundTempToRgba(2))).toBeGreaterThan(90);
     expect(distance(windSpeedToRgba(5), windSpeedToRgba(20))).toBeGreaterThan(90);
     expect(distance(windSpeedToRgba(20), windSpeedToRgba(40))).toBeGreaterThan(90);

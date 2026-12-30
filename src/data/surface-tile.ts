@@ -5,6 +5,7 @@ import {
   SKY_STOPS,
   SNOW_STOPS,
   stopsToRgba,
+  TEMP_STOPS,
   windSpeedToRgba,
   type Rgba,
 } from '../config/scales';
@@ -203,7 +204,7 @@ export const SNOW_TABLE = buildTable(0, 20, (v) => stopsToRgba(v, SNOW_STOPS));
 export const SKY_TABLE = buildTable(0, 100, (v) => stopsToRgba(v, SKY_STOPS));
 
 export const COLOR_TABLES: Record<SurfaceLayerId, ColorTable> = {
-  temp: buildTable(-20, 30, groundTempToRgba),
+  temp: buildTable(TEMP_STOPS[0].value, TEMP_STOPS[TEMP_STOPS.length - 1].value, groundTempToRgba),
   wind: buildTable(0, 100, windSpeedToRgba),
   precip: buildTable(0, 20, (v) => stopsToRgba(v, RAIN_STOPS)),
 };

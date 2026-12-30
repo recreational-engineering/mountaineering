@@ -99,7 +99,6 @@ export interface WeatherGridPoint {
   windGustsKmh: Float32Array;
   windDirectionDeg: Float32Array;
   temperatureC: Float32Array;
-  groundTempC: Float32Array;
   precipMm: Float32Array;
   rainMm: Float32Array;
   freezingLevelM: Float32Array;
@@ -134,7 +133,6 @@ export interface WeatherPointSample {
   windGustsKmh: number;
   windDirectionDeg: number;
   temperatureC: number;
-  groundTempC: number;
   precipMm: number;
   rainMm: number;
   freezingLevelM: number;

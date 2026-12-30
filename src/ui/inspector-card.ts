@@ -199,7 +199,7 @@ export function buildCompactInspectorHtml(
       : '';
 
   const tempPart = weather
-    ? ` · ${weather.groundTempC.toFixed(0)}°C`
+    ? ` · ${weather.temperatureC.toFixed(0)}°C`
     : weatherLoading
       ? ' · …'
       : '';
@@ -276,7 +276,7 @@ export function buildExpandedInspectorHtml(
               weather
                 ? `
               <div class="kv-grid">
-                <div class="kv-row"><span>Ground temp</span><span>${weather.groundTempC.toFixed(1)} °C</span></div>
+                <div class="kv-row"><span>Ground temp</span><span>${weather.temperatureC.toFixed(1)} °C</span></div>
                 <div class="kv-row"><span>Precipitation</span><span>${weather.precipMm.toFixed(1)} mm/h</span></div>
                 <div class="kv-row"><span>Wind</span><span>${Math.round(weather.windSpeedKmh)} km/h ${escapeHtml(windCard)}</span></div>
                 <div class="kv-row"><span>Gusts</span><span>${Math.round(weather.windGustsKmh)} km/h</span></div>

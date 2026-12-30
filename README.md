@@ -22,7 +22,7 @@ This repository uses a strict separation between human requirements and agent im
 - **Avalanche Risk Layer**: Live CAAMLv6 bulletins across the Alps mapped onto official `CC0-1.0` EAWS micro-region polygons with elevation bands, avalanche problems, and aspect rose.
 - **Cloud Cover Layer**: Live & 48h forecasted cloud cover (`Total`, `Low`, `Mid`, `High`).
 - **Wind, Ground Temperature & Precipitation Layers**: Open-Meteo forecast points on one fixed Alps-wide grid that refines from ~50 km to ~1 km as you zoom in, so zooming adds detail without changing values already shown. The legend shows the lowest and highest value in view.
-  - *Temperature* is computed for every terrain pixel (~3 m at zoom 15) with the same 6.5 °C/km height adjustment Open-Meteo uses.
+  - *Temperature* is the air 2 m above the ground, computed for the altitude of every terrain pixel (~3 m at zoom 15) with the same 6.5 °C/km height adjustment Open-Meteo uses. The model's surface temperature is not used: it stays near 0 °C under snow.
   - *Wind* is the forecast weighted by terrain (windward and ridge faster, lee and hollow slower) after Liston & Elder (2006). Tapping the map shows the unadjusted point forecast.
   - *Precipitation* shows the sky where it is dry (green sun, orange cloud), rain in red and snow in blue, darker with more water per hour, and purple where lightning can occur with it (forecast thunderstorm, or CAPE from 800 J/kg). It is the forecast itself at up to ~1–2 km. Forecast models carry no finer precipitation detail, so none is drawn.
 - **Tour Planning & GPX**: Click-to-plot route waypoints, distance/ascent/descent/steep-exposure metrics, interactive SVG elevation & slope profile synced to the map, and GPX 1.1 import/export.

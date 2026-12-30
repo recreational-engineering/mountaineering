@@ -30,7 +30,7 @@ export type SurfaceField = SurfaceLayerId | 'cloud' | 'snow' | 'lightning';
 type Bbox = [number, number, number, number];
 
 /**
- * Open-Meteo shifts air and ground temperature from the model cell's height to
+ * Open-Meteo shifts temperature from the model cell's height to
  * the requested point's height with this fixed rate. Undoing and re-applying it
  * per terrain pixel reproduces what the API itself answers for that pixel.
  */
@@ -60,7 +60,6 @@ export const KV_SURFACE_PACK_PREFIX = 'weather:surfacepack:';
 
 const HOURLY = [
   'temperature_2m',
-  'soil_temperature_0cm',
   'precipitation',
   'wind_speed_10m',
   'wind_direction_10m',
@@ -73,6 +72,10 @@ const HOURLY = [
 export interface SurfaceNode {
   elevation: number;
   times: string[];
+  /**
+   * Air temperature 2 m above the ground at `elevation`. The model's own surface temperature
+   * is not used: under a snow cover it stays near 0 °C, so a winter map would show no differences.
+   */
   groundTempC: Float32Array;
   precipMm: Float32Array;
   windKmh: Float32Array;
@@ -109,11 +112,10 @@ export interface EnsureResult {
 /** NaN marks "no value", which must never be drawn as 0. */
 function toSeries(
   values: Array<number | null> | undefined,
-  length: number,
-  fallback?: Array<number | null>
+  length: number
 ): Float32Array {
   const out = new Float32Array(length);
-  for (let i = 0; i < length; i++) out[i] = values?.[i] ?? fallback?.[i] ?? NaN;
+  for (let i = 0; i < length; i++) out[i] = values?.[i] ?? NaN;
   return out;
 }
 
@@ -134,7 +136,7 @@ export function parseSurfaceNode(raw: RawSurfaceResponse, fetchedAt: number): Su
   return {
     elevation: raw.elevation as number,
     times,
-    groundTempC: toSeries(h.soil_temperature_0cm, times.length, h.temperature_2m),
+    groundTempC: toSeries(h.temperature_2m, times.length),
     precipMm: toSeries(h.precipitation, times.length),
     windKmh: toSeries(h.wind_speed_10m, times.length),
     windFromDeg: toSeries(h.wind_direction_10m, times.length),

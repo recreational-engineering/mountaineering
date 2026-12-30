@@ -52,7 +52,6 @@ function makeGridPoint(
     windGustsKmh: f((opts.wind ?? 35) + 15),
     windDirectionDeg: f(270),
     temperatureC: f(opts.temp ?? -2),
-    groundTempC: f(opts.temp ?? -2),
     precipMm: f(opts.precip ?? 2.5),
     rainMm: f(0),
     freezingLevelM: f(1600),

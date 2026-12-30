@@ -23,7 +23,7 @@ const [W, S, E, N] = [4.5, 43.5, 17.5, 48.5];
 const [COLS, ROWS] = [1024, 640];
 
 const HOURLY =
-  'soil_temperature_0cm,precipitation,wind_speed_10m,wind_direction_10m,cloud_cover,snowfall,weather_code,cape';
+  'temperature_2m,precipitation,wind_speed_10m,wind_direction_10m,cloud_cover,snowfall,weather_code,cape';
 
 async function get(url) {
   const res = await fetch(url);

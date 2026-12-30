@@ -128,19 +128,25 @@ export function windSpeedToRgba(kmh: number): Rgba {
   return stopsToRgba(Math.max(0, kmh), WIND_STOPS);
 }
 
-// 3. Ground Temperature — blue (cold) -> red (hot), with a clear break at 0 °C
+// 3. Ground Temperature (air 2 m above the ground) — one hue per 5 °C from violet over blue,
+// cyan and white at 0 °C to green, yellow and red. Half of the scale lies below freezing, so a
+// winter day shows as many colors as a summer day. It is fixed on purpose: a scale fitted to the
+// view would recolor the same slope whenever the map moves.
 export const TEMP_STOPS: ColorStop[] = [
-  { value: -20, color: [30, 27, 110, 225] },
-  { value: -14, color: [30, 64, 175, 220] },
-  { value: -9, color: [37, 99, 235, 215] },
-  { value: -5, color: [56, 160, 248, 210] },
-  { value: -2, color: [125, 211, 252, 205] },
-  { value: 0, color: [224, 242, 254, 200] },
-  { value: 1, color: [254, 243, 199, 200] },
-  { value: 5, color: [253, 200, 90, 205] },
-  { value: 10, color: [251, 146, 60, 210] },
-  { value: 18, color: [234, 88, 12, 220] },
-  { value: 30, color: [185, 28, 28, 230] },
+  { value: -30, color: [66, 10, 80, 230] },
+  { value: -25, color: [186, 30, 140, 225] },
+  { value: -20, color: [116, 50, 204, 220] },
+  { value: -15, color: [30, 70, 208, 218] },
+  { value: -10, color: [30, 122, 240, 214] },
+  { value: -5, color: [50, 196, 236, 210] },
+  { value: -1, color: [186, 240, 246, 205] },
+  { value: 0, color: [250, 250, 250, 205] },
+  { value: 1, color: [214, 238, 160, 205] },
+  { value: 5, color: [122, 196, 60, 205] },
+  { value: 10, color: [250, 208, 40, 208] },
+  { value: 15, color: [248, 140, 28, 212] },
+  { value: 20, color: [234, 74, 28, 220] },
+  { value: 30, color: [140, 14, 24, 230] },
 ];
 
 export function groundTempToRgba(tempC: number): Rgba {
@@ -374,8 +380,8 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     title: 'Ground Temp',
     unit: '°C',
     gradientCss: stopsToGradientCss(TEMP_STOPS, 'value'),
-    lowLabel: '-20°C',
-    midLabel: '+5°C',
+    lowLabel: '-30°C',
+    midLabel: '0°C',
     highLabel: '+30°C',
   },
   precip: {
