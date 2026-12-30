@@ -414,7 +414,9 @@ export async function downloadOfflinePack(opts: {
     const next = async (): Promise<void> => {
       for (let job = queue.shift(); job; job = queue.shift()) {
         try {
-          bytesDownloaded += await job();
+          // In two steps: `+=` would forget what the other downloads added during the wait
+          const bytes = await job();
+          bytesDownloaded += bytes;
           cached += 1;
         } catch (err) {
           if (err instanceof OfflineStorageFullError) {

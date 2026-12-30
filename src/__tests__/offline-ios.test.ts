@@ -378,6 +378,7 @@ describe('downloadOfflinePack', () => {
     expect(res.failed).toBe([...asked.keys()].filter((u) => /openfreemap.*\/14\//.test(u)).length);
     expect(res.failed).toBeGreaterThan(0);
     expect(cache.put).toHaveBeenCalled();
+    expect(res.bytesDownloaded).toBe(res.cached * 'tile'.length);
     expect(await listOfflinePacks()).toHaveLength(1);
   });
 
