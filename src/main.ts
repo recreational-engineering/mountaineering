@@ -1285,6 +1285,12 @@ function bootstrap(): void {
       // Finish loading the detailed forecast for this view, then keep it for the whole video
       await maybeLoadRefinedWeather();
       while (refinedInFlight.size > 0) await Promise.allSettled([...refinedInFlight]);
+      const cloudBase = weatherService.getBaseGrid();
+      if (layers.cloud.visible && cloudBase) {
+        // Otherwise the first frames could be recorded before any cloud is shown
+        await cloudGrid.ensure(cloudBase);
+        renderClouds();
+      }
       signal.throwIfAborted();
       videoGrids = { base: weatherService.getBaseGrid(), refined: weatherService.getRefinedGrid() };
       const { base, refined } = videoGrids;
