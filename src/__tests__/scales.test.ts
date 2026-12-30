@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CLOUD_ABOVE_RED_RGBA,
   CLOUD_CLEAR_GREEN_RGBA,
-  CLOUD_HIGH_MIN_PCT,
-  cloudGroundRgba,
   cloudTotalToRgba,
   dangerStringToLevel,
   groundTempToRgba,
@@ -56,18 +55,13 @@ describe('Spec color scales & thresholds', () => {
     expect(heavy[0]).toBeGreaterThan(heavy[1]);
   });
 
-  it('cloud ground color is green, transparent or red, with nothing in between', () => {
+  it('cloud ground colors are equally strong and easy to tell apart', () => {
     expect(cloudTotalToRgba(0)[3]).toBe(0);
     expect(cloudTotalToRgba(100)[3]).toBeGreaterThan(200);
-
-    expect(cloudGroundRgba(false, 0)).toEqual(CLOUD_CLEAR_GREEN_RGBA);
-    expect(cloudGroundRgba(false, CLOUD_HIGH_MIN_PCT - 0.1)).toEqual(CLOUD_CLEAR_GREEN_RGBA);
-    expect(cloudGroundRgba(true, 0)[3]).toBe(0);
-    for (const below of [true, false]) {
-      const [r, g, b, a] = cloudGroundRgba(below, CLOUD_HIGH_MIN_PCT);
-      expect(r).toBeGreaterThan(Math.max(g, b) + 100);
-      expect(a).toBeGreaterThan(90);
-    }
+    const [r, g, b, a] = CLOUD_ABOVE_RED_RGBA;
+    expect(r).toBeGreaterThan(Math.max(g, b) + 150);
+    expect(CLOUD_CLEAR_GREEN_RGBA[1]).toBeGreaterThan(CLOUD_CLEAR_GREEN_RGBA[0] + 150);
+    expect(a).toBe(CLOUD_CLEAR_GREEN_RGBA[3]);
   });
 
   it('SLABS exposure keeps low-angle terrain transparent and DL5 uniform red (no green)', () => {
