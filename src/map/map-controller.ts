@@ -159,6 +159,8 @@ function withVisibility(layers: LayerSpecification[], visible: boolean): LayerSp
   );
 }
 
+const MAX_PITCH = 75;
+
 export class MapController {
   readonly map: MapLibreMap;
   private is3D = DEFAULT_VIEW.is3D;
@@ -476,7 +478,7 @@ export class MapController {
       maxBounds: ALPS_MAX_BOUNDS,
       minZoom: 6.2,
       maxZoom: 18,
-      maxPitch: 75,
+      maxPitch: initial.is3D ? MAX_PITCH : 0,
       pixelRatio: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1,
       maxTileCacheSize: isMobileScreen ? 24 : undefined,
       attributionControl: false, // Credits are in the settings panel
@@ -640,12 +642,17 @@ export class MapController {
     this.is3D = enabled;
     this.whenReady(() => {
       if (enabled) {
+        this.map.setMaxPitch(MAX_PITCH);
         this.map.setTerrain({ source: 'dem', exaggeration: 1.15 });
         if (this.map.getPitch() < 25) {
           this.map.easeTo({ pitch: 44, duration: 500 });
         }
       } else {
         this.map.setTerrain(null);
+        // The flat view can't be tilted; the limit comes after the camera has laid down smoothly
+        void this.map.once('moveend', () => {
+          if (!this.is3D) this.map.setMaxPitch(0);
+        });
         this.map.easeTo({ pitch: 0, duration: 400 });
       }
       this.map.triggerRepaint();
@@ -888,25 +895,16 @@ export class MapController {
     });
   }
 
-  setUserLocation(lng: number | null, lat: number | null, accuracyM?: number): void {
-    if (lng === null || lat === null) {
+  setUserLocation(pos: { lng: number; lat: number } | null): void {
+    if (!pos) {
       this.gpsMarker?.remove();
       this.gpsMarker = null;
-      return;
-    }
-    if (!this.gpsMarker) {
+    } else if (this.gpsMarker) {
+      this.gpsMarker.setLngLat(pos);
+    } else {
       const el = document.createElement('div');
       el.className = 'gps-marker';
-      if (accuracyM !== undefined && Number.isFinite(accuracyM)) {
-        el.title = `GPS position (±${Math.round(accuracyM)} m)`;
-      } else {
-        el.title = 'GPS position';
-      }
-      this.gpsMarker = new Marker({ element: el, anchor: 'center' })
-        .setLngLat([lng, lat])
-        .addTo(this.map);
-    } else {
-      this.gpsMarker.setLngLat([lng, lat]);
+      this.gpsMarker = new Marker({ element: el, anchor: 'center' }).setLngLat(pos).addTo(this.map);
     }
   }
 

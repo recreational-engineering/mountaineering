@@ -225,17 +225,19 @@ export class TopBar {
     li.innerHTML = `
       <button type="button" class="search-result-btn favorite" id="gps-locate-btn">
         <span class="search-result-name">Current location</span>
-        <span class="search-result-sub truncate" role="status"></span>
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="7"/>
           <path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>
         </svg>
       </button>
+      <p class="note location-note" role="status"></p>
     `;
     const btn = li.querySelector('button')!;
     const status = li.querySelector<HTMLElement>('[role="status"]')!;
     btn.addEventListener('click', () => {
       btn.disabled = true;
+      // Closes the phone keyboard, which would cover the answer
+      this.searchInput.blur();
       status.textContent = 'Locating…';
       callbacks
         .onLocate()

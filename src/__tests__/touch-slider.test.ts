@@ -221,6 +221,7 @@ describe('layer card', () => {
       onChangeOpacity: vi.fn(),
       onToggleSnowlineMask: vi.fn(),
       onToggleScale: vi.fn(),
+      onToggleLocation: vi.fn(),
       onResetNorth: vi.fn(),
     });
     card.sync('winter', 'topo', layers, true);
