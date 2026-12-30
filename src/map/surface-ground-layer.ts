@@ -381,7 +381,8 @@ export class SurfaceGroundLayer extends GpuTileLayer {
     this.tileSources.set(key, source);
     const isCurrent = source.day?.date === this.date && source.version === this.sources.store.getVersion();
     const mayTry = source.failedAt === null || Date.now() - source.failedAt > RETRY_MS;
-    if (!isCurrent && !source.loading && mayTry) source.loading = this.load(id, key, source);
+    const mayBuild = mayTry && this.sources.store.isReady(this.date);
+    if (!isCurrent && !source.loading && mayBuild) source.loading = this.load(id, key, source);
     return source;
   }
 

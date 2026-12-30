@@ -54,7 +54,8 @@ function isCacheableRequest(request) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
 
   // Same-origin app shell & static assets
-  if (url.origin === self.location.origin) return true;
+  // The app keeps the forecast files of the last view and of offline areas itself
+  if (url.origin === self.location.origin) return !url.pathname.includes('/forecast/');
 
   // Scope S3 caching strictly to the public AWS Terrain DEM bucket
   if (url.hostname === 's3.amazonaws.com') {

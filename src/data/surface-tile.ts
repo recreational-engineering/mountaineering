@@ -1,5 +1,8 @@
 import {
   groundTempToRgba,
+  SNOW_HEIGHT_STOPS,
+  snowHeightToRgba,
+  snowQualityToRgba,
   precipSkyToRgba,
   RAIN_STOPS,
   SKY_STOPS,
@@ -31,6 +34,8 @@ const STATS_STEP = 4;
 /** Blocks per tile edge for the min/max shown in the legend. */
 export const STATS_BLOCKS = 8;
 
+export const needsTerrain = (layer: SurfaceLayerId): boolean => layer === 'temp' || layer === 'wind';
+
 export type DemLoader = (z: number, x: number, y: number) => Promise<DemTile>;
 
 /** Terrain heights at pixel centres of a tile, with `halo` extra pixels on each side. */
@@ -58,7 +63,7 @@ export async function loadTerrainWindow(
   loadDem: DemLoader,
   size = SURFACE_TILE_SIZE
 ): Promise<TerrainWindow | null> {
-  if (layer === 'precip') return null;
+  if (!needsTerrain(layer)) return null;
 
   const metersPerPixel = metersPerPixelAtLat(tileYToLat(y + 0.5, z), z, size);
   const halo = layer === 'wind' ? windHaloPixels(metersPerPixel) : 0;
@@ -208,6 +213,8 @@ export const COLOR_TABLES: Record<SurfaceLayerId, ColorTable> = {
   temp: buildTable(TEMP_STOPS[0].value, TEMP_STOPS[TEMP_STOPS.length - 1].value, groundTempToRgba),
   wind: buildTable(0, 100, windSpeedToRgba),
   precip: buildTable(0, 20, (v) => stopsToRgba(v, RAIN_STOPS)),
+  'snow-height': buildTable(0, SNOW_HEIGHT_STOPS[SNOW_HEIGHT_STOPS.length - 1].value, snowHeightToRgba),
+  'snow-quality': buildTable(0, 100, snowQualityToRgba),
 };
 
 /**

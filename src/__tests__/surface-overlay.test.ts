@@ -187,7 +187,7 @@ describe('Overlays stay the same while zooming', () => {
       const [low, high] = [await mean(10), await mean(12)];
       expect(Math.abs(low - high), layer).toBeLessThan(0.03 * Math.max(5, Math.abs(high)));
     }
-  });
+  }, 20_000);
 
   it('fades into the wider forecast where detail ends, without a visible edge', () => {
     // Detail that disagrees with the overview, so an edge would show

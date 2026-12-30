@@ -10,10 +10,9 @@ import {
   precipPinValue,
   slabsPinValue,
   slopePinValue,
-  snowPinValue,
   SurfacePoint,
 } from '../data/pin-values';
-import { loadTerrainWindow, renderSurfaceTile, SURFACE_MAX_ZOOM } from '../data/surface-tile';
+import { loadTerrainWindow, needsTerrain, renderSurfaceTile, SURFACE_MAX_ZOOM } from '../data/surface-tile';
 import {
   latticeToLngLat,
   nodesForView,
@@ -22,7 +21,6 @@ import {
   SURFACE_LAYERS,
   SurfaceWeatherStore,
 } from '../data/surface-weather';
-import { gridValueAt, renderWeatherTileRgba } from '../data/weather-protocol';
 import type { PointInspection, SlabsBreakdown, WeatherGrid, WeatherGridPoint } from '../types';
 import { buildInspectorMarkup } from '../ui/inspector-card';
 
@@ -63,6 +61,11 @@ function makeStore(shift = 0) {
     };
     store.putNode(p.x, p.y, parseSurfaceNode(raw, Date.now())!);
   }
+  const point = { snowDepthCm: Float32Array.of(40 + shift, 90 + shift), snowQuality: Float32Array.of(30, 70) };
+  store.setGrid({
+    bbox: ALPS_WEATHER_BBOX, cols: 2, rows: 2, times: [`${DATE}T11:00`, `${DATE}T12:00`],
+    points: Array.from({ length: 4 }, () => point as WeatherGridPoint),
+  } as WeatherGrid);
   return store;
 }
 
@@ -71,7 +74,7 @@ describe('Value of an overlay at the pin', () => {
     const store = makeStore();
     const onChange = vi.fn();
     const point = new SurfacePoint(SPOT.lng, SPOT.lat, store, loadDem, onChange);
-    if (layer !== 'precip') {
+    if (needsTerrain(layer)) {
       expect(point.read(layer, DATE, 11)).toBeNull();
       expect(point.isLoading(layer)).toBe(true);
       await vi.waitFor(() => expect(onChange).toHaveBeenCalledOnce());
@@ -87,7 +90,7 @@ describe('Value of an overlay at the pin', () => {
       const drawn = value.color!.match(/\d+/g)!.map(Number);
       // The overlay reads its colors from a table with fine steps
       for (let k = 0; k < 3; k++) expect(Math.abs(drawn[k] - tile.rgba[p * 4 + k])).toBeLessThanOrEqual(2);
-      const digits = layer === 'wind' ? 0 : 1;
+      const digits = layer === 'temp' || layer === 'precip' ? 1 : 0;
       if (tile.values[p] > 0.03 || layer !== 'precip') {
         expect(value.text.replace('−', '-')).toContain(tile.values[p].toFixed(digits));
       }
@@ -156,28 +159,6 @@ describe('Value of an overlay at the pin', () => {
     expect(seen).toEqual(new Set([css(CLOUD_ABOVE_RED_RGBA), css(CLOUD_CLEAR_GREEN_RGBA)]));
     expect(cloudPinValue(field, SPOT.lng, SPOT.lat, 3000)!.text).toBe('No cloud above');
     expect(cloudPinValue(field, 40, 47, 1000)).toBeNull();
-  });
-
-  it('has the snow value behind the drawn pixel, also where the fine grid fades out', () => {
-    const grid = (bbox: WeatherGrid['bbox'], cm: number) =>
-      ({
-        bbox, cols: 3, rows: 3, times: ['t'],
-        points: Array.from({ length: 9 }, (_, i) => ({ snowDepthCm: Float32Array.of(cm + i * 5) }) as WeatherGridPoint),
-      }) as WeatherGrid;
-    const base = grid([5, 43, 17, 49], 20);
-    const refined = grid([11.3, 47.2, 11.5, 47.4], 180);
-    const [z, size] = [10, 32];
-    const { x, y } = lngLatToTilePixel(SPOT.lng, SPOT.lat, z, size);
-    const { rgba } = renderWeatherTileRgba({
-      layer: 'snow-height', z, x, y, tileSize: size, baseGrid: base, refinedGrid: refined, hourIdx: 0,
-    });
-    for (let p = 0; p < size * size; p++) {
-      const lng = ((x + ((p % size) + 0.5) / size) / 2 ** z) * 360 - 180;
-      const lat = tileYToLat(y + (Math.floor(p / size) + 0.5) / size, z);
-      const value = snowPinValue('snow-height', gridValueAt('snow-height', base, refined, 0, lng, lat))!;
-      expect(value.color).toBe(css(rgba.subarray(p * 4)));
-    }
-    expect(snowPinValue('snow-height', gridValueAt('snow-height', base, null, 0, 30, 47))).toBeNull();
   });
 
   it('never calls uncolored avalanche terrain safe', () => {
