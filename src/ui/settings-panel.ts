@@ -7,6 +7,7 @@ import type {
   SeasonMode,
 } from '../types';
 import { escapeHtml } from '../utils/html';
+import { PROGRESS_MARKUP, replacePanel, showProgress } from './panel-markup';
 import { afterPaint } from './slider-activity';
 
 export interface SettingsPanelCallbacks {
@@ -32,6 +33,7 @@ export class SettingsPanel {
   private readonly container: HTMLElement;
   private readonly callbacks: SettingsPanelCallbacks;
   private includeBothBasemaps = false;
+  private builtHtml = '';
 
   constructor(container: HTMLElement, callbacks: SettingsPanelCallbacks) {
     this.container = container;
@@ -55,10 +57,6 @@ export class SettingsPanel {
   ): void {
     const isDownloading =
       offlineStats.progress !== null && offlineStats.progress.phase !== 'done';
-    const pct =
-      isDownloading && offlineStats.progress && offlineStats.progress.total > 0
-        ? Math.round((offlineStats.progress.done / offlineStats.progress.total) * 100)
-        : 0;
 
     const packsHtml =
       offlineStats.packs.length === 0
@@ -81,7 +79,7 @@ export class SettingsPanel {
               .join('')}
           </div>`;
 
-    this.container.innerHTML = `
+    const html = `
       <aside class="glass-card drawer-panel" id="settings-panel" aria-label="Application settings">
         <div class="panel-header">
           <h2 class="panel-title">Settings</h2>
@@ -119,7 +117,7 @@ export class SettingsPanel {
           <div class="panel-section">
             <div class="row">
               <p class="section-label">Offline maps</p>
-              <span class="note">${formatMb(offlineStats.totalBytes)}</span>
+              <span class="note" id="settings-offline-total"></span>
             </div>
             ${offlineStats.supported ? '' : `<p class="note danger">Offline storage is unavailable in this browser.</p>`}
             <label class="check-row">
@@ -128,11 +126,8 @@ export class SettingsPanel {
             </label>
             <button type="button" class="btn primary" id="settings-cache-view-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>${isDownloading ? 'Downloading…' : 'Download this area'}</button>
             ${
-              isDownloading && offlineStats.progress
-                ? `<div class="offline-progress-wrap">
-                    <div class="offline-progress-track"><div class="offline-progress-bar" style="width:${pct}%"></div></div>
-                    <p class="note">${escapeHtml(offlineStats.progress.message)}</p>
-                  </div>`
+              isDownloading
+                ? PROGRESS_MARKUP
                 : offlineStats.statusMsg
                   ? `<p class="note">${escapeHtml(offlineStats.statusMsg)}</p>`
                   : ''
@@ -160,6 +155,20 @@ export class SettingsPanel {
         </div>
       </aside>
     `;
+
+    // Download progress arrives many times a second. New markup would end a scroll each time.
+    if (html !== this.builtHtml || !this.container.querySelector('#settings-panel')) {
+      this.builtHtml = html;
+      replacePanel(this.container, html);
+      this.bind(offlineStats.packs);
+    }
+    this.container.querySelector('#settings-offline-total')!.textContent = formatMb(
+      offlineStats.totalBytes
+    );
+    showProgress(this.container, offlineStats.progress);
+  }
+
+  private bind(packs: OfflineMapPack[]): void {
 
     this.container
       .querySelector<HTMLButtonElement>('#settings-close-btn')!
@@ -218,13 +227,13 @@ export class SettingsPanel {
 
     for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-pack-view]')) {
       btn.addEventListener('click', () => {
-        const pack = offlineStats.packs.find((p) => p.id === btn.dataset.packView);
+        const pack = packs.find((p) => p.id === btn.dataset.packView);
         if (pack) this.callbacks.onViewOfflinePack(pack);
       });
     }
     for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-pack-update]')) {
       btn.addEventListener('click', () => {
-        const pack = offlineStats.packs.find((p) => p.id === btn.dataset.packUpdate);
+        const pack = packs.find((p) => p.id === btn.dataset.packUpdate);
         if (pack) this.callbacks.onUpdateOfflinePack(pack);
       });
     }

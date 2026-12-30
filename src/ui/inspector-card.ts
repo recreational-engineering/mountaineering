@@ -3,6 +3,7 @@ import { aspectDegToCardinal } from '../data/dem';
 import type { PinValue } from '../data/pin-values';
 import type { AvalancheRegionData, LayerId, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
 import { escapeHtml, sanitizeHttpUrl } from '../utils/html';
+import { replacePanel } from './panel-markup';
 
 export interface InspectorCallbacks {
   onClose: () => void;
@@ -402,12 +403,9 @@ export class InspectorCard {
     this.lastSeason = season;
     const alreadyFav = this.callbacks.isFavorited(data.dem.lng, data.dem.lat);
 
-    this.container.innerHTML = buildInspectorMarkup(
-      data,
-      season,
-      this.expanded,
-      alreadyFav,
-      this.values
+    replacePanel(
+      this.container,
+      buildInspectorMarkup(data, season, this.expanded, alreadyFav, this.values)
     );
 
     if (this.expanded) {
