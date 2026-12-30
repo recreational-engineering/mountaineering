@@ -7,13 +7,6 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: disk, from: '', memory: '' }
-          - { name: disk-files, from: files, memory: '' }
-          - { name: memory, from: files, memory: '1' }
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,7 +20,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - run: sed -i 's/PER_WINDOW = 560/PER_WINDOW = 560/' src/data/open-meteo-budget.ts
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
 
       - name: Build for GitHub Pages subpath
         env:
@@ -38,19 +35,4 @@ jobs:
         run: npx playwright install --with-deps --only-shell chromium
 
       - name: Use a downloaded area without internet
-        env:
-          SHELL_ONLY: 1
-          FAKE_FROM: ${{ matrix.from }}
-          IN_MEMORY: ${{ matrix.memory }}
-        run: |
-          sudo sysctl -w kernel.core_pattern=/tmp/core.%e.%p
-          ulimit -c unlimited
-          npm run test:offline -- --project=desktop || {
-            ls -la /tmp/core.*
-            command -v gdb || sudo apt-get install -y -q gdb >/dev/null
-            exe=$(ls ~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell)
-            for c in /tmp/core.*; do
-              gdb -batch -ex 'info threads' -ex 'bt 25' -ex 'info registers' -ex 'x/12i $pc-24' -ex 'x/s $rdi' -ex 'x/s $rsi' -ex 'x/s $rdx' -ex 'x/s $rax' "$exe" "$c" 2>&1 | tail -150
-            done
-            exit 1
-          }
+        run: npm run test:offline

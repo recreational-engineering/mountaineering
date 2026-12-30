@@ -14,7 +14,6 @@ export default defineConfig({
   use: {
     baseURL: `http://localhost:${PORT}/mountaineering/`,
     trace: 'off',
-    channel: process.env.SHELL_ONLY ? undefined : 'chromium',
   },
   projects: [
     { name: 'phone', use: { ...devices['iPhone 13'], browserName: 'chromium', deviceScaleFactor: 1 } },

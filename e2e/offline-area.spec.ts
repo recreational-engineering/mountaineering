@@ -64,12 +64,12 @@ async function satelliteLevel(near: number): Promise<number> {
 
 const isWater = ([r, , b]: number[]) => b > r + 25;
 
-test.beforeAll(async ({ browser, contextOptions, baseURL }, info) => {
-  // A profile on disk, because a private window keeps the saved area in memory only
+test.beforeAll(async ({ contextOptions, baseURL }, info) => {
+  // A profile on disk like a person's browser. In the private window that Playwright opens by itself,
+  // the areas are only in memory, and Chromium 153 crashes on GitHub at the end of the desktop download.
   profile = mkdtempSync(join(tmpdir(), 'offline-area-'));
-  const options = { ...contextOptions, ...info.project.use, baseURL };
-  context = process.env.IN_MEMORY ? await browser.newContext(options) : await chromium.launchPersistentContext(profile, options);
-  internet = new FakeInternet(context, (process.env.FAKE_FROM as 'files' | 'points') || (info.project.name === 'phone' ? 'files' : 'points'));
+  context = await chromium.launchPersistentContext(profile, { ...contextOptions, ...info.project.use, baseURL });
+  internet = new FakeInternet(context, info.project.name === 'phone' ? 'files' : 'points');
   await internet.start();
 });
 
@@ -91,7 +91,6 @@ test('downloads the area, and shows how far it is', async () => {
 
   const status = page.locator('#settings-offline-status');
   await expect(status).toContainText('Saved', { timeout: 150_000 });
-  await page.waitForTimeout(Number(process.env.EXTRA_WAIT ?? 0));
   await expect(status).toBeInViewport();
   await expect(status).not.toContainText('Missing');
   await expect(status).not.toContainText('less detail');
