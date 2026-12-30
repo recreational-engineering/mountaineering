@@ -1,3 +1,4 @@
+import { offlinePackNeedsUpdate } from '../data/offline-cache';
 import { ALL_TOUR_ATTRIBUTES } from '../config/alps';
 import { slopeAngleToHex } from '../config/scales';
 import { computeTourStats, formatDuration } from '../tour/planner';
@@ -196,7 +197,7 @@ export class TourPanel {
                 ${buildMiniProfileSvg(selectedProfile)}
                 ${
                   selectedPack
-                    ? `<p class="note ok">Offline · ${formatMb(selectedPack.bytesTotal)} · ${escapeHtml(new Date(selectedPack.updatedAt).toLocaleDateString())}</p>`
+                    ? `<p class="note ok">Offline · ${formatMb(selectedPack.bytesTotal)} · ${escapeHtml(new Date(selectedPack.updatedAt).toLocaleDateString())}${offlinePackNeedsUpdate(selectedPack) ? ' · update needed' : ''}</p>`
                     : ''
                 }
                 <div class="btn-row">

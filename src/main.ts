@@ -9,6 +9,7 @@ import {
   getDefaultTomorrowNoon,
   WINTER_ONLY_LAYERS,
 } from './config/alps';
+import { setContourOnlineStatus } from './data/contour-protocol';
 import { AvalancheService } from './data/avalanche';
 import { mixCloudFields } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
@@ -1336,6 +1337,7 @@ function bootstrap(): void {
     lastOnline = online;
     topBar.syncConnectivity(online);
     terrainProtocol.setOnlineStatus(online);
+    setContourOnlineStatus(online);
     if (settingsOpen) void renderSettingsPanel();
     if (reconnected) {
       if (videoExporting) refreshAfterVideo = true;
@@ -1514,6 +1516,7 @@ function bootstrap(): void {
   topBar.syncMode(mode, settingsOpen);
   topBar.syncConnectivity(isDeviceOnline());
   terrainProtocol.setOnlineStatus(isDeviceOnline());
+  setContourOnlineStatus(isDeviceOnline());
   bottomBar.setSchedule([selectedDate], selectedDate, selectedHour);
   layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
@@ -1528,6 +1531,7 @@ function bootstrap(): void {
     lastOnline = online;
     topBar.syncConnectivity(online);
     terrainProtocol.setOnlineStatus(online);
+    setContourOnlineStatus(online);
     if (settingsOpen) void renderSettingsPanel();
   });
 

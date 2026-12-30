@@ -3,7 +3,7 @@ import {
   BASEMAP_SOURCES,
   DEM_FALLBACK_TILES,
   DEM_PRIMARY_TILES,
-  OPENSNOWMAP_PISTES_TILES,
+  OPENFREEMAP_TILES,
   SWISS_BOUNDS,
   WAYMARKED_HIKING_TILES,
 } from '../config/alps';
@@ -28,10 +28,18 @@ import {
   putTileRecord,
   saveOfflinePack,
 } from './offline-store';
+import { SKI_TILES_MAX_ZOOM, SKI_TILES_MIN_ZOOM, prefetchSkiTiles } from './ski-tiles';
 
 export const OFFLINE_CACHE_NAME = LEGACY_SW_CACHE_NAME;
 export const MAX_OFFLINE_TILES = 120;
 export const DEFAULT_PACK_MAX_TILES = 450;
+
+/** 2: Topo is drawn from vector tiles. Older packs hold map images that are no longer used. */
+export const OFFLINE_PACK_FORMAT = 2;
+
+export function offlinePackNeedsUpdate(pack: OfflineMapPack): boolean {
+  return (pack.format ?? 1) < OFFLINE_PACK_FORMAT;
+}
 
 export interface TileCoord {
   z: number;
@@ -220,8 +228,8 @@ function getTileRangeWithOptionalHalo(
 /**
  * Computes a complete on-device offline download plan around a planned tour or viewport area:
  * - Selected basemap (or both Topo + Satellite when requested)
- * - Swisstopo 1:25k / SWISSIMAGE overlays automatically when bbox intersects Switzerland
- * - Active seasonal overlay (hiking trails in summer, ski pistes in winter)
+ * - Swisstopo SWISSIMAGE automatically with Satellite when bbox intersects Switzerland
+ * - Hiking trails in summer (pistes and lifts are bundled with the app)
  * - Terrarium DEM tiles (with Mapterhorn -> AWS fallback) including a +1 cardinal halo so
  *   on-device Slope Angle & SLABS-1LR Web Worker rendering works seamlessly offline.
  */
@@ -264,19 +272,18 @@ export function computeTourOfflinePlan(opts: {
 
   const addForBasemap = (bm: BasemapId, z: number): boolean => {
     const coreCoords = getTileRangeWithOptionalHalo(bbox, z, 0);
-    const templates =
-      bm === 'satellite' ? BASEMAP_SOURCES.esriSatellite : BASEMAP_SOURCES.opentopomap;
-    for (let i = 0; i < coreCoords.length; i++) {
-      const c = coreCoords[i];
-      if (!pushTile({ url: formatTileUrl(templates[i % templates.length], c), kind: 'basemap', ...c })) {
+    for (const c of coreCoords) {
+      // Topo is drawn from these tiles, and town and hut names come from them on both base maps
+      if (!pushTile({ url: formatTileUrl(OPENFREEMAP_TILES, c), kind: 'basemap', ...c })) return false;
+      if (bm !== 'satellite') continue;
+      if (!pushTile({ url: formatTileUrl(BASEMAP_SOURCES.esriSatellite[0], c), kind: 'basemap', ...c })) {
         return false;
       }
-      if (coversSwitzerland) {
-        const swissTpl =
-          bm === 'satellite' ? BASEMAP_SOURCES.swisstopoAerial[0] : BASEMAP_SOURCES.swisstopoTopo[0];
-        if (!pushTile({ url: formatTileUrl(swissTpl, c), kind: 'swiss', ...c })) {
-          return false;
-        }
+      if (
+        coversSwitzerland &&
+        !pushTile({ url: formatTileUrl(BASEMAP_SOURCES.swisstopoAerial[0], c), kind: 'swiss', ...c })
+      ) {
+        return false;
       }
     }
     return true;
@@ -320,11 +327,10 @@ export function computeTourOfflinePlan(opts: {
   };
 
   const addSeasonalOverlay = (z: number): boolean => {
-    const coreCoords = getTileRangeWithOptionalHalo(bbox, z, 0);
-    const tpl =
-      opts.season === 'summer' ? WAYMARKED_HIKING_TILES[0] : OPENSNOWMAP_PISTES_TILES[0];
-    for (const c of coreCoords) {
-      if (!pushTile({ url: formatTileUrl(tpl, c), kind: 'overlay', ...c })) {
+    // Pistes and lifts are bundled with the app
+    if (opts.season !== 'summer') return true;
+    for (const c of getTileRangeWithOptionalHalo(bbox, z, 0)) {
+      if (!pushTile({ url: formatTileUrl(WAYMARKED_HIKING_TILES[0], c), kind: 'overlay', ...c })) {
         return false;
       }
     }
@@ -422,6 +428,11 @@ export async function downloadOfflinePack(opts: {
       : 'Offline — checking existing cached tiles…',
   });
 
+  if (online && !isNativeApp()) {
+    const zooms = [SKI_TILES_MIN_ZOOM, 9, 10, SKI_TILES_MAX_ZOOM];
+    await prefetchSkiTiles(computeTileListForBbox(plan.bbox, zooms, 2000));
+  }
+
   const concurrency = 6;
   let cursor = 0;
 
@@ -513,6 +524,7 @@ export async function downloadOfflinePack(opts: {
     includeBothBasemaps: opts.includeBothBasemaps,
     season: opts.season,
     zooms: plan.zooms,
+    format: OFFLINE_PACK_FORMAT,
     tileCount: cached,
     bytesTotal: bytesDownloaded,
     hasWeather,

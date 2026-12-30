@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "data:eaws": "node scripts/build-eaws-regions.mjs",
+    "data:ski": "node scripts/build-ski-map.mjs",
     "data:overlay-fixtures": "node scripts/record-overlay-fixtures.mjs",
     "ios:sync": "npm run build && npx cap sync ios",
     "ios:open": "npx cap open ios"
@@ -22,12 +23,19 @@
     "@capacitor/network": "^8.0.2",
     "@capacitor/share": "^8.0.4",
     "@capacitor/status-bar": "^8.0.6",
+    "maplibre-contour": "^0.2.0",
     "maplibre-gl": "^6.23.1",
     "mediabunny": "^1.66.8"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.7.2",
     "@capacitor/ios": "^8.7.2",
+    "@mapbox/vector-tile": "^3.0.0",
+    "@maplibre/geojson-vt": "^7.1.1",
+    "@maplibre/maplibre-gl-style-spec": "^27.7.0",
+    "@maplibre/vt-pbf": "^4.3.5",
+    "pbf": "^5.2.1",
+    "pngjs": "^7.0.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"
