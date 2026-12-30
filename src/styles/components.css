@@ -508,10 +508,10 @@ input[type='checkbox'] {
   accent-color: var(--ink);
 }
 
-/* Range inputs: thin track, block handle */
+/* Range inputs: thin track, slim handle. `.slider-hit` is what a finger can grab. */
 input[type='range'] {
-  --thumb-w: 8px;
-  --thumb-h: 16px;
+  --thumb-w: 4px;
+  --thumb-h: 12px;
   appearance: none;
   -webkit-appearance: none;
   height: 24px;
@@ -549,8 +549,6 @@ input[type='range']::-moz-range-thumb {
 
 @media (any-pointer: coarse) {
   input[type='range'] {
-    --thumb-w: 14px;
-    --thumb-h: 24px;
     height: 32px;
   }
 
@@ -754,7 +752,7 @@ input[type='range']::-moz-range-thumb {
 }
 
 .time-slider.time-slider {
-  --thumb-h: 20px;
+  --thumb-h: 18px;
 }
 
 .time-slider.time-slider::-webkit-slider-runnable-track {
@@ -770,12 +768,6 @@ input[type='range']::-moz-range-thumb {
 .time-slider.time-slider::-moz-range-track {
   height: 12px;
   background: #000;
-}
-
-@media (any-pointer: coarse) {
-  .time-slider.time-slider {
-    --thumb-h: 28px;
-  }
 }
 
 .time-display {
