@@ -588,7 +588,7 @@ export class MapController {
       maxPitch: 75,
       pixelRatio: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1,
       maxTileCacheSize: isMobileScreen ? 24 : undefined,
-      attributionControl: { compact: true },
+      attributionControl: false, // Credits are in the settings panel
     });
 
     this.map.getCanvas().addEventListener('webglcontextrestored', () => {
@@ -642,12 +642,6 @@ export class MapController {
 
       if (this.is3D) {
         this.map.setTerrain({ source: 'dem', exaggeration: 1.15 });
-      }
-
-      const attribEl = container.querySelector('.maplibregl-ctrl-attrib');
-      if (attribEl) {
-        attribEl.classList.remove('maplibregl-compact-show');
-        attribEl.removeAttribute('open');
       }
 
       this.ready = true;

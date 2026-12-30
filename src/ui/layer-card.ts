@@ -7,6 +7,7 @@ export interface LayerCardCallbacks {
   onToggleLayer: (id: LayerId, visible: boolean) => void;
   onChangeOpacity: (id: LayerId, opacity: number) => void;
   onToggleSnowlineMask: (enabled: boolean) => void;
+  onToggleScale: (visible: boolean) => void;
 }
 
 const LAYER_LABELS: Record<LayerId, string> = {
@@ -28,9 +29,11 @@ export class LayerCard {
   private season: SeasonMode = 'winter';
   private basemap: BasemapId = 'topo';
   private snowlineMask = true;
+  private showScale: boolean;
   private layers: Record<LayerId, LayerState> | null = null;
 
-  constructor(container: HTMLElement, callbacks: LayerCardCallbacks) {
+  constructor(container: HTMLElement, showScale: boolean, callbacks: LayerCardCallbacks) {
+    this.showScale = showScale;
     this.container = container;
     this.callbacks = callbacks;
   }
@@ -157,6 +160,13 @@ export class LayerCard {
               <button type="button" class="seg-btn${this.basemap === 'topo' ? ' active' : ''}" id="basemap-topo-btn">Topo</button>
               <button type="button" class="seg-btn${this.basemap === 'satellite' ? ' active' : ''}" id="basemap-sat-btn">Satellite</button>
             </div>
+            <div class="layer-item-row">
+              <label class="layer-item-label" for="scale-toggle">Scale</label>
+              <span class="switch">
+                <input type="checkbox" id="scale-toggle" ${this.showScale ? 'checked' : ''} />
+                <span class="switch-track"></span>
+              </span>
+            </div>
           </div>
           ${renderGroup('Weather', ALWAYS_LAYERS)}
           ${this.season === 'winter' ? renderGroup('Winter', WINTER_ONLY_LAYERS) : ''}
@@ -178,6 +188,12 @@ export class LayerCard {
     this.container
       .querySelector<HTMLButtonElement>('#basemap-sat-btn')!
       .addEventListener('click', () => this.callbacks.onChangeBasemap('satellite'));
+
+    const scaleCb = this.container.querySelector<HTMLInputElement>('#scale-toggle')!;
+    scaleCb.addEventListener('change', () => {
+      this.showScale = scaleCb.checked;
+      this.callbacks.onToggleScale(scaleCb.checked);
+    });
 
     const maskCb = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
     maskCb?.addEventListener('change', () => this.callbacks.onToggleSnowlineMask(maskCb.checked));
