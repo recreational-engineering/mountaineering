@@ -3,7 +3,15 @@ import type { OfflineMapPack, OfflineStorageStats } from '../types';
 export const OFFLINE_DB_NAME = 'mt-offline-db';
 export const OFFLINE_DB_VERSION = 1;
 export const MAX_PASSIVE_TILES = 1500;
-export const LEGACY_SW_CACHE_NAME = 'mt-offline-v1';
+/** Written by public/sw.js too, which must use the same name. */
+export const SW_DATA_CACHE_NAME = 'mt-offline-v6';
+
+export class OfflineStorageFullError extends Error {
+  constructor() {
+    super('Not enough free storage on this device for this map.');
+    this.name = 'OfflineStorageFullError';
+  }
+}
 
 export const KV_CLOUD_PACK_PREFIX = 'weather:cloudpack:';
 export const KV_FILE_PACK_PREFIX = 'weather:filepack:';
@@ -149,6 +157,10 @@ function openDb(): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => {
         const db = req.result;
+        // Safari closes the database of a page that was in the background
+        db.onclose = () => {
+          dbPromise = null;
+        };
         db.onversionchange = () => {
           db.close();
           dbPromise = null;
@@ -170,6 +182,12 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 
   return dbPromise;
+}
+
+/** Safari drops the connection without a close event, and every later use of it fails. */
+function isConnectionLost(err: unknown): boolean {
+  const { name, message } = (err ?? {}) as Partial<DOMException>;
+  return name === 'InvalidStateError' || (name === 'UnknownError' && /connection/i.test(message ?? ''));
 }
 
 function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
@@ -244,7 +262,10 @@ async function prunePassiveTilesIdb(db: IDBDatabase): Promise<void> {
   }
 }
 
-export async function getTileRecord(rawUrl: string): Promise<StoredTileRecord | null> {
+export async function getTileRecord(
+  rawUrl: string,
+  mayReopen = true
+): Promise<StoredTileRecord | null> {
   const key = canonicalizeTileUrl(rawUrl);
 
   if (memoryAdapter) {
@@ -272,8 +293,10 @@ export async function getTileRecord(rawUrl: string): Promise<StoredTileRecord | 
       data: rec.data.slice(0),
       packIds: Array.isArray(rec.packIds) ? [...rec.packIds] : [],
     };
-  } catch {
-    return null;
+  } catch (err) {
+    if (!mayReopen || !isConnectionLost(err)) return null;
+    dbPromise = null;
+    return getTileRecord(rawUrl, false);
   }
 }
 
@@ -307,7 +330,10 @@ export async function putTileRecord(
   }
 
   const db = await openDb();
-  if (!db) return;
+  if (!db) {
+    if (packId) throw new Error('Offline storage is unavailable');
+    return;
+  }
 
   try {
     const tx = db.transaction(STORE_TILES, 'readwrite');
@@ -331,8 +357,12 @@ export async function putTileRecord(
         void prunePassiveTilesIdb(db);
       }
     }
-  } catch {
-    // Ignore quota / private browsing storage errors
+  } catch (err) {
+    if (isConnectionLost(err)) dbPromise = null;
+    // What was only kept in passing may be lost, a map the user asked for may not
+    if (!packId) return;
+    if ((err as DOMException | null)?.name === 'QuotaExceededError') throw new OfflineStorageFullError();
+    throw err;
   }
 }
 
@@ -488,10 +518,10 @@ export async function clearAllOfflineStorage(): Promise<void> {
     }
   }
 
-  // Also clear legacy web Service Worker CacheStorage if present
+  // Pistes, routes and forecasts kept by the service worker. The app itself stays available offline
   try {
     if (typeof caches !== 'undefined') {
-      await caches.delete(LEGACY_SW_CACHE_NAME);
+      await caches.delete(SW_DATA_CACHE_NAME);
     }
   } catch {
     // Ignore CacheStorage errors
@@ -791,24 +821,27 @@ export async function fetchTileNetworkFirst(
   if (opts.online) {
     try {
       const live = await fetchSingleUrlLive(url, timeoutMs, opts.signal);
-      void putTileRecord(url, live.data.slice(0), live.contentType, opts.packId);
+      const saved = putTileRecord(url, live.data, live.contentType, opts.packId);
+      if (opts.packId) await saved;
       return { data: live.data, contentType: live.contentType, fromCache: false };
     } catch (err) {
       if (opts.signal?.aborted || isAbortError(err)) {
         throw createAbortError();
       }
+      if (err instanceof OfflineStorageFullError) throw err;
       lastErr = err;
     }
 
     if (opts.fallbackUrl) {
       try {
         const liveFallback = await fetchSingleUrlLive(opts.fallbackUrl, timeoutMs, opts.signal);
-        void putTileRecord(
+        const saved = putTileRecord(
           opts.fallbackUrl,
-          liveFallback.data.slice(0),
+          liveFallback.data,
           liveFallback.contentType,
           opts.packId
         );
+        if (opts.packId) await saved;
         return {
           data: liveFallback.data,
           contentType: liveFallback.contentType,
@@ -818,6 +851,7 @@ export async function fetchTileNetworkFirst(
         if (opts.signal?.aborted || isAbortError(err)) {
           throw createAbortError();
         }
+        if (err instanceof OfflineStorageFullError) throw err;
         lastErr = err;
       }
     }

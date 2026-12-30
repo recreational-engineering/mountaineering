@@ -27,6 +27,7 @@ npm run typecheck   # Strict TypeScript check
 npm test            # Vitest unit tests
 npm run build       # Production build (base '/')
 VITE_BASE_PATH=/mountaineering/ npm run build  # GitHub Pages build check
+npm run test:offline # After the GitHub Pages build: downloads an area and uses every feature in it without internet
 npm run data:eaws   # Regenerate src/data/eaws-alps-regions.json from eaws/eaws-regions
 ```
 
@@ -35,7 +36,7 @@ npm run data:eaws   # Regenerate src/data/eaws-alps-regions.json from eaws/eaws-
 On every task, complete this end-to-end loop:
 
 1. **Self-review**: Inspect `git diff` for correctness, cleanliness, attribution/safety compliance, and strict alignment with `SPEC.md` (`SPEC-xxx` IDs). Confirm `git diff SPEC.md` has **zero** unintended diffs.
-2. **Verify locally**: Run `npm run typecheck`, `npm test`, and `VITE_BASE_PATH=/mountaineering/ npm run build`. Verify UI/map changes in a browser when possible and check console errors.
+2. **Verify locally**: Run `npm run typecheck`, `npm test`, `VITE_BASE_PATH=/mountaineering/ npm run build`, and `npm run test:offline`. A new feature needs a case in `e2e/offline-area.spec.ts`. Verify UI/map changes in a browser when possible and check console errors.
 3. **Merge to `main`**: Commit and push directly to `main` (or, if working on a feature branch/PR, verify CI passes, self-review, merge into `main`, and delete the branch).
 4. **Deploy & verify GitHub Pages**: Confirm `.github/workflows/deploy.yml` runs on `main` and both `build` and `deploy` jobs finish with `conclusion: success`, and verify https://recreational-engineering.github.io/mountaineering/ responds with HTTP 200.
 

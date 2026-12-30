@@ -1,5 +1,6 @@
 import { addProtocol } from 'maplibre-gl';
 import hikingIndex from './hiking-tiles-index.json';
+import { SW_DATA_CACHE_NAME } from './offline-store';
 import skiIndex from './ski-tiles-index.json';
 
 /**
@@ -40,7 +41,12 @@ async function loadBundledTile(
   signal?: AbortSignal
 ): Promise<ArrayBuffer> {
   if (!hasBundledTile(set, z, x, y)) return new ArrayBuffer(0);
-  const res = await fetch(bundledTileUrl(set, z, x, y), { signal });
+  const url = bundledTileUrl(set, z, x, y);
+  const res = await fetch(url, { signal }).catch(async (err: unknown) => {
+    const saved = signal?.aborted || typeof caches === 'undefined' ? undefined : await caches.match(url);
+    if (!saved) throw err;
+    return saved;
+  });
   if (!res.ok) throw new Error(`Tile ${set}/${z}/${x}/${y}: HTTP ${res.status}`);
   const data = await gunzip(await res.arrayBuffer());
   // Some servers answer a missing file with their HTML start page
@@ -68,21 +74,23 @@ export function registerBundledTileProtocol(): void {
   });
 }
 
-/** On the web, fetching a bundled tile once lets the service worker keep it for offline use. */
-export async function prefetchBundledTiles(
+export function bundledTileUrls(
   sets: BundledTileset[],
   tiles: Array<{ z: number; x: number; y: number }>
-): Promise<void> {
-  const urls = sets.flatMap((set) =>
+): string[] {
+  return sets.flatMap((set) =>
     tiles
       .filter((t) => hasBundledTile(set, t.z, t.x, t.y))
       .map((t) => bundledTileUrl(set, t.z, t.x, t.y))
   );
-  // A few at a time, so that no request spends its timeout waiting in the browser's queue
-  const next = async (): Promise<void> => {
-    for (let url = urls.pop(); url; url = urls.pop()) {
-      await fetch(url, { signal: AbortSignal.timeout(8000) }).catch(() => undefined);
-    }
-  };
-  await Promise.all(Array.from({ length: 6 }, next));
+}
+
+/** On the web, bundled tiles are files on the server, so offline use needs a copy. Returns its size. */
+export async function saveBundledTile(url: string): Promise<number> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const cache = await caches.open(SW_DATA_CACHE_NAME);
+  const size = (await res.clone().arrayBuffer()).byteLength;
+  await cache.put(url, res);
+  return size;
 }

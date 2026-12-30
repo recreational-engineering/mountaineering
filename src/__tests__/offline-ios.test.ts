@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_PACK_MAX_TILES,
   OFFLINE_PACK_FORMAT,
+  computeTileListForBbox,
   computeTourOfflinePlan,
+  downloadOfflinePack,
+  listOfflinePacks,
   offlinePackNeedsUpdate,
 } from '../data/offline-cache';
 import {
   MAX_PASSIVE_TILES,
+  OfflineStorageFullError,
   canonicalizeTileUrl,
   clearPassiveTileCache,
   createMemoryOfflineAdapter,
@@ -213,7 +218,43 @@ describe('computeTourOfflinePlan', () => {
       season: 'winter',
       maxTiles: 100,
     });
-    expect(capped.tiles.length).toBe(100);
+    expect(capped.tiles.length).toBeLessThanOrEqual(100);
+    expect(capped.isDetailed).toBe(false);
+  });
+
+  it.each([
+    ['a phone view', [11.29, 47.19, 11.52, 47.43]],
+    ['a desktop view', [10.6, 46.9, 12.2, 47.6]],
+  ] as const)('saves whole zoom levels without gaps for %s', (_name, bbox) => {
+    const plan = computeTourOfflinePlan({
+      bbox: [...bbox],
+      basemap: 'satellite',
+      season: 'winter',
+    });
+    expect(plan.tiles.length).toBeLessThanOrEqual(DEFAULT_PACK_MAX_TILES);
+    for (const host of ['openfreemap', 'arcgisonline', 'mapterhorn']) {
+      const byZoom = new Map<number, Set<string>>();
+      for (const t of plan.tiles.filter((t) => t.url.includes(host))) {
+        byZoom.set(t.z, (byZoom.get(t.z) ?? new Set()).add(`${t.x}/${t.y}`));
+      }
+      const zooms = [...byZoom.keys()].sort((a, b) => a - b);
+      expect(zooms[0]).toBe(6);
+      expect(zooms).toEqual(zooms.map((_, i) => 6 + i));
+      for (const [z, saved] of byZoom) {
+        for (const c of computeTileListForBbox(plan.bbox, [z], Infinity)) {
+          expect(saved.has(`${c.x}/${c.y}`), `${host} ${z}/${c.x}/${c.y}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('saves a phone view with all details, and says when an area is too large for that', () => {
+    const plan = (bbox: [number, number, number, number]) =>
+      computeTourOfflinePlan({ bbox, basemap: 'topo', season: 'winter', includeBothBasemaps: true });
+    const phone = plan([11.29, 47.19, 11.52, 47.43]);
+    expect(phone.isDetailed).toBe(true);
+    expect(Math.max(...phone.tiles.filter((t) => t.url.includes('World_Imagery')).map((t) => t.z))).toBe(15);
+    expect(plan([10.6, 46.9, 12.2, 47.6]).isDetailed).toBe(false);
   });
 
   it('automatically includes Swisstopo tiles inside Switzerland and optional alternate basemap', () => {
@@ -303,5 +344,62 @@ describe('Offline Pack Pin Protection & Cleanup', () => {
     expect(stillShared!.packIds).toEqual(['pack-b']);
     expect(await getKvRecord('weather:pack:pack-a')).toBeNull();
     expect(await getKvRecord('weather:pack:pack-b')).toEqual({ ok: true });
+  });
+});
+
+describe('downloadOfflinePack', () => {
+  const area = {
+    id: 'area-1',
+    name: 'Area',
+    kind: 'area' as const,
+    bbox: [11.4, 47.3, 11.401, 47.301] as [number, number, number, number],
+    basemap: 'topo' as const,
+    season: 'winter' as const,
+  };
+  const cache = { put: vi.fn(async () => undefined) };
+
+  beforeEach(() => {
+    setTestMemoryStore(createMemoryOfflineAdapter());
+    vi.stubGlobal('caches', { open: async () => cache });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setTestMemoryStore(null);
+  });
+
+  it('asks again for tiles that failed, and counts those that still fail', async () => {
+    const asked = new Map<string, number>();
+    vi.stubGlobal('fetch', async (url: string) => {
+      asked.set(url, (asked.get(url) ?? 0) + 1);
+      const isDown = url.includes('openfreemap') && (url.includes('/14/') || asked.get(url) === 1);
+      return new Response('tile', { status: isDown ? 503 : 200 });
+    });
+    const res = await downloadOfflinePack(area);
+    expect(res.failed).toBe([...asked.keys()].filter((u) => /openfreemap.*\/14\//.test(u)).length);
+    expect(res.failed).toBeGreaterThan(0);
+    expect(cache.put).toHaveBeenCalled();
+    expect(res.bytesDownloaded).toBe(res.cached * 'tile'.length);
+    expect(await listOfflinePacks()).toHaveLength(1);
+  });
+
+  it('stops when the storage is full, and leaves nothing behind', async () => {
+    vi.stubGlobal('fetch', async () => new Response('tile'));
+    let puts = 0;
+    cache.put.mockImplementation(async () => {
+      if (++puts > 1) throw new OfflineStorageFullError();
+      return undefined;
+    });
+    await expect(downloadOfflinePack(area)).rejects.toThrow('Not enough free storage');
+    cache.put.mockImplementation(async () => undefined);
+    expect(await listOfflinePacks()).toHaveLength(0);
+    expect((await getOfflineStorageStats()).downloadedTiles).toBe(0);
+  });
+
+  it('reports a dead connection instead of listing an empty map', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('Load failed');
+    });
+    await expect(downloadOfflinePack(area)).rejects.toThrow('Download failed');
+    expect(await listOfflinePacks()).toHaveLength(0);
   });
 });

@@ -1,17 +1,13 @@
-const CACHE_NAME = 'mt-offline-v6';
+/** Pistes, routes and forecasts, also written by src/data/offline-store.ts, which must use the same name. */
+const DATA_CACHE = 'mt-offline-v6';
 
-const APP_SHELL = ['./', './index.html', './manifest.webmanifest'];
+/** The app itself. The build fills in every file and an id that changes with them (vite.config.ts). */
+const APP_FILES = ['./', './index.html', './manifest.webmanifest'];
+const APP_VERSION = 'dev';
+const APP_CACHE = `mt-app-${APP_VERSION}`;
 
+/** Map and terrain tiles are not here: the app keeps those in its own database. */
 const CACHEABLE_HOSTS = [
-  'a.tile.opentopomap.org',
-  'b.tile.opentopomap.org',
-  'c.tile.opentopomap.org',
-  'tile.opentopomap.org',
-  'server.arcgisonline.com',
-  'wmts.geo.admin.ch',
-  'tiles.mapterhorn.com',
-  's3.amazonaws.com',
-  'tiles.openfreemap.org',
   'api.open-meteo.com',
   'geocoding-api.open-meteo.com',
   'static.avalanche.report',
@@ -22,8 +18,8 @@ const CACHEABLE_HOSTS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL).catch(() => undefined))
+      .open(APP_CACHE)
+      .then((cache) => cache.addAll(APP_FILES))
       .then(() => self.skipWaiting())
   );
 });
@@ -35,13 +31,23 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter((key) => key !== DATA_CACHE && key !== APP_CACHE)
             .map((key) => caches.delete(key))
         )
       )
+      .then(dropOldMapTiles)
       .then(() => self.clients.claim())
   );
 });
+
+/** Earlier versions kept every map tile here a second time. */
+async function dropOldMapTiles() {
+  const cache = await caches.open(DATA_CACHE);
+  const requests = await cache.keys();
+  await Promise.all(
+    requests.filter((request) => !isCacheableRequest(request)).map((request) => cache.delete(request))
+  );
+}
 
 function isCacheableRequest(request) {
   if (request.method !== 'GET') return false;
@@ -57,12 +63,7 @@ function isCacheableRequest(request) {
   // The app keeps the forecast files of the last view and of offline areas itself
   if (url.origin === self.location.origin) return !url.pathname.includes('/forecast/');
 
-  // Scope S3 caching strictly to the public AWS Terrain DEM bucket
-  if (url.hostname === 's3.amazonaws.com') {
-    return url.pathname.startsWith('/elevation-tiles-prod/');
-  }
-
-  // Map tiles, DEM tiles, weather & avalanche JSON feeds
+  // Weather & avalanche JSON feeds
   return CACHEABLE_HOSTS.includes(url.hostname);
 }
 
@@ -77,7 +78,7 @@ self.addEventListener('fetch', (event) => {
         if (response && response.ok && response.type !== 'opaque') {
           const clone = response.clone();
           caches
-            .open(CACHE_NAME)
+            .open(DATA_CACHE)
             .then((cache) => cache.put(request, clone))
             .catch(() => {
               // Ignore quota errors
@@ -89,7 +90,7 @@ self.addEventListener('fetch', (event) => {
         if (request.signal?.aborted || (err && err.name === 'AbortError')) {
           throw err;
         }
-        const cached = await caches.match(request);
+        const cached = await caches.match(request, { ignoreVary: true });
         if (cached) return cached;
 
         if (request.mode === 'navigate') {

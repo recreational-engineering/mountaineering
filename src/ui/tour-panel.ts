@@ -209,7 +209,7 @@ export class TourPanel {
                   isDownloadingSelected
                     ? PROGRESS_MARKUP
                     : offlineStatus
-                      ? `<div class="note ok">${escapeHtml(offlineStatus)}</div>`
+                      ? `<div class="note" id="tour-offline-status" role="status">${escapeHtml(offlineStatus)}</div>`
                       : ''
                 }
               </div>

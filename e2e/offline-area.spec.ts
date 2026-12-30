@@ -1,0 +1,211 @@
+import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PNG } from 'pngjs';
+import { FakeInternet, SATELLITE_COLORS } from './fake-internet';
+
+/** Downloads an area once and then uses every feature in it without internet. */
+test.describe.configure({ mode: 'serial' });
+
+const SPOT = { lat: 47.3, lng: 11.4 };
+const LAYERS = {
+  cloud: /Cloud/i,
+  wind: /km\/h/,
+  temp: /°C/,
+  precip: /mm/,
+  'avalanche-detail': /%|exposure/i,
+  'avalanche-official': /3|considerable/i,
+  slope: /°/,
+  'snow-height': /cm/,
+  'snow-quality': /\d/,
+};
+
+let context: BrowserContext;
+let profile: string;
+let internet: FakeInternet;
+let page: Page;
+
+const view = (zoom: number, extra = '') =>
+  `./#z=${zoom}&lat=${SPOT.lat}&lng=${SPOT.lng}&p=0&d3=0&season=winter&layers=${extra}`;
+
+/** Opens the app like a closed one, not like a link within it. */
+async function open(zoom: number, extra = ''): Promise<void> {
+  await page?.close();
+  page = await context.newPage();
+  await page.goto(view(zoom, extra));
+  await expect(page.locator('#layer-card-toggle')).toBeVisible();
+}
+
+/** The part of the map that no panel covers on any screen. */
+async function picture(): Promise<PNG> {
+  const { width, height } = page.viewportSize()!;
+  const size = { width: 120, height: 120 };
+  const clip = { x: width / 2 - 60, y: height * 0.6 - 60, ...size };
+  return PNG.sync.read(await page.screenshot({ clip }));
+}
+
+function average({ data }: PNG): [number, number, number] {
+  const sum = [0, 0, 0];
+  for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) sum[c] += data[i + c];
+  return sum.map((v) => v / (data.length / 4)) as [number, number, number];
+}
+
+const distance = (a: number[], b: number[]) => Math.hypot(...a.map((v, i) => v - b[i]));
+
+/** The zoom level whose colour the satellite view shows. */
+async function satelliteLevel(near: number): Promise<number> {
+  const color = average(await picture());
+  const levels = SATELLITE_COLORS.map((_, i) => near - i);
+  const off = (z: number) => distance(color, SATELLITE_COLORS[z % SATELLITE_COLORS.length]);
+  const best = levels.reduce((a, b) => (off(b) < off(a) ? b : a));
+  return off(best) < 110 ? best : -1;
+}
+
+const isWater = ([r, , b]: number[]) => b > r + 25;
+
+test.beforeAll(async ({ contextOptions, baseURL }, info) => {
+  // A profile on disk like a person's browser. In the private window that Playwright opens by itself,
+  // the areas are only in memory, and Chromium 153 crashes on GitHub at the end of the desktop download.
+  profile = mkdtempSync(join(tmpdir(), 'offline-area-'));
+  context = await chromium.launchPersistentContext(profile, { ...contextOptions, ...info.project.use, baseURL });
+  internet = new FakeInternet(context, info.project.name === 'phone' ? 'files' : 'points');
+  await internet.start();
+});
+
+test.afterAll(async () => {
+  await context?.close();
+  if (profile) rmSync(profile, { recursive: true, force: true });
+});
+
+test('downloads the area, and shows how far it is', async () => {
+  await open(13.2);
+  await page.locator('#tool-settings-btn').click();
+  const button = page.locator('#settings-cache-view-btn');
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+
+  await expect(page.locator('.offline-progress-wrap')).toBeInViewport();
+  await expect(page.locator('.offline-progress-wrap')).toContainText('%');
+  await expect(button).toBeInViewport();
+
+  const status = page.locator('#settings-offline-status');
+  await expect(status).toContainText('Saved', { timeout: 150_000 });
+  await expect(status).toBeInViewport();
+  await expect(status).not.toContainText('Missing');
+  await expect(status).not.toContainText('less detail');
+  await expect(page.locator('.offline-pack-item')).toHaveCount(1);
+  expect([...internet.unknown]).toEqual([]);
+});
+
+test('opens without internet and shows the satellite view at every zoom', async () => {
+  await internet.cut();
+  await open(12, '&base=satellite');
+  await expect(page.locator('#top-offline-pill')).toBeVisible();
+  // Tiles are half the size of the map's own, so the view shows one level more than its zoom
+  for (const [zoom, level] of [[10, 11], [13, 14], [15, 16], [17, 16]]) {
+    await open(zoom, '&base=satellite');
+    await expect.poll(() => satelliteLevel(level), { message: `satellite at zoom ${zoom}` }).toBe(level);
+  }
+});
+
+test('shows the topo map in full detail when zooming in without internet', async () => {
+  await open(12, '&base=topo');
+  await expect.poll(async () => distance(average(await picture()), [36, 40, 43]), { message: 'map at zoom 12' }).toBeGreaterThan(4);
+  // The way a person gets there, instead of opening the app at the final zoom
+  const { width, height } = page.viewportSize()!;
+  await page.mouse.move(width / 2, height / 2);
+  for (let i = 0; i < 12 && zoomOf() < 15; i++) {
+    await page.mouse.wheel(0, -400);
+    await page.waitForTimeout(700);
+  }
+  expect(zoomOf()).toBeGreaterThanOrEqual(15);
+  await expect.poll(async () => isWater(average(await picture())), { message: 'finest map level' }).toBe(true);
+});
+
+const zoomOf = () => Number(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('z'));
+
+/** Contour lines are drawn in brown. */
+test('draws contour lines without internet', async () => {
+  await open(13, '&base=topo');
+  const brown = async () => {
+    const { data } = await picture();
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i] > data[i + 2] + 14) n++;
+    return n;
+  };
+  await expect.poll(brown).toBeGreaterThan(40);
+});
+
+for (const zoom of [12, 15.5]) {
+  test(`shows every overlay and its value at zoom ${zoom} without internet`, async () => {
+    await open(zoom, '&base=satellite');
+    const { width, height } = page.viewportSize()!;
+    await page.waitForTimeout(3000);
+    await page.mouse.click(width / 2, height * 0.6);
+    await expect(page.locator('#point-inspector')).toContainText(/\d+ m/);
+    const plain = await picture();
+
+    for (const [id, value] of Object.entries(LAYERS)) {
+      await toggle(id);
+      await expect(page.locator('#pin-values'), `${id} at the pin`).toContainText(value);
+      await expect
+        .poll(async () => changed(plain, await picture()), { message: `${id} on the map` })
+        .toBeGreaterThan(0.2);
+      await toggle(id);
+      await expect.poll(async () => changed(plain, await picture()), { message: `${id} switched off` }).toBeLessThan(0.1);
+    }
+  });
+}
+
+/** Share of the picture that differs clearly. */
+function changed(a: PNG, b: PNG): number {
+  let n = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    if (distance([...a.data.subarray(i, i + 3)], [...b.data.subarray(i, i + 3)]) > 12) n++;
+  }
+  return n / (a.data.length / 4);
+}
+
+async function toggle(id: string): Promise<void> {
+  await page.locator('#layer-card-toggle').click();
+  const box = page.locator(`#layer-toggle-${id}`);
+  await box.evaluate((el: HTMLInputElement) => el.click());
+  await page.locator('#layer-card-close').click();
+}
+
+test('changes hour and day, searches and shows tours without internet', async () => {
+  await open(13, 'temp');
+  const { width, height } = page.viewportSize()!;
+  await page.waitForTimeout(2000);
+  await page.mouse.click(width / 2, height * 0.6);
+  const degrees = async () =>
+    Number((await page.locator('#pin-values').textContent())!.replace('−', '-').match(/(-?[\d.]+)\s*°C/)?.[1]);
+  await expect.poll(degrees).not.toBeNaN();
+  const noon = await degrees();
+  await page.locator('#bottom-bar-mount input[type=range]').first().evaluate((el: HTMLInputElement) => {
+    el.value = '4';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect.poll(async () => (await degrees()) - noon).toBeCloseTo(-2, 0);
+  await page.locator('#date-next-btn').click();
+  await expect.poll(async () => (await degrees()) - noon).toBeCloseTo(1, 0);
+
+  await page.locator('#tool-search-btn').click();
+  await page.locator('#unified-search-input').fill('Zugspitze');
+  await expect(page.locator('#unified-search-results')).toContainText('Zugspitze');
+  await page.locator('#unified-search-close').click();
+
+  await page.locator('#tool-tour-btn').click();
+  await expect(page.locator('#tour-panel [data-tour-id]').first()).toBeVisible();
+});
+
+test('says so when a download is not possible, and stays usable', async () => {
+  await open(13);
+  await page.locator('#tool-settings-btn').click();
+  await page.locator('#settings-cache-view-btn').click();
+  await expect(page.locator('#settings-offline-status')).toContainText('No internet connection');
+  await expect(page.locator('#settings-cache-view-btn')).toBeEnabled();
+  await expect(page.locator('.offline-pack-item')).toHaveCount(1);
+});

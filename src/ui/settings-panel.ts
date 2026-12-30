@@ -32,7 +32,7 @@ function formatMb(bytes: number): string {
 export class SettingsPanel {
   private readonly container: HTMLElement;
   private readonly callbacks: SettingsPanelCallbacks;
-  private includeBothBasemaps = false;
+  private includeBothBasemaps = true;
   private builtHtml = '';
 
   constructor(container: HTMLElement, callbacks: SettingsPanelCallbacks) {
@@ -129,7 +129,7 @@ export class SettingsPanel {
               isDownloading
                 ? PROGRESS_MARKUP
                 : offlineStats.statusMsg
-                  ? `<p class="note">${escapeHtml(offlineStats.statusMsg)}</p>`
+                  ? `<p class="note" id="settings-offline-status" role="status">${escapeHtml(offlineStats.statusMsg)}</p>`
                   : ''
             }
             ${packsHtml}

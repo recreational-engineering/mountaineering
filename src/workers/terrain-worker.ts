@@ -1,5 +1,5 @@
 import { DEM_FALLBACK_TILES, DEM_PRIMARY_TILES } from '../config/alps';
-import { decodeTerrarium } from '../data/dem';
+import { decodeTerrarium, elevationsFromParent, findSavedParentDem } from '../data/dem';
 import { fetchTileNetworkFirst } from '../data/offline-store';
 import { drawSlabsTile, SLABS_HALO, SLABS_TILE_SIZE, slabsMeshForTile } from '../data/slabs-tile';
 import { renderSlopeTile } from '../data/slope-field';
@@ -215,6 +215,24 @@ function decodeBitmapToElevations(bitmap: ImageBitmap, full: boolean): Float32Ar
   return out;
 }
 
+/** For places zoomed in further than the terrain saved on this device. */
+async function demFromSavedParent(z: number, x: number, y: number, full: boolean): Promise<Float32Array | null> {
+  const parent = await findSavedParentDem(z, x, y);
+  if (!parent) return null;
+  const { data, contentType } = parent.tile;
+  const bitmap = await decodeBlobToBitmap(new Blob([data], { type: contentType }));
+  const size = bitmap.width;
+  if (size !== bitmap.height) return null;
+  return elevationsFromParent(
+    decodeBitmapToElevations(bitmap, true),
+    size,
+    parent.up,
+    x,
+    y,
+    full ? size : TILE_SIZE
+  );
+}
+
 async function fetchDemTile(
   z: number,
   x: number,
@@ -269,6 +287,12 @@ async function fetchDemTile(
             break;
           }
         }
+      }
+      const coarser = await demFromSavedParent(z, x, y, full);
+      if (coarser) {
+        // Real detail replaces it as soon as there is a connection
+        if (!full && !deviceOnline) cachePut(key, coarser);
+        return coarser;
       }
       throw lastErr ?? new Error(`Failed to load DEM tile ${key}`);
     })().finally(() => {
@@ -532,6 +556,8 @@ workerSelf.onmessage = (event: MessageEvent<TerrainWorkerRequest>) => {
   const msg = event.data;
 
   if (msg.type === 'setOnlineStatus') {
+    // Terrain made from coarser tiles must not outlive the outage
+    if (msg.online && !deviceOnline) demCache.clear();
     deviceOnline = msg.online;
     return;
   }

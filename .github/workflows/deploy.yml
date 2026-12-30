@@ -71,6 +71,15 @@ jobs:
           VITE_BASE_PATH: /mountaineering/
         run: npm run build
 
+      # Not for a new forecast alone: the app is the same then
+      - name: Install the test browser
+        if: github.event_name != 'schedule'
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Use a downloaded area without internet
+        if: github.event_name != 'schedule'
+        run: npm run test:offline
+
       - name: Add the forecast
         run: if [ -d forecast/files ]; then cp -r forecast/files dist/forecast; fi
 

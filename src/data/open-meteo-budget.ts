@@ -39,3 +39,19 @@ export function resetOpenMeteoBudget(): void {
   spent = [];
   blockedUntil = 0;
 }
+
+/**
+ * Repeats a load that ran out of requests once the limit allows more, for data that has to be complete.
+ * Gives up when the service itself refuses, because its limit may last for the rest of the day.
+ */
+export async function loadWithinLimit(
+  load: () => Promise<{ complete: boolean; retryInMs: number | null }>,
+  maxWaits = 3
+): Promise<boolean> {
+  for (let waits = 0; ; waits++) {
+    const { complete, retryInMs } = await load();
+    if (complete) return true;
+    if (retryInMs === null || waits === maxWaits || blockedUntil > Date.now()) return false;
+    await new Promise((resolve) => setTimeout(resolve, retryInMs));
+  }
+}
