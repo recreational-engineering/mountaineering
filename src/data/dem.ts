@@ -1,7 +1,7 @@
 import { DEM_FALLBACK_TILES, DEM_PRIMARY_TILES } from '../config/alps';
 import type { DemSample, TourProfilePoint, TourWaypoint } from '../types';
 import { decodeBlobToImageSource } from '../utils/tile-image';
-import { fetchTileNetworkFirst } from './offline-store';
+import { fetchTileNetworkFirst, type TileFetchResult } from './offline-store';
 
 let demOnlineChecker: () => boolean = () =>
   typeof navigator === 'undefined' ? true : navigator.onLine !== false;
@@ -103,6 +103,63 @@ export function computeSlopeAndAspect(
   };
 }
 
+/** How many zoom levels up a saved tile is looked for when the wanted one is not saved. */
+const MAX_LEVELS_UP = 6;
+
+/**
+ * The part of a coarser tile that lies below the tile z/x/y, `up` levels further in,
+ * smoothly resampled so that slopes show no steps.
+ */
+export function elevationsFromParent(
+  parent: Float32Array,
+  parentSize: number,
+  up: number,
+  x: number,
+  y: number,
+  outSize: number
+): Float32Array {
+  const span = 2 ** up;
+  const step = parentSize / span / outSize;
+  const left = ((x % span) / span) * parentSize;
+  const top = ((y % span) / span) * parentSize;
+  const max = parentSize - 1;
+  const clamp = (v: number) => (v < 0 ? 0 : v > max ? max : v);
+  const out = new Float32Array(outSize * outSize);
+  for (let j = 0; j < outSize; j++) {
+    const sy = clamp(top + (j + 0.5) * step - 0.5);
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(max, y0 + 1);
+    const fy = sy - y0;
+    for (let i = 0; i < outSize; i++) {
+      const sx = clamp(left + (i + 0.5) * step - 0.5);
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(max, x0 + 1);
+      const fx = sx - x0;
+      const upper = parent[y0 * parentSize + x0] * (1 - fx) + parent[y0 * parentSize + x1] * fx;
+      const lower = parent[y1 * parentSize + x0] * (1 - fx) + parent[y1 * parentSize + x1] * fx;
+      out[j * outSize + i] = upper * (1 - fy) + lower * fy;
+    }
+  }
+  return out;
+}
+
+/** The closest coarser terrain tile saved on this device, for places zoomed in further than what is saved. */
+export async function findSavedParentDem(
+  z: number,
+  x: number,
+  y: number
+): Promise<{ up: number; tile: TileFetchResult } | null> {
+  for (let up = 1; up <= Math.min(MAX_LEVELS_UP, z); up++) {
+    const at = [z - up, x >> up, y >> up] as const;
+    const tile = await fetchTileNetworkFirst(fillTemplate(DEM_PRIMARY_TILES[0], ...at), {
+      online: false,
+      fallbackUrl: fillTemplate(DEM_FALLBACK_TILES[0], ...at),
+    }).catch(() => null);
+    if (tile) return { up, tile };
+  }
+  return null;
+}
+
 export interface DemTile {
   z: number;
   x: number;
@@ -189,6 +246,8 @@ export class DemTileCache {
   private readonly maxEntries: number;
   private readonly cache = new Map<string, DemTile>();
   private readonly inflight = new Map<string, InflightDemEntry>();
+  /** Made from coarser tiles although online: not kept, so that real detail replaces them. */
+  private readonly makeshift = new WeakSet<DemTile>();
 
   constructor(maxEntries = 96) {
     this.maxEntries = maxEntries;
@@ -196,6 +255,11 @@ export class DemTileCache {
 
   private key(z: number, x: number, y: number): string {
     return `${z}/${x}/${y}`;
+  }
+
+  /** Forgets terrain that was made from coarser tiles during an outage. */
+  clear(): void {
+    this.cache.clear();
   }
 
   private touch(key: string, value: DemTile): void {
@@ -226,7 +290,7 @@ export class DemTileCache {
       const controller = new AbortController();
       const promise = this.fetchAndDecode(z, x, y, controller.signal)
         .then((tile) => {
-          this.touch(key, tile);
+          if (!this.makeshift.has(tile)) this.touch(key, tile);
           return tile;
         })
         .finally(() => {
@@ -293,6 +357,10 @@ export class DemTileCache {
     y: number,
     signal?: AbortSignal
   ): Promise<DemTile> {
+    const decode = async (res: TileFetchResult) => {
+      const blob = new Blob([res.data], { type: res.contentType });
+      return decodeBitmapToElevations(await decodeBlobToImageSource(blob));
+    };
     const primaryUrl = fillTemplate(DEM_PRIMARY_TILES[0], z, x, y);
     const fallbackUrl = fillTemplate(DEM_FALLBACK_TILES[0], z, x, y);
 
@@ -308,10 +376,7 @@ export class DemTileCache {
           fallbackUrl,
           timeoutMs: 6500,
         });
-        const blob = new Blob([res.data], { type: res.contentType });
-        const imgSource = await decodeBlobToImageSource(blob);
-        const { size, elevations } = decodeBitmapToElevations(imgSource);
-        return { z, x, y, size, elevations };
+        return { z, x, y, ...(await decode(res)) };
       } catch (err) {
         if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
           throw err;
@@ -321,6 +386,13 @@ export class DemTileCache {
           break;
         }
       }
+    }
+    const parent = await findSavedParentDem(z, x, y);
+    if (parent) {
+      const { size, elevations } = await decode(parent.tile);
+      const tile = { z, x, y, size, elevations: elevationsFromParent(elevations, size, parent.up, x, y, size) };
+      if (demOnlineChecker()) this.makeshift.add(tile);
+      return tile;
     }
     throw lastErr ?? new Error(`Failed to load DEM tile ${z}/${x}/${y}`);
   }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  elevationsFromParent,
   aspectDegToCardinal,
   computeSlopeAndAspect,
   decodeTerrarium,
@@ -134,5 +135,21 @@ describe('DEM math', () => {
     // Resolve shared fetch -> caller 2 still receives the tile cleanly
     resolveFetch(fakeTile);
     await expect(p2).resolves.toEqual(fakeTile);
+  });
+});
+
+describe('elevationsFromParent', () => {
+  // A plane that rises to the east and falls to the south, in units of the finer tile's pixels
+  const size = 64;
+  const parent = Float32Array.from({ length: size * size }, (_, i) => ((i % size) + 0.5) * 10 - (Math.floor(i / size) + 0.5) * 4);
+
+  it.each([[1, 3, 2], [2, 6, 5]])('cuts out the right part, smoothly, %i levels up', (up, x, y) => {
+    const span = 2 ** up;
+    const out = elevationsFromParent(parent, size, up, x, y, size);
+    for (const [px, py] of [[10, 20], [33, 40], [50, 12]]) {
+      const east = ((x % span) + (px + 0.5) / size) * (size / span);
+      const south = ((y % span) + (py + 0.5) / size) * (size / span);
+      expect(out[py * size + px]).toBeCloseTo(east * 10 - south * 4, 2);
+    }
   });
 });

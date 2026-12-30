@@ -22,6 +22,7 @@ import {
   downloadOfflinePack,
   getOfflineStorageStats,
   listOfflinePacks,
+  offlinePackNeedsUpdate,
   registerOfflineSw,
 } from './data/offline-cache';
 import {
@@ -95,6 +96,7 @@ import { ResultPacer } from './ui/result-pacer';
 import { SettingsPanel } from './ui/settings-panel';
 import { isSliderMoving, untilSlidersRest, whenSlidersRest } from './ui/slider-activity';
 import { TopBar } from './ui/top-bar';
+import { updateOfflineProgress } from './ui/offline-progress';
 import { TourPanel } from './ui/tour-panel';
 import { VideoPanel } from './ui/video-panel';
 import { readUrlState, writeUrlState } from './ui/url-state';
@@ -805,56 +807,71 @@ function bootstrap(): void {
     bbox: [number, number, number, number];
     includeBothBasemaps?: boolean;
   }) => {
+    const isTour = opts.kind === 'tour';
+    const showPanel = async () => {
+      if (settingsOpen) await renderSettingsPanel();
+      else if (mode === 'tour') renderTourPanel();
+    };
+    const setStatusMsg = (msg: string) => {
+      if (isTour) tourOfflineStatusMsg = msg;
+      else settingsOfflineStatusMsg = msg;
+    };
+    if (offlineProgress) {
+      setStatusMsg('Another map is still downloading.');
+      await showPanel();
+      return;
+    }
     const report = (p: OfflineDownloadProgress) => {
+      const isNew = offlineProgress === null;
       offlineProgress = p;
-      if (opts.kind === 'tour') {
-        tourOfflineStatusMsg = p.message;
-        if (mode === 'tour' && !settingsOpen) renderTourPanel();
-      } else {
-        settingsOfflineStatusMsg = p.message;
-        if (settingsOpen) void renderSettingsPanel();
-      }
+      if (!updateOfflineProgress(sideDrawerMount, p) && isNew) void showPanel();
     };
 
-    const res = await downloadOfflinePack({
-      id: opts.id,
-      name: opts.name,
-      kind: opts.kind,
-      tourId: opts.tourId,
-      bbox: opts.bbox,
-      basemap,
-      season,
-      includeBothBasemaps: opts.includeBothBasemaps,
-      onProgress: report,
-      prefetchWeather: async () => {
-        const [grid, surface] = await Promise.all([
-          weatherService.prefetchAreaWeather(opts.bbox, opts.id),
-          surfaceStore.prefetchPack(opts.bbox, opts.id).catch(() => false),
-        ]);
-        // Last, so that it takes no requests from the others. Without it, coarser clouds are shown.
-        await cloudStore.prefetchPack(opts.bbox, opts.id).catch(() => false);
-        return grid && surface;
-      },
-      prefetchAvalanche: async () => {
-        if (season !== 'winter') return false;
-        try {
+    try {
+      const res = await downloadOfflinePack({
+        id: opts.id,
+        name: opts.name,
+        kind: opts.kind,
+        tourId: opts.tourId,
+        bbox: opts.bbox,
+        basemap,
+        season,
+        includeBothBasemaps: opts.includeBothBasemaps,
+        onProgress: report,
+        prefetchWeather: async () => {
+          const [grid, surface] = await Promise.all([
+            weatherService.prefetchAreaWeather(opts.bbox, opts.id),
+            surfaceStore.prefetchPack(opts.bbox, opts.id).catch(() => false),
+          ]);
+          // Last, so that it takes no requests from the others. Without it, coarser clouds are shown.
+          const clouds = await cloudStore.prefetchPack(opts.bbox, opts.id).catch(() => false);
+          return grid && surface && clouds;
+        },
+        prefetchAvalanche: async () => {
           const avy = await avalancheService.load(selectedDate, true);
           return avy.loadedRegions > 0 && !avy.fromCache;
-        } catch {
-          return false;
-        }
-      },
-    });
-
-    await refreshOfflinePacks();
-    offlineProgress = null;
-    const summary = `Saved ${res.cached}/${res.total} tiles (${(res.bytesDownloaded / (1024 * 1024)).toFixed(1)} MB)${res.pack.hasWeather ? ' + weather' : ''}${res.pack.hasAvalanche ? ' + bulletins' : ''}.`;
-    if (opts.kind === 'tour') {
-      tourOfflineStatusMsg = summary;
-      if (mode === 'tour' && !settingsOpen) renderTourPanel();
-    } else {
-      settingsOfflineStatusMsg = summary;
-      if (settingsOpen) void renderSettingsPanel();
+        },
+      });
+      const missing = [
+        res.failed > 0 ? `${res.failed} of ${res.total} map tiles` : '',
+        res.pack.hasWeather ? '' : 'part of the weather',
+        res.pack.hasAvalanche || season !== 'winter' ? '' : 'avalanche bulletins',
+      ].filter(Boolean);
+      setStatusMsg(
+        [
+          `Saved · ${(res.bytesDownloaded / (1024 * 1024)).toFixed(1)} MB.`,
+          missing.length > 0 ? `Missing: ${missing.join(', ')}. Update to try again.` : '',
+          res.isDetailed ? '' : 'Large area, saved in less detail. Zoom in to save a smaller one in full detail.',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Download failed. Please try again.');
+    } finally {
+      offlineProgress = null;
+      await refreshOfflinePacks();
+      await showPanel();
     }
   };
 
@@ -1324,6 +1341,7 @@ function bootstrap(): void {
         kind: 'tour',
         tourId: tour.id,
         bbox,
+        includeBothBasemaps: true,
       });
     },
     onDeleteTourOffline: async (packId) => {
@@ -1439,7 +1457,8 @@ function bootstrap(): void {
         kind: pack.kind,
         tourId: pack.tourId,
         bbox: pack.bbox,
-        includeBothBasemaps: pack.includeBothBasemaps,
+        // Older maps were saved without satellite unless asked for
+        includeBothBasemaps: pack.includeBothBasemaps || offlinePackNeedsUpdate(pack),
       });
     },
     onDeleteOfflinePack: async (packId) => {
@@ -1478,6 +1497,7 @@ function bootstrap(): void {
   let lastOnline = isDeviceOnline();
   onConnectivityChange((online) => {
     const reconnected = !lastOnline && online;
+    if (reconnected) demCache.clear();
     lastOnline = online;
     topBar.syncConnectivity(online);
     terrainProtocol.setOnlineStatus(online);

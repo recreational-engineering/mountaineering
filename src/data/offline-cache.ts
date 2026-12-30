@@ -15,8 +15,7 @@ import type {
   SeasonMode,
 } from '../types';
 import {
-  LEGACY_SW_CACHE_NAME,
-  canonicalizeTileUrl,
+  OfflineStorageFullError,
   clearAllOfflineStorage,
   clearPassiveTileCache,
   deleteOfflinePack,
@@ -27,17 +26,24 @@ import {
   putTileRecord,
   saveOfflinePack,
 } from './offline-store';
-import { BUNDLED_MAX_ZOOM, BUNDLED_MIN_ZOOM, prefetchBundledTiles } from './bundled-tiles';
+import { BUNDLED_MAX_ZOOM, BUNDLED_MIN_ZOOM, bundledTileUrls, saveBundledTile } from './bundled-tiles';
 
-export const OFFLINE_CACHE_NAME = LEGACY_SW_CACHE_NAME;
 export const MAX_OFFLINE_TILES = 120;
-export const DEFAULT_PACK_MAX_TILES = 450;
+export const DEFAULT_PACK_MAX_TILES = 2000;
+
+/** The map can be zoomed out to 6.2. */
+const MIN_PACK_ZOOM = 6;
+/** The finest level that exists of the map data and of the terrain. */
+const MAX_MAP_ZOOM = 14;
+const MAX_TERRAIN_ZOOM = 14;
+const MAX_SATELLITE_ZOOM = 16;
+const DETAILED_SATELLITE_ZOOM = 14;
 
 /**
  * 2: Topo is drawn from vector tiles. 3: Hiking routes are too.
- * Older packs hold map images that are no longer used.
+ * 4: Every zoom level is saved, from the whole Alps to single buildings.
  */
-export const OFFLINE_PACK_FORMAT = 3;
+export const OFFLINE_PACK_FORMAT = 4;
 
 export function offlinePackNeedsUpdate(pack: OfflineMapPack): boolean {
   return (pack.format ?? 1) < OFFLINE_PACK_FORMAT;
@@ -73,11 +79,14 @@ export interface OfflineDownloadPlan {
   bbox: [number, number, number, number];
   zooms: number[];
   tiles: PlannedTileDownload[];
+  /** False if the area is too large to be saved with single paths and buildings. */
+  isDetailed: boolean;
 }
 
 export interface OfflinePackDownloadResult extends OfflineCacheResult {
   pack: OfflineMapPack;
   bytesDownloaded: number;
+  isDetailed: boolean;
 }
 
 let cachedProtocolRegistered = false;
@@ -229,7 +238,7 @@ function getTileRangeWithOptionalHalo(
 
 /**
  * Computes a complete on-device offline download plan around a planned tour or viewport area:
- * - Selected basemap (or both Topo + Satellite when requested)
+ * - Map data for Topo and all names, plus Satellite when selected or requested
  * - Swisstopo SWISSIMAGE automatically with Satellite when bbox intersects Switzerland
  * - Pistes, lifts and hiking routes are bundled with the app and need no download
  * - Terrarium DEM tiles (with Mapterhorn -> AWS fallback) including a +1 cardinal halo so
@@ -254,118 +263,76 @@ export function computeTourOfflinePlan(opts: {
   const maxTiles = Math.max(10, opts.maxTiles ?? DEFAULT_PACK_MAX_TILES);
   const coversSwitzerland = bboxesIntersect(bbox, SWISS_BOUNDS);
 
-  const basemapList: BasemapId[] = opts.includeBothBasemaps
-    ? [opts.basemap, opts.basemap === 'topo' ? 'satellite' : 'topo']
-    : [opts.basemap];
+  const withSatellite = opts.basemap === 'satellite' || opts.includeBothBasemaps === true;
 
-  const seenCanonical = new Set<string>();
   const tiles: PlannedTileDownload[] = [];
   const usedZooms = new Set<number>();
+  const deepest = { map: 0, satellite: 0 };
 
-  const pushTile = (tile: PlannedTileDownload): boolean => {
-    if (tiles.length >= maxTiles) return false;
-    const key = canonicalizeTileUrl(tile.url);
-    if (seenCanonical.has(key)) return true;
-    seenCanonical.add(key);
-    tiles.push(tile);
-    usedZooms.add(tile.z);
+  type Level = Omit<PlannedTileDownload, 'z' | 'x' | 'y'> & TileCoord;
+
+  // Topo is drawn from these tiles, and town and hut names come from them on both base maps
+  const mapLevel = (z: number): Level[] =>
+    getTileRangeWithOptionalHalo(bbox, z, 0).map((c) => ({
+      url: formatTileUrl(OPENFREEMAP_TILES, c),
+      kind: 'basemap',
+      ...c,
+    }));
+
+  const satelliteLevel = (z: number): Level[] =>
+    getTileRangeWithOptionalHalo(bbox, z, 0).flatMap((c) => {
+      const esri: Level = { url: formatTileUrl(BASEMAP_SOURCES.esriSatellite[0], c), kind: 'basemap', ...c };
+      if (!coversSwitzerland) return [esri];
+      return [esri, { url: formatTileUrl(BASEMAP_SOURCES.swisstopoAerial[0], c), kind: 'swiss', ...c }];
+    });
+
+  /** With the neighbours above, below and beside the area, which slopes at its edge need. */
+  const terrainLevel = (z: number): Level[] => {
+    const core = getTileRangeWithOptionalHalo(bbox, z, 0);
+    const xs = core.map((c) => c.x);
+    const ys = core.map((c) => c.y);
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    return getTileRangeWithOptionalHalo(bbox, z, 1)
+      .filter((c) => (c.x >= x0 && c.x <= x1) || (c.y >= y0 && c.y <= y1))
+      .map((c) => ({
+        url: formatTileUrl(DEM_PRIMARY_TILES[0], c),
+        fallbackUrl: formatTileUrl(DEM_FALLBACK_TILES[0], c),
+        kind: 'dem',
+        ...c,
+      }));
+  };
+
+  /** Adds a zoom level only as a whole: a level with holes would show gaps in the middle of the area. */
+  const addLevel = (level: Level[], z: number): boolean => {
+    if (tiles.length + level.length > maxTiles) return false;
+    tiles.push(...level);
+    usedZooms.add(z);
     return true;
   };
 
-  const addForBasemap = (bm: BasemapId, z: number): boolean => {
-    const coreCoords = getTileRangeWithOptionalHalo(bbox, z, 0);
-    for (const c of coreCoords) {
-      // Topo is drawn from these tiles, and town and hut names come from them on both base maps
-      if (!pushTile({ url: formatTileUrl(OPENFREEMAP_TILES, c), kind: 'basemap', ...c })) return false;
-      if (bm !== 'satellite') continue;
-      if (!pushTile({ url: formatTileUrl(BASEMAP_SOURCES.esriSatellite[0], c), kind: 'basemap', ...c })) {
-        return false;
-      }
-      if (
-        coversSwitzerland &&
-        !pushTile({ url: formatTileUrl(BASEMAP_SOURCES.swisstopoAerial[0], c), kind: 'swiss', ...c })
-      ) {
-        return false;
-      }
+  // Every level is needed: the map asks for the one that fits the view, and only falls back to coarser ones
+  let mapFits = true;
+  let terrainFits = true;
+  let satelliteFits = withSatellite;
+  for (let z = MIN_PACK_ZOOM; z <= MAX_SATELLITE_ZOOM; z++) {
+    if (z <= MAX_MAP_ZOOM && mapFits) {
+      mapFits = addLevel(mapLevel(z), z);
+      if (mapFits) deepest.map = z;
     }
-    return true;
-  };
-
-  const addDemWithHalo = (z: number): boolean => {
-    const coreCoords = getTileRangeWithOptionalHalo(bbox, z, 0);
-    const coreSet = new Set(coreCoords.map((c) => `${c.x}/${c.y}`));
-    const maxIdx = 2 ** z - 1;
-    const demCoords: TileCoord[] = [...coreCoords];
-
-    // +1 cardinal halo matching terrain-worker.ts neighbor fetches
-    const haloSeen = new Set(coreSet);
-    const cardinals: Array<[number, number]> = [
-      [0, -1],
-      [-1, 0],
-      [1, 0],
-      [0, 1],
-    ];
-    for (const c of coreCoords) {
-      for (const [dx, dy] of cardinals) {
-        const nx = c.x + dx;
-        const ny = c.y + dy;
-        if (nx < 0 || ny < 0 || nx > maxIdx || ny > maxIdx) continue;
-        const k = `${nx}/${ny}`;
-        if (!haloSeen.has(k)) {
-          haloSeen.add(k);
-          demCoords.push({ z, x: nx, y: ny });
-        }
-      }
-    }
-
-    for (const c of demCoords) {
-      const primary = formatTileUrl(DEM_PRIMARY_TILES[0], c);
-      const fallback = formatTileUrl(DEM_FALLBACK_TILES[0], c);
-      if (!pushTile({ url: primary, fallbackUrl: fallback, kind: 'dem', ...c })) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  // Priority 1: Core zooms 11..13 (primary basemap, DEM + halo)
-  const primaryBasemap = basemapList[0];
-  let budgetOk = true;
-  for (const z of [11, 12, 13]) {
-    if (!addForBasemap(primaryBasemap, z)) {
-      budgetOk = false;
-      break;
-    }
-    if (!addDemWithHalo(z)) {
-      budgetOk = false;
-      break;
+    if (z < MAX_TERRAIN_ZOOM && terrainFits) terrainFits = addLevel(terrainLevel(z), z);
+    if (satelliteFits) {
+      satelliteFits = addLevel(satelliteLevel(z), z);
+      if (satelliteFits) deepest.satellite = z;
     }
   }
-
-  // Priority 2: Alternate basemap if user enabled both Topo & Satellite
-  if (budgetOk && basemapList.length > 1) {
-    for (const z of [11, 12, 13]) {
-      if (!addForBasemap(basemapList[1], z)) {
-        budgetOk = false;
-        break;
-      }
-    }
-  }
-
-  // Priority 3: Zoom 14 detail on compact tours when tile budget permits
-  if (budgetOk && tiles.length < maxTiles - 20) {
-    const z14Count = getTileRangeWithOptionalHalo(bbox, 14, 0).length;
-    if (z14Count <= 36) {
-      if (addForBasemap(primaryBasemap, 14)) {
-        addDemWithHalo(14);
-      }
-    }
-  }
+  // Last, because the level before already shows single slopes
+  if (terrainFits) addLevel(terrainLevel(MAX_TERRAIN_ZOOM), MAX_TERRAIN_ZOOM);
 
   return {
     bbox,
     zooms: Array.from(usedZooms).sort((a, b) => a - b),
     tiles,
+    isDetailed: deepest.map === MAX_MAP_ZOOM && (!withSatellite || deepest.satellite >= DETAILED_SATELLITE_ZOOM),
   };
 }
 
@@ -395,84 +362,92 @@ export async function downloadOfflinePack(opts: {
     maxTiles: opts.maxTiles ?? DEFAULT_PACK_MAX_TILES,
   });
 
-  const total = plan.tiles.length;
+  const online = isDeviceOnline();
+  if (!online) throw new Error('No internet connection. Connect and try again.');
+  // Without this, browsers may delete the saved map when space runs low
+  void navigator.storage?.persist?.().catch(() => false);
+
+  const bundled = isNativeApp()
+    ? []
+    : bundledTileUrls(
+        ['ski', 'hiking'],
+        computeTileListForBbox(plan.bbox, [BUNDLED_MIN_ZOOM, 9, 10, BUNDLED_MAX_ZOOM], 2000)
+      );
+  const total = plan.tiles.length + bundled.length;
   let done = 0;
   let cached = 0;
-  let failed = 0;
   let bytesDownloaded = 0;
-  const online = isDeviceOnline();
 
-  opts.onProgress?.({
-    packId: opts.id,
-    phase: 'tiles',
-    done: 0,
-    total,
-    cached: 0,
-    failed: 0,
-    bytesDownloaded: 0,
-    message: online
-      ? `Downloading 0/${total} map & DEM tiles…`
-      : 'Offline — checking existing cached tiles…',
-  });
-
-  if (online && !isNativeApp()) {
-    const zooms = [BUNDLED_MIN_ZOOM, 9, 10, BUNDLED_MAX_ZOOM];
-    await prefetchBundledTiles(['ski', 'hiking'], computeTileListForBbox(plan.bbox, zooms, 2000));
-  }
-
-  const concurrency = 6;
-  let cursor = 0;
-
-  const worker = async (): Promise<void> => {
-    while (cursor < plan.tiles.length) {
-      const tile = plan.tiles[cursor++];
-      try {
-        const res = await fetchTileNetworkFirst(tile.url, {
-          online,
-          fallbackUrl: tile.fallbackUrl,
-          timeoutMs: 8000,
-          packId: opts.id,
-        });
-        if (res.fromCache) {
-          // Ensure already-cached tile gets pinned to this explicit pack
-          await putTileRecord(tile.url, res.data, res.contentType, opts.id);
-        }
-        cached += 1;
-        bytesDownloaded += res.data.byteLength;
-      } catch {
-        failed += 1;
-      } finally {
-        done += 1;
-        opts.onProgress?.({
-          packId: opts.id,
-          phase: 'tiles',
-          done,
-          total,
-          cached,
-          failed,
-          bytesDownloaded,
-          message: `Downloaded ${cached}/${total} tiles (${(bytesDownloaded / (1024 * 1024)).toFixed(1)} MB)…`,
-        });
-      }
-    }
-  };
-
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, plan.tiles.length) }, () => worker())
-  );
-
-  let hasWeather = false;
-  if (opts.prefetchWeather) {
+  const progress = (phase: OfflineDownloadProgress['phase'], message: string) =>
     opts.onProgress?.({
       packId: opts.id,
-      phase: 'weather',
+      phase,
       done,
       total,
       cached,
-      failed,
+      failed: done - cached,
       bytesDownloaded,
-      message: 'Caching high-resolution weather forecast…',
+      message,
     });
+  const mb = () => `${(bytesDownloaded / (1024 * 1024)).toFixed(1)} MB`;
+  progress('tiles', 'Starting…');
+
+  type Job = () => Promise<number>;
+  const jobs: Job[] = [
+    ...plan.tiles.map((tile) => async () => {
+      const res = await fetchTileNetworkFirst(tile.url, {
+        online,
+        fallbackUrl: tile.fallbackUrl,
+        timeoutMs: 8000,
+        packId: opts.id,
+      });
+      // An already saved tile is kept for this map too
+      if (res.fromCache) await putTileRecord(tile.url, res.data, res.contentType, opts.id);
+      return res.data.byteLength;
+    }),
+    ...bundled.map((url) => () => saveBundledTile(url)),
+  ];
+
+  /** Runs a few downloads at a time and returns those that failed. */
+  const run = async (queue: Job[]): Promise<Job[]> => {
+    const failedJobs: Job[] = [];
+    const next = async (): Promise<void> => {
+      for (let job = queue.shift(); job; job = queue.shift()) {
+        try {
+          bytesDownloaded += await job();
+          cached += 1;
+        } catch (err) {
+          if (err instanceof OfflineStorageFullError) {
+            queue.length = 0;
+            throw err;
+          }
+          failedJobs.push(job);
+        }
+        done += 1;
+        progress('tiles', `${Math.round((done / total) * 100)}% · ${mb()}`);
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, next));
+    return failedJobs;
+  };
+
+  try {
+    const missed = await run(jobs);
+    if (missed.length > 0) {
+      done -= missed.length;
+      await run(missed);
+    }
+    if (cached === 0) throw new Error('Download failed. Check your connection and try again.');
+  } catch (err) {
+    // An older version of this map stays usable, a new one would only take up space
+    if (!(await listOfflinePacks()).some((p) => p.id === opts.id)) await deleteOfflinePack(opts.id);
+    throw err;
+  }
+  const failed = total - cached;
+
+  let hasWeather = false;
+  if (opts.prefetchWeather) {
+    progress('weather', 'Saving the weather forecast. This can take a minute or two…');
     try {
       hasWeather = await opts.prefetchWeather();
     } catch {
@@ -482,16 +457,7 @@ export async function downloadOfflinePack(opts: {
 
   let hasAvalanche = false;
   if (opts.prefetchAvalanche) {
-    opts.onProgress?.({
-      packId: opts.id,
-      phase: 'avalanche',
-      done,
-      total,
-      cached,
-      failed,
-      bytesDownloaded,
-      message: 'Caching official avalanche bulletins…',
-    });
+    progress('avalanche', 'Saving the avalanche bulletins…');
     try {
       hasAvalanche = await opts.prefetchAvalanche();
     } catch {
@@ -522,18 +488,9 @@ export async function downloadOfflinePack(opts: {
 
   await saveOfflinePack(pack);
 
-  opts.onProgress?.({
-    packId: opts.id,
-    phase: 'done',
-    done: total,
-    total,
-    cached,
-    failed,
-    bytesDownloaded,
-    message: `Saved ${cached}/${total} tiles (${(bytesDownloaded / (1024 * 1024)).toFixed(1)} MB)${hasWeather ? ' + weather' : ''}${hasAvalanche ? ' + bulletins' : ''}.`,
-  });
+  progress('done', mb());
 
-  return { pack, cached, failed, total, bytesDownloaded };
+  return { pack, cached, failed, total, bytesDownloaded, isDetailed: plan.isDetailed };
 }
 
 /**

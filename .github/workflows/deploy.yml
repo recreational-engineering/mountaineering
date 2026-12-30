@@ -41,6 +41,12 @@ jobs:
           VITE_BASE_PATH: /mountaineering/
         run: npm run build
 
+      - name: Install the test browser
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Use a downloaded area without internet
+        run: npm run test:offline
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 

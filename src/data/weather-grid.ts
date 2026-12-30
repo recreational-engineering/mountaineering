@@ -1188,7 +1188,9 @@ export class WeatherService {
   ): Promise<boolean> {
     let ok = false;
     try {
-      const base = await this.ensureBaseGrid(true);
+      // A forecast from a moment ago is kept, so that its requests are left for the detail
+      const age = this.baseGrid ? Date.now() - this.baseGrid.fetchedAt : Infinity;
+      const base = await this.ensureBaseGrid(age > 30 * 60_000);
       if (!base.isCached) ok = true;
     } catch {
       // Ignore base weather prefetch failure

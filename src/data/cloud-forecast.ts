@@ -5,6 +5,7 @@ import { buildCloudField, layersOfColumn, type CloudField, type CloudLayers } fr
 import { getKvRecord, KV_CLOUD_PACK_PREFIX, listKvByPrefix, putKvRecord } from './offline-store';
 import {
   blockOpenMeteo,
+  loadWithinLimit,
   openMeteoWaitMs,
   recordOpenMeteoCalls,
   weightedCalls,
@@ -268,7 +269,7 @@ export class CloudForecastStore {
       ...nodesForView(ALPS_WEATHER_BBOX, OVERVIEW_LEVEL),
       ...nodesForView(bbox, level),
     ];
-    const { complete } = await this.load(wanted);
+    const complete = await loadWithinLimit(() => this.load(wanted));
     await putKvRecord(
       `${KV_CLOUD_PACK_PREFIX}${packId}`,
       this.serialize(new Set(wanted.map((p) => nodeKey(p.x, p.y))))

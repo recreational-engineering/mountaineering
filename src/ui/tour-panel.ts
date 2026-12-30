@@ -13,6 +13,7 @@ import type {
   TourWaypoint,
 } from '../types';
 import { escapeHtml } from '../utils/html';
+import { keepPanelScroll, offlineProgressHtml } from './offline-progress';
 
 export interface TourPanelCallbacks {
   onClose: () => void;
@@ -89,6 +90,7 @@ function buildMiniProfileSvg(profile: TourProfilePoint[]): string {
 export class TourPanel {
   private readonly container: HTMLElement;
   private readonly callbacks: TourPanelCallbacks;
+  private shownTourId: string | null = null;
   private draftName = '';
   private draftAttrs = new Set<TourAttribute>(['hike']);
 
@@ -181,10 +183,6 @@ export class TourPanel {
         ? (() => {
             const t = selectedEntry.tour;
             const stats = computeTourStats(t.waypoints, selectedProfile);
-            const pct =
-              isDownloadingSelected && offlineProgress.total > 0
-                ? Math.round((offlineProgress.done / offlineProgress.total) * 100)
-                : 0;
             return `
               <div class="panel-section">
                 <div class="row">
@@ -208,12 +206,9 @@ export class TourPanel {
                 </div>
                 ${
                   isDownloadingSelected && offlineProgress
-                    ? `<div class="offline-progress-wrap">
-                        <div class="offline-progress-track"><div class="offline-progress-bar" style="width:${pct}%"></div></div>
-                        <div class="note">${escapeHtml(offlineProgress.message)}</div>
-                      </div>`
+                    ? offlineProgressHtml(offlineProgress)
                     : offlineStatus
-                      ? `<div class="note ok">${escapeHtml(offlineStatus)}</div>`
+                      ? `<div class="note" id="tour-offline-status" role="status">${escapeHtml(offlineStatus)}</div>`
                       : ''
                 }
               </div>
@@ -221,7 +216,7 @@ export class TourPanel {
           })()
         : '';
 
-    this.container.innerHTML = `
+    const html = `
       <aside class="glass-card drawer-panel" id="tour-panel" aria-label="Tour candidates">
         <div class="panel-header">
           <h2 class="panel-title">Tours</h2>
@@ -279,6 +274,13 @@ export class TourPanel {
         </div>
       </aside>
     `;
+    const show = () => {
+      this.container.innerHTML = html;
+    };
+    // A newly picked tour is shown at the top of the panel
+    if (selectedTourId === this.shownTourId) keepPanelScroll(this.container, '#tour-panel', show);
+    else show();
+    this.shownTourId = selectedTourId;
 
     this.container
       .querySelector<HTMLButtonElement>('#tour-panel-close')!

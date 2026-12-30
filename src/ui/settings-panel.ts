@@ -7,6 +7,7 @@ import type {
   SeasonMode,
 } from '../types';
 import { escapeHtml } from '../utils/html';
+import { keepPanelScroll, offlineProgressHtml } from './offline-progress';
 import { afterPaint } from './slider-activity';
 
 export interface SettingsPanelCallbacks {
@@ -31,7 +32,7 @@ function formatMb(bytes: number): string {
 export class SettingsPanel {
   private readonly container: HTMLElement;
   private readonly callbacks: SettingsPanelCallbacks;
-  private includeBothBasemaps = false;
+  private includeBothBasemaps = true;
 
   constructor(container: HTMLElement, callbacks: SettingsPanelCallbacks) {
     this.container = container;
@@ -55,11 +56,6 @@ export class SettingsPanel {
   ): void {
     const isDownloading =
       offlineStats.progress !== null && offlineStats.progress.phase !== 'done';
-    const pct =
-      isDownloading && offlineStats.progress && offlineStats.progress.total > 0
-        ? Math.round((offlineStats.progress.done / offlineStats.progress.total) * 100)
-        : 0;
-
     const packsHtml =
       offlineStats.packs.length === 0
         ? ''
@@ -81,7 +77,7 @@ export class SettingsPanel {
               .join('')}
           </div>`;
 
-    this.container.innerHTML = `
+    const html = `
       <aside class="glass-card drawer-panel" id="settings-panel" aria-label="Application settings">
         <div class="panel-header">
           <h2 class="panel-title">Settings</h2>
@@ -129,12 +125,9 @@ export class SettingsPanel {
             <button type="button" class="btn primary" id="settings-cache-view-btn" ${!offlineStats.supported || isDownloading ? 'disabled' : ''}>${isDownloading ? 'Downloading…' : 'Download this area'}</button>
             ${
               isDownloading && offlineStats.progress
-                ? `<div class="offline-progress-wrap">
-                    <div class="offline-progress-track"><div class="offline-progress-bar" style="width:${pct}%"></div></div>
-                    <p class="note">${escapeHtml(offlineStats.progress.message)}</p>
-                  </div>`
+                ? offlineProgressHtml(offlineStats.progress)
                 : offlineStats.statusMsg
-                  ? `<p class="note">${escapeHtml(offlineStats.statusMsg)}</p>`
+                  ? `<p class="note" id="settings-offline-status" role="status">${escapeHtml(offlineStats.statusMsg)}</p>`
                   : ''
             }
             ${packsHtml}
@@ -160,6 +153,9 @@ export class SettingsPanel {
         </div>
       </aside>
     `;
+    keepPanelScroll(this.container, '#settings-panel', () => {
+      this.container.innerHTML = html;
+    });
 
     this.container
       .querySelector<HTMLButtonElement>('#settings-close-btn')!

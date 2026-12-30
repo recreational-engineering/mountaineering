@@ -1,6 +1,12 @@
 import { DEM_FALLBACK_TILES, DEM_PRIMARY_TILES } from '../config/alps';
 import { slabsExposureToRgba, slopeAngleToRgba } from '../config/scales';
-import { decodeTerrarium, metersPerPixelAtLat, tileYToLat } from '../data/dem';
+import {
+  decodeTerrarium,
+  elevationsFromParent,
+  findSavedParentDem,
+  metersPerPixelAtLat,
+  tileYToLat,
+} from '../data/dem';
 import { fetchTileNetworkFirst } from '../data/offline-store';
 import {
   aspectDegToSector,
@@ -153,7 +159,7 @@ async function decodeBlobToBitmap(blob: Blob): Promise<ImageBitmap> {
   }
 }
 
-function decodeBitmapTo256Elevations(bitmap: ImageBitmap): Float32Array {
+function readBitmap(bitmap: ImageBitmap): { data: Uint8ClampedArray; w: number; h: number } {
   const w = bitmap.width;
   const h = bitmap.height;
   if (typeof OffscreenCanvas === 'undefined') {
@@ -179,7 +185,11 @@ function decodeBitmapTo256Elevations(bitmap: ImageBitmap): Float32Array {
   ctx.drawImage(bitmap, 0, 0);
   const { data } = ctx.getImageData(0, 0, w, h);
   bitmap.close();
+  return { data, w, h };
+}
 
+function decodeBitmapTo256Elevations(bitmap: ImageBitmap): Float32Array {
+  const { data, w, h } = readBitmap(bitmap);
   const out = new Float32Array(TILE_SIZE * TILE_SIZE);
 
   if (w === TILE_SIZE && h === TILE_SIZE) {
@@ -225,6 +235,18 @@ function decodeBitmapTo256Elevations(bitmap: ImageBitmap): Float32Array {
     }
   }
   return out;
+}
+
+async function demFromSavedParent(z: number, x: number, y: number): Promise<Float32Array | null> {
+  const parent = await findSavedParentDem(z, x, y);
+  if (!parent) return null;
+  const { data: bytes, contentType } = parent.tile;
+  const { data, w } = readBitmap(await decodeBlobToBitmap(new Blob([bytes], { type: contentType })));
+  const elevations = new Float32Array(w * w);
+  for (let i = 0, p = 0; i < elevations.length; i++, p += 4) {
+    elevations[i] = decodeTerrarium(data[p], data[p + 1], data[p + 2]);
+  }
+  return elevationsFromParent(elevations, w, parent.up, x, y, TILE_SIZE);
 }
 
 async function fetchDemTile(
@@ -279,6 +301,12 @@ async function fetchDemTile(
             break;
           }
         }
+      }
+      const coarser = await demFromSavedParent(z, x, y);
+      if (coarser) {
+        // Real detail replaces it as soon as there is a connection
+        if (!deviceOnline) cachePut(key, coarser);
+        return coarser;
       }
       throw lastErr ?? new Error(`Failed to load DEM tile ${key}`);
     })().finally(() => {
@@ -933,6 +961,8 @@ workerSelf.onmessage = (event: MessageEvent<TerrainWorkerRequest>) => {
   const msg = event.data;
 
   if (msg.type === 'setOnlineStatus') {
+    // Terrain made from coarser tiles must not outlive the outage
+    if (msg.online && !deviceOnline) demCache.clear();
     deviceOnline = msg.online;
     return;
   }
