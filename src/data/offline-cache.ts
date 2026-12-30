@@ -427,7 +427,9 @@ export async function downloadOfflinePack(opts: {
         progress('tiles', `${Math.round((done / total) * 100)}% · ${mb()}`);
       }
     };
-    await Promise.all(Array.from({ length: 6 }, next));
+    // All of them have to end first, or a tile could still be saved after the cleanup below
+    const ends = await Promise.allSettled(Array.from({ length: 6 }, next));
+    for (const end of ends) if (end.status === 'rejected') throw end.reason;
     return failedJobs;
   };
 

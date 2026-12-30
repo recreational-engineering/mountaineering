@@ -10,6 +10,7 @@ import {
 } from '../data/offline-cache';
 import {
   MAX_PASSIVE_TILES,
+  OfflineStorageFullError,
   canonicalizeTileUrl,
   clearPassiveTileCache,
   createMemoryOfflineAdapter,
@@ -378,6 +379,19 @@ describe('downloadOfflinePack', () => {
     expect(res.failed).toBeGreaterThan(0);
     expect(cache.put).toHaveBeenCalled();
     expect(await listOfflinePacks()).toHaveLength(1);
+  });
+
+  it('stops when the storage is full, and leaves nothing behind', async () => {
+    vi.stubGlobal('fetch', async () => new Response('tile'));
+    let puts = 0;
+    cache.put.mockImplementation(async () => {
+      if (++puts > 1) throw new OfflineStorageFullError();
+      return undefined;
+    });
+    await expect(downloadOfflinePack(area)).rejects.toThrow('Not enough free storage');
+    cache.put.mockImplementation(async () => undefined);
+    expect(await listOfflinePacks()).toHaveLength(0);
+    expect((await getOfflineStorageStats()).downloadedTiles).toBe(0);
   });
 
   it('reports a dead connection instead of listing an empty map', async () => {
