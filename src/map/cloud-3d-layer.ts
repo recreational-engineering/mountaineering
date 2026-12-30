@@ -43,7 +43,14 @@ const lodOf = (layer: number) => Math.log2(NOISE_LAYERS[layer].perUnit * NOISE_S
 const TILE_CELLS = 2;
 
 /** What one draw does with the pixels of the surface. */
-const MODE = { solidDepth: 0, edgeDepth: 1, color: 2 } as const;
+const MODE = { solidDepth: 0, edgeDepth: 1, solidColor: 2, edgeColor: 3 } as const;
+
+/**
+ * How far the depth of pass 1 lies behind the surface, in normalized device coordinates. Phones
+ * calculate the depth of the same surface slightly differently in pass 2, by some steps of 6e-8.
+ * Without this distance single pixels would count as hidden, which shows as flickering holes.
+ */
+export const DEPTH_PUSH = 4e-6;
 
 /** The same formula as `lookUpRow`, which decides the color of the ground. Keep the two alike. */
 const CLOUD_GLSL = `
@@ -92,9 +99,12 @@ ${CLOUD_GLSL}
 in vec2 a_grid;   // 0 to ${TILE_CELLS}
 in vec4 a_patch;  // corner x, y, cell size, reach of this cell size
 
-uniform mat4 u_matrix;
+uniform mat4 u_matrix;     // From offsets to u_center
 uniform vec2 u_center;
 uniform float u_z_scale;
+uniform float u_push;
+
+invariant gl_Position;
 
 out vec2 v_pos;
 out vec2 v_field;    // Texture coordinates of the forecast
@@ -132,7 +142,9 @@ void main() {
   v_per_km = 1000.0 / (40075016.68557849 * cos(lat));
   v_pos = p;
   float z = altitudeKm(p, textureLod(u_field, v_field, 0.0)) * v_per_km;
-  gl_Position = u_matrix * vec4(p, z * u_z_scale, 1.0);
+  // Counted from the centre of the view, because large numbers would make the depth inexact
+  gl_Position = u_matrix * vec4(p - u_center, z * u_z_scale, 1.0);
+  gl_Position.z += u_push * gl_Position.w;
 }
 `;
 
@@ -149,6 +161,12 @@ in vec2 v_pos;
 in vec2 v_field;
 in float v_per_km;
 out vec4 fragColor;
+
+// Outside the area with a forecast
+bool isOutside() {
+  const vec2 first = 0.5 / vec2(${f(FIELD_COLS)}, ${f(FIELD_ROWS)});
+  return any(lessThan(v_field, first)) || any(greaterThan(v_field, 1.0 - first));
+}
 
 // Value and slope along x and y. Only the light on the clouds gets smoother with distance.
 vec3 noiseAt(mat2 m, float lod) {
@@ -167,8 +185,7 @@ void main() {
   vec4 forecast = textureLod(u_field, v_field, 0.0);
   float cover = forecast.x;
   if (u_mode == ${MODE.edgeDepth}) {
-    const vec2 first = 0.5 / vec2(${f(FIELD_COLS)}, ${f(FIELD_ROWS)});
-    if (cover <= 0.0 || any(lessThan(v_field, first)) || any(greaterThan(v_field, 1.0 - first))) discard;
+    if (cover <= 0.0 || isOutside()) discard;
     float smoothValue = patternOf(noiseValueAt(M0, v_pos), noiseValueAt(M1, v_pos), 0.0);
     float edgeValue = 0.0;
     if (u_edge_detail) {
@@ -193,7 +210,8 @@ void main() {
   float share = shareOf(n);
   float inside = insideOf(cover, share);
 
-  // Here the depth test only lets pixels through that the first pass found within a cloud
+  // A little wider than in pass 1, so that rounding leaves no pixel with a depth but without color
+  if (u_mode == ${MODE.edgeColor} && (inside <= -0.0005 || isOutside())) discard;
   float closed = closedOf(cover);
   float depth = max(0.0, inside) + closed * ${f(S.closedThickness)};
   float thickness = forecast.z - forecast.y;
@@ -223,9 +241,9 @@ void main() {
   float shade = clamp(0.05 + 0.25 * sky + 0.62 * sun + 0.12 * rise, 0.0, 1.0);
   vec3 color = mix(shadow, lit, shade);
 
-  // Dense enough that a closed layer reads as cloud, thin only right at a cloud's edge
-  float body = smoothstep(0.0, 0.06, inside + closed * 0.06);
-  float alpha = clamp(mix(0.6, 1.3, body) * u_opacity, 0.0, 0.92);
+  // As dense at a cloud's edge as within it. Only the nearest surface is drawn, so a thin edge in
+  // front of another cloud would let the ground through both, as a row of small holes.
+  float alpha = min(1.3 * u_opacity, 0.92);
   fragColor = vec4(color * alpha, alpha); // Premultiplied, as MapLibre expects
 }
 `;
@@ -417,10 +435,10 @@ export interface LayerTiles {
 
 /** Closed tiles are cloud everywhere. The edge of a cloud may lie within the others. */
 const TILE_GROUPS = [
-  { underside: 0, mode: MODE.solidDepth },
-  { underside: 0, mode: MODE.edgeDepth },
-  { underside: 1, mode: MODE.solidDepth },
-  { underside: 1, mode: MODE.edgeDepth },
+  { underside: 0, depth: MODE.solidDepth, color: MODE.solidColor },
+  { underside: 0, depth: MODE.edgeDepth, color: MODE.edgeColor },
+  { underside: 1, depth: MODE.solidDepth, color: MODE.solidColor },
+  { underside: 1, depth: MODE.edgeDepth, color: MODE.edgeColor },
 ] as const;
 
 /**
@@ -504,6 +522,7 @@ const UNIFORMS = [
   'u_matrix',
   'u_center',
   'u_z_scale',
+  'u_push',
   'u_opacity',
   'u_mode',
   'u_underside',
@@ -563,6 +582,7 @@ export class Cloud3DLayer implements CustomLayerInterface {
   private visible = false;
   private opacity = 0.85;
   private readonly rtcMatrix = new Float32Array(16);
+  private readonly viewMatrix = new Float32Array(16);
   /** Kept while the camera stands still, as in a video. */
   private tiles: { view: string; list: Tile[] } | null = null;
 
@@ -744,7 +764,13 @@ export class Cloud3DLayer implements CustomLayerInterface {
     if (layers.length === 0) return;
 
     gl.useProgram(this.program);
-    gl.uniformMatrix4fv(uniforms.u_matrix, false, this.rtcMatrix);
+    buildRtcMatrix(
+      options.defaultProjectionData.mainMatrix,
+      CLOUD_ORIGIN_X + Math.fround(viewX),
+      CLOUD_ORIGIN_Y + Math.fround(viewY),
+      this.viewMatrix
+    );
+    gl.uniformMatrix4fv(uniforms.u_matrix, false, this.viewMatrix);
     gl.uniform2f(uniforms.u_center, viewX, viewY);
     gl.uniform1f(uniforms.u_z_scale, zScale);
     gl.uniform1f(uniforms.u_opacity, this.opacity);
@@ -784,16 +810,17 @@ export class Cloud3DLayer implements CustomLayerInterface {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.indices);
 
     const stride = PATCH_STRIDE_FLOATS * Float32Array.BYTES_PER_ELEMENT;
-    const drawClouds = (inColor: boolean) => {
+    const drawClouds = (pass: 'depth' | 'color') => {
+      gl.uniform1f(uniforms.u_push, pass === 'depth' ? DEPTH_PUSH : 0);
       layers.forEach(({ texture, offset, tiles }, i) => {
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.uniform2f(uniforms.u_offset, offset[0], offset[1]);
         let start = starts[i];
-        TILE_GROUPS.forEach(({ underside, mode }, group) => {
+        TILE_GROUPS.forEach(({ underside, ...modes }, group) => {
           const count = tiles.counts[group];
           if (count === 0) return;
           gl.uniform1i(uniforms.u_underside, underside);
-          gl.uniform1i(uniforms.u_mode, inColor ? MODE.color : mode);
+          gl.uniform1i(uniforms.u_mode, modes[pass]);
           gl.vertexAttribPointer(patch, PATCH_STRIDE_FLOATS, gl.FLOAT, false, 0, start);
           gl.drawElementsInstanced(gl.TRIANGLES, TILE_CELLS * TILE_CELLS * 6, gl.UNSIGNED_SHORT, 0, count);
           start += count * stride;
@@ -805,19 +832,16 @@ export class Cloud3DLayer implements CustomLayerInterface {
     gl.colorMask(false, false, false, false);
     gl.depthMask(true);
     gl.depthFunc(gl.LEQUAL);
-    drawClouds(false);
+    drawClouds('depth');
 
-    // Pass 2: the translucent surfaces, exactly where pass 1 left them
+    // Pass 2: the translucent surfaces that pass 1 found nearest. Never test for the exact depth of
+    // pass 1, see DEPTH_PUSH. Writing the depth keeps a surface close behind from being added.
     gl.colorMask(true, true, true, true);
-    gl.depthMask(false);
-    gl.depthFunc(gl.EQUAL);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    drawClouds(true);
+    drawClouds('color');
 
     // Restore the WebGL state for MapLibre's following symbol layers
-    gl.depthFunc(gl.LEQUAL);
-    gl.depthMask(true);
     gl.vertexAttribDivisor(patch, 0);
     gl.disableVertexAttribArray(grid);
     gl.disableVertexAttribArray(patch);
