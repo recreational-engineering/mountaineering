@@ -115,28 +115,13 @@ export const DEM_FALLBACK_TILES = [
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
 ];
 
-export const OPENFREEMAP_VECTOR_URL = 'https://tiles.openfreemap.org/planet';
-export const OPENFREEMAP_GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
+/** The server answers any version name with its newest map, so "latest" keeps offline copies valid. */
+export const OPENFREEMAP_TILES = 'https://tiles.openfreemap.org/planet/latest/{z}/{x}/{y}.pbf';
+/** Bundled, so names also show offline and a slow font server never holds up the map. */
+export const GLYPHS_PATH = 'fonts/{fontstack}/{range}.pbf';
 
-export const WAYMARKED_HIKING_TILES = [
-  'https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png',
-];
-export const OPENSNOWMAP_PISTES_TILES = [
-  'https://tiles.opensnowmap.org/pistes/{z}/{x}/{y}.png',
-];
-export const WAYMARKED_SLOPES_TILES = [
-  'https://tile.waymarkedtrails.org/slopes/{z}/{x}/{y}.png',
-];
 
 export const BASEMAP_SOURCES = {
-  opentopomap: [
-    'https://a.tile.opentopomap.org/{z}/{x}/{y}.png',
-    'https://b.tile.opentopomap.org/{z}/{x}/{y}.png',
-    'https://c.tile.opentopomap.org/{z}/{x}/{y}.png',
-  ],
-  swisstopoTopo: [
-    'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg',
-  ],
   esriSatellite: [
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
   ],

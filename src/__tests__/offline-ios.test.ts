@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeTourOfflinePlan } from '../data/offline-cache';
+import {
+  OFFLINE_PACK_FORMAT,
+  computeTourOfflinePlan,
+  offlinePackNeedsUpdate,
+} from '../data/offline-cache';
 import {
   MAX_PASSIVE_TILES,
   canonicalizeTileUrl,
@@ -174,7 +178,7 @@ describe('fetchTileNetworkFirst (Strict Network-First -> Cache Fallback)', () =>
 });
 
 describe('computeTourOfflinePlan', () => {
-  it('includes DEM +1 cardinal halo, seasonal overlay, and respects maxTiles cap', () => {
+  it('includes DEM +1 cardinal halo and respects maxTiles cap', () => {
     const innsbruckTourBbox: [number, number, number, number] = [11.38, 47.30, 11.42, 47.33];
 
     const winterPlan = computeTourOfflinePlan({
@@ -186,12 +190,14 @@ describe('computeTourOfflinePlan', () => {
     const demCount = winterPlan.tiles.filter((t) => t.kind === 'dem').length;
     const baseCount = winterPlan.tiles.filter((t) => t.kind === 'basemap').length;
     const swissCount = winterPlan.tiles.filter((t) => t.kind === 'swiss').length;
-    const overlayUrls = winterPlan.tiles.filter((t) => t.kind === 'overlay').map((t) => t.url);
 
     expect(demCount).toBeGreaterThan(baseCount);
     expect(swissCount).toBe(0);
-    expect(overlayUrls.length).toBeGreaterThan(0);
-    expect(overlayUrls.every((u) => u.includes('opensnowmap.org'))).toBe(true);
+    // Pistes, lifts and hiking routes come with the app, so nothing is downloaded for them
+    expect(winterPlan.tiles.some((t) => t.kind === 'overlay')).toBe(false);
+    expect(
+      winterPlan.tiles.filter((t) => t.kind === 'basemap').every((t) => t.url.startsWith('https://tiles.openfreemap.org/'))
+    ).toBe(true);
 
     const summerPlan = computeTourOfflinePlan({
       bbox: innsbruckTourBbox,
@@ -199,9 +205,7 @@ describe('computeTourOfflinePlan', () => {
       season: 'summer',
       maxTiles: 450,
     });
-    expect(
-      summerPlan.tiles.filter((t) => t.kind === 'overlay').every((t) => t.url.includes('waymarkedtrails.org'))
-    ).toBe(true);
+    expect(summerPlan.tiles.some((t) => t.kind === 'overlay')).toBe(false);
 
     const capped = computeTourOfflinePlan({
       bbox: [6.0, 45.0, 15.0, 48.0],
@@ -224,8 +228,9 @@ describe('computeTourOfflinePlan', () => {
 
     const swissTiles = plan.tiles.filter((t) => t.kind === 'swiss');
     expect(swissTiles.length).toBeGreaterThan(0);
-    expect(swissTiles.some((t) => t.url.includes('pixelkarte-farbe'))).toBe(true);
-    expect(swissTiles.some((t) => t.url.includes('swissimage'))).toBe(true);
+    expect(swissTiles.every((t) => t.url.includes('swissimage'))).toBe(true);
+    expect(plan.tiles.some((t) => t.url.includes('openfreemap.org'))).toBe(true);
+    expect(plan.tiles.some((t) => t.url.includes('World_Imagery'))).toBe(true);
   });
 });
 
@@ -286,6 +291,9 @@ describe('Offline Pack Pin Protection & Cleanup', () => {
       updatedAt: 1,
     };
     await saveOfflinePack(packA);
+    // Saved before Topo was drawn from vector tiles
+    expect(offlinePackNeedsUpdate(packA)).toBe(true);
+    expect(offlinePackNeedsUpdate({ ...packA, format: OFFLINE_PACK_FORMAT })).toBe(false);
 
     await deleteOfflinePack('pack-a');
 

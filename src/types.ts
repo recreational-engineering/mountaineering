@@ -416,6 +416,7 @@ export interface OfflineMapPack {
   includeBothBasemaps?: boolean;
   season: SeasonMode;
   zooms: number[];
+  format?: number;
   tileCount: number;
   bytesTotal: number;
   hasWeather: boolean;

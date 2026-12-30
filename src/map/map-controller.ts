@@ -4,26 +4,32 @@ import {
   ScaleControl,
   setWorkerUrl,
   type GeoJSONSource,
+  type LayerSpecification,
   type RasterTileSource,
   type StyleSpecification,
 } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {
+  ALPS_GEO_BBOX,
   ALPS_MAX_BOUNDS,
   ALPS_WEATHER_BBOX,
   BASEMAP_SOURCES,
   DEFAULT_VIEW,
   DEM_PRIMARY_TILES,
-  OPENFREEMAP_GLYPHS_URL,
-  OPENFREEMAP_VECTOR_URL,
-  OPENSNOWMAP_PISTES_TILES,
+  GLYPHS_PATH,
+  OPENFREEMAP_TILES,
   SHEET_LAYOUT_QUERY,
   SWISS_BOUNDS,
-  WAYMARKED_HIKING_TILES,
 } from '../config/alps';
 import type { CloudField } from '../data/cloud-field';
+import { CONTOUR_MAX_ZOOM, CONTOUR_MIN_ZOOM, registerContourProtocol } from '../data/contour-protocol';
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
+import {
+  BUNDLED_MAX_ZOOM,
+  BUNDLED_MIN_ZOOM,
+  registerBundledTileProtocol,
+} from '../data/bundled-tiles';
 import { SURFACE_MAX_ZOOM, SURFACE_TILE_SIZE } from '../data/surface-tile';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
 import { WeatherProtocolManager } from '../data/weather-protocol';
@@ -41,6 +47,15 @@ import type {
 import type { SquareCrop } from '../video/composer';
 import { Cloud3DLayer } from './cloud-3d-layer';
 import { CloudGroundLayer, type LoadDem } from './cloud-ground-layer';
+import { HIKING_LABEL_LAYERS, HIKING_LAYER_IDS, HIKING_LINE_LAYERS } from './hiking-layers';
+import { PEAK_LABEL_LAYER, TOWN_LABEL_LAYER } from './place-labels';
+import { SKI_LABEL_LAYERS, SKI_LAYER_IDS, SKI_LINE_LAYERS } from './ski-layers';
+import {
+  TOPO_GROUND_LAYERS,
+  TOPO_LABEL_LAYERS,
+  TOPO_LAYER_IDS,
+  TOPO_LINE_LAYERS,
+} from './topo-layers';
 
 export interface MapControllerCallbacks {
   onMapClick: (lng: number, lat: number) => void;
@@ -131,12 +146,17 @@ function createHutIconCanvas(): HTMLCanvasElement {
   return c;
 }
 
-/** Greyscale and inverted, so the light topo sheets read as a dark map with light lettering. */
-const DARK_TOPO_PAINT = {
-  'raster-saturation': -1,
-  'raster-brightness-min': 0.92,
-  'raster-brightness-max': 0.04,
-};
+function glyphsUrl(): string {
+  const page = typeof location === 'undefined' ? 'http://localhost/' : location.href;
+  // Added after the URL is resolved, because that would encode the braces
+  return new URL(import.meta.env.BASE_URL, page).href + GLYPHS_PATH;
+}
+
+function withVisibility(layers: LayerSpecification[], visible: boolean): LayerSpecification[] {
+  return layers.map(
+    (l) => ({ ...l, layout: { ...l.layout, visibility: visible ? 'visible' : 'none' } }) as LayerSpecification
+  );
+}
 
 export class MapController {
   readonly map: MapLibreMap;
@@ -179,6 +199,8 @@ export class MapController {
     terrainProtocol.register();
     weatherProtocol.register();
     registerCachedTileProtocol();
+    registerBundledTileProtocol();
+    registerContourProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
     this.desiredWeatherVersion = weatherProtocol.getVersion();
@@ -198,7 +220,7 @@ export class MapController {
     const style: StyleSpecification = {
       version: 8,
       name: 'MOUNTAINEERING Alps',
-      glyphs: OPENFREEMAP_GLYPHS_URL,
+      glyphs: glyphsUrl(),
       sources: {
         dem: {
           type: 'raster-dem',
@@ -215,23 +237,6 @@ export class MapController {
           tileSize: 512,
           maxzoom: 12,
           encoding: 'terrarium',
-        },
-        opentopomap: {
-          type: 'raster',
-          tiles: BASEMAP_SOURCES.opentopomap.map(toCachedTileUrl),
-          tileSize: 256,
-          maxzoom: 17,
-          attribution:
-            '© <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OSM</a>)',
-        },
-        'swisstopo-topo': {
-          type: 'raster',
-          tiles: BASEMAP_SOURCES.swisstopoTopo.map(toCachedTileUrl),
-          tileSize: 256,
-          maxzoom: 18,
-          bounds: SWISS_BOUNDS,
-          attribution:
-            '© <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo</a>',
         },
         'esri-satellite': {
           type: 'raster',
@@ -251,23 +256,34 @@ export class MapController {
         },
         openfreemap: {
           type: 'vector',
-          url: OPENFREEMAP_VECTOR_URL,
-        },
-        'summer-hiking': {
-          type: 'raster',
-          tiles: WAYMARKED_HIKING_TILES.map(toCachedTileUrl),
-          tileSize: 256,
-          maxzoom: 17,
+          tiles: [toCachedTileUrl(OPENFREEMAP_TILES)],
+          maxzoom: 14,
           attribution:
-            '© <a href="https://hiking.waymarkedtrails.org/" target="_blank" rel="noopener">Waymarked Trails</a>',
+            '© <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
         },
-        'winter-pistes': {
-          type: 'raster',
-          tiles: OPENSNOWMAP_PISTES_TILES.map(toCachedTileUrl),
-          tileSize: 256,
-          maxzoom: 17,
+        contours: {
+          type: 'vector',
+          tiles: ['contour://{z}/{x}/{y}'],
+          minzoom: CONTOUR_MIN_ZOOM,
+          maxzoom: CONTOUR_MAX_ZOOM,
+        },
+        ski: {
+          type: 'vector',
+          tiles: ['bundled://ski/{z}/{x}/{y}'],
+          minzoom: BUNDLED_MIN_ZOOM,
+          maxzoom: BUNDLED_MAX_ZOOM,
+          bounds: ALPS_GEO_BBOX,
           attribution:
-            '© <a href="https://www.opensnowmap.org/" target="_blank" rel="noopener">OpenSnowMap</a>',
+            '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
+        },
+        hiking: {
+          type: 'vector',
+          tiles: ['bundled://hiking/{z}/{x}/{y}'],
+          minzoom: BUNDLED_MIN_ZOOM,
+          maxzoom: BUNDLED_MAX_ZOOM,
+          bounds: ALPS_GEO_BBOX,
+          attribution:
+            '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
         },
         slope: {
           type: 'raster',
@@ -287,8 +303,6 @@ export class MapController {
           attribution:
             '© <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / Euregio</a> · <a href="https://www.slf.ch/" target="_blank" rel="noopener">SLF</a>',
         },
-        // Always empty. `captureWhenSettled` asks every weather layer for its source.
-        'weather-cloud': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         'weather-wind': {
           type: 'raster',
           tiles: [`weather://v${weatherV}/wind/{z}/{x}/{y}`],
@@ -334,20 +348,7 @@ export class MapController {
           type: 'background',
           paint: { 'background-color': '#000000' },
         },
-        {
-          id: 'base-opentopomap',
-          type: 'raster',
-          source: 'opentopomap',
-          layout: { visibility: initial.basemap === 'topo' ? 'visible' : 'none' },
-          paint: DARK_TOPO_PAINT,
-        },
-        {
-          id: 'base-swisstopo-topo',
-          type: 'raster',
-          source: 'swisstopo-topo',
-          layout: { visibility: initial.basemap === 'topo' ? 'visible' : 'none' },
-          paint: DARK_TOPO_PAINT,
-        },
+        ...withVisibility(TOPO_GROUND_LAYERS, initial.basemap === 'topo'),
         {
           id: 'base-esri-satellite',
           type: 'raster',
@@ -372,6 +373,7 @@ export class MapController {
             'hillshade-illumination-direction': 315,
           },
         },
+        ...withVisibility(TOPO_LINE_LAYERS, initial.basemap === 'topo'),
         // Data Overlays
         {
           id: 'layer-avalanche-official-fill',
@@ -445,20 +447,8 @@ export class MapController {
           paint: { 'raster-opacity': 0.7, 'raster-resampling': 'linear', 'raster-fade-duration': 0 },
         },
         // Season-specific Alpine Cartography Overlays (shown on BOTH Topo & Satellite)
-        {
-          id: 'season-summer-hiking',
-          type: 'raster',
-          source: 'summer-hiking',
-          layout: { visibility: initial.season === 'summer' ? 'visible' : 'none' },
-          paint: { 'raster-opacity': 0.88 },
-        },
-        {
-          id: 'season-winter-pistes',
-          type: 'raster',
-          source: 'winter-pistes',
-          layout: { visibility: initial.season === 'winter' ? 'visible' : 'none' },
-          paint: { 'raster-opacity': 0.9 },
-        },
+        ...withVisibility(HIKING_LINE_LAYERS, initial.season === 'summer'),
+        ...withVisibility(SKI_LINE_LAYERS, initial.season === 'winter'),
         // Tour Route Polyline (kept with draped layers before 3D clouds & symbols)
         {
           id: 'tour-line-casing',
@@ -474,30 +464,11 @@ export class MapController {
           layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: { 'line-color': '#ff3ec8', 'line-width': 3 },
         },
-        // Peak Names when zooming in (both seasons, both basemaps)
-        {
-          id: 'alps-peak-labels',
-          type: 'symbol',
-          source: 'openfreemap',
-          'source-layer': 'mountain_peak',
-          minzoom: 10,
-          layout: {
-            'text-field': [
-              'case',
-              ['has', 'ele'],
-              ['concat', '▲ ', ['coalesce', ['get', 'name'], ['get', 'name_en']], '\n', ['to-string', ['get', 'ele']], ' m'],
-              ['concat', '▲ ', ['coalesce', ['get', 'name'], ['get', 'name_en']]],
-            ],
-            'text-font': ['Noto Sans Bold'],
-            'text-size': ['interpolate', ['linear'], ['zoom'], 10, 10, 13, 12.5],
-            'text-padding': 4,
-          },
-          paint: {
-            'text-color': '#ffffff',
-            'text-halo-color': 'rgba(0, 0, 0, 0.85)',
-            'text-halo-width': 1.8,
-          },
-        },
+        // Labels. The map gives space to the last one first, so towns win over peaks.
+        PEAK_LABEL_LAYER,
+        ...withVisibility(TOPO_LABEL_LAYERS, initial.basemap === 'topo'),
+        ...withVisibility(HIKING_LABEL_LAYERS, initial.season === 'summer'),
+        ...withVisibility(SKI_LABEL_LAYERS, initial.season === 'winter'),
         // Summer Alpine Huts with hut names
         {
           id: 'season-summer-huts',
@@ -528,6 +499,7 @@ export class MapController {
             'text-halo-width': 1.8,
           },
         },
+        TOWN_LABEL_LAYER,
         // Weather vector symbols
         {
           id: 'layer-snow-labels',
@@ -619,22 +591,14 @@ export class MapController {
       'bottom-left'
     );
 
+    // Tiles can ask for an icon before the map has loaded, so icons are drawn on request
+    this.map.setMissingStyleImageResolver(async (id) => {
+      if (this.map.hasImage(id)) return;
+      if (id === 'wind-arrow') this.addIcon(id, createWindArrowCanvas());
+      else if (id === 'alpine-hut') this.addIcon(id, createHutIconCanvas());
+    });
+
     this.map.on('load', () => {
-      const addCanvasSprite = (name: string, canvas: HTMLCanvasElement) => {
-        if (this.map.hasImage(name)) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        this.map.addImage(name, {
-          width: canvas.width,
-          height: canvas.height,
-          data: new Uint8Array(img.data.buffer),
-        });
-      };
-
-      addCanvasSprite('wind-arrow', createWindArrowCanvas());
-      addCanvasSprite('alpine-hut', createHutIconCanvas());
-
       this.addCloudLayers();
 
       if (this.is3D) {
@@ -644,22 +608,6 @@ export class MapController {
       this.ready = true;
       for (const fn of this.readyQueue) fn();
       this.readyQueue = [];
-    });
-
-    this.map.on('styleimagemissing', (e) => {
-      const addSprite = (name: string, canvas: HTMLCanvasElement) => {
-        if (this.map.hasImage(name)) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        this.map.addImage(name, {
-          width: canvas.width,
-          height: canvas.height,
-          data: new Uint8Array(img.data.buffer),
-        });
-      };
-      if (e.id === 'wind-arrow') addSprite('wind-arrow', createWindArrowCanvas());
-      else if (e.id === 'alpine-hut') addSprite('alpine-hut', createHutIconCanvas());
     });
 
     this.map.on('click', (e) => {
@@ -706,6 +654,16 @@ export class MapController {
     this.map.setLayoutProperty(this.cloudGroundLayer.id, 'visibility', this.cloudVisible ? 'visible' : 'none');
   }
 
+  private addIcon(name: string, canvas: HTMLCanvasElement): void {
+    const img = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height);
+    if (!img) return;
+    this.map.addImage(name, {
+      width: canvas.width,
+      height: canvas.height,
+      data: new Uint8Array(img.data.buffer),
+    });
+  }
+
   private whenReady(fn: () => void): void {
     if (this.ready) fn();
     else this.readyQueue.push(fn);
@@ -719,8 +677,9 @@ export class MapController {
   setBasemap(id: BasemapId): void {
     this.whenReady(() => {
       const isTopo = id === 'topo';
-      this.map.setLayoutProperty('base-opentopomap', 'visibility', isTopo ? 'visible' : 'none');
-      this.map.setLayoutProperty('base-swisstopo-topo', 'visibility', isTopo ? 'visible' : 'none');
+      for (const layer of TOPO_LAYER_IDS) {
+        this.map.setLayoutProperty(layer, 'visibility', isTopo ? 'visible' : 'none');
+      }
       this.map.setLayoutProperty('base-esri-satellite', 'visibility', isTopo ? 'none' : 'visible');
       this.map.setLayoutProperty('base-swisstopo-aerial', 'visibility', isTopo ? 'none' : 'visible');
     });
@@ -730,9 +689,13 @@ export class MapController {
     this.season = season;
     this.whenReady(() => {
       const isSummer = this.season === 'summer';
-      this.map.setLayoutProperty('season-summer-hiking', 'visibility', isSummer ? 'visible' : 'none');
+      for (const layer of HIKING_LAYER_IDS) {
+        this.map.setLayoutProperty(layer, 'visibility', isSummer ? 'visible' : 'none');
+      }
       this.map.setLayoutProperty('season-summer-huts', 'visibility', isSummer ? 'visible' : 'none');
-      this.map.setLayoutProperty('season-winter-pistes', 'visibility', isSummer ? 'none' : 'visible');
+      for (const layer of SKI_LAYER_IDS) {
+        this.map.setLayoutProperty(layer, 'visibility', isSummer ? 'none' : 'visible');
+      }
     });
   }
 
@@ -1205,9 +1168,12 @@ export class MapController {
     draw: (canvas: HTMLCanvasElement, crop: SquareCrop) => void
   ): Promise<void> {
     const { map } = this;
-    const sources = layers.map((id) =>
-      id === 'avalanche-detail' ? 'slabs' : WEATHER_LAYER_SET.has(id) ? `weather-${id}` : id
-    );
+    // Clouds are not loaded as tiles
+    const sources = layers
+      .filter((id) => id !== 'cloud')
+      .map((id) =>
+        id === 'avalanche-detail' ? 'slabs' : WEATHER_LAYER_SET.has(id) ? `weather-${id}` : id
+      );
     return new Promise<void>((resolve, reject) => {
       let timer = 0;
       let lateFrame = false;

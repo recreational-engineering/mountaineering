@@ -1,3 +1,4 @@
+import { offlinePackNeedsUpdate } from '../data/offline-cache';
 import type {
   AppSettings,
   OfflineDownloadProgress,
@@ -67,7 +68,7 @@ export class SettingsPanel {
                 (p) => `
                   <div class="offline-pack-item" data-pack-id="${escapeHtml(p.id)}">
                     <span class="tour-name truncate">${escapeHtml(p.name)}</span>
-                    <span class="note">${formatMb(p.bytesTotal)} · ${p.includeBothBasemaps ? 'topo + satellite' : escapeHtml(p.basemap)} · ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}</span>
+                    <span class="note">${formatMb(p.bytesTotal)} · ${p.includeBothBasemaps ? 'topo + satellite' : escapeHtml(p.basemap)} · ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}${offlinePackNeedsUpdate(p) ? ' · update needed' : ''}</span>
                     <div class="btn-row">
                       <button type="button" class="btn" data-pack-view="${escapeHtml(p.id)}">View</button>
                       <button type="button" class="btn" data-pack-update="${escapeHtml(p.id)}" ${isDownloading ? 'disabled' : ''}>Update</button>
@@ -149,9 +150,8 @@ export class SettingsPanel {
             <p class="section-label">Map info</p>
             <ul class="credits">
               <li>Terrain: © <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a>, AWS Terrain Tiles</li>
-              <li>Topo: © <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (CC-BY-SA), © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, © <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo</a></li>
+              <li>Topo, labels, pistes, lifts and hiking routes: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a></li>
               <li>Satellite: © Esri World Imagery, © swisstopo SWISSIMAGE</li>
-              <li>Labels and routes: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>, © <a href="https://hiking.waymarkedtrails.org/" target="_blank" rel="noopener">Waymarked Trails</a>, © <a href="https://www.opensnowmap.org/" target="_blank" rel="noopener">OpenSnowMap</a></li>
               <li>Avalanche: © <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / avalanche.report</a> (CC BY 4.0), <a href="https://www.slf.ch/" target="_blank" rel="noopener">WSL SLF</a>, eaws-regions (CC0-1.0), SLABS-1LR (Degraeuwe et al., 2024)</li>
               <li>Weather: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (non-commercial)</li>
             </ul>
