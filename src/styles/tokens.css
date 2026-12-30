@@ -64,6 +64,8 @@ body {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
+  /* The page never zooms; the map sets its own touch-action and does */
+  touch-action: pan-x pan-y;
   font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.4;
