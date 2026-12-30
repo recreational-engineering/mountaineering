@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cloudOverlayToRgba,
+  CLOUD_CLEAR_GREEN_RGBA,
+  CLOUD_HIGH_MIN_PCT,
+  cloudGroundRgba,
   cloudTotalToRgba,
   dangerStringToLevel,
   groundTempToRgba,
@@ -54,31 +56,18 @@ describe('Spec color scales & thresholds', () => {
     expect(heavy[0]).toBeGreaterThan(heavy[1]);
   });
 
-  it('unified cloud overlay maps clear=green, <4000m clouds=transparent (3D grey), and >4000m clouds=red', () => {
+  it('cloud ground color is green, transparent or red, with nothing in between', () => {
     expect(cloudTotalToRgba(0)[3]).toBe(0);
     expect(cloudTotalToRgba(100)[3]).toBeGreaterThan(200);
 
-    // No clouds at any height -> green overlay
-    const clear = cloudOverlayToRgba(0, 0, 0);
-    expect(clear[3]).toBeGreaterThan(80);
-    expect(clear[1]).toBeGreaterThan(clear[0]); // green dominant
-    expect(clear[1]).toBeGreaterThan(clear[2]);
-
-    // Soft feathering between 5% and 12%
-    const edge = cloudOverlayToRgba(9, 0, 9);
-    expect(edge[1]).toBeGreaterThan(edge[0]);
-    expect(edge[3]).toBeGreaterThan(0);
-    expect(edge[3]).toBeLessThan(clear[3]);
-
-    // Clouds only below 4000 m -> transparent on draped raster (rendered as 3D grey clouds)
-    const lowMidOnly = cloudOverlayToRgba(80, 0, 80);
-    expect(lowMidOnly[3]).toBe(0);
-
-    // Clouds above 4000 m -> red overlay
-    const high = cloudOverlayToRgba(85, 80, 0);
-    expect(high[3]).toBeGreaterThan(120);
-    expect(high[0]).toBeGreaterThan(high[1] + 100); // red dominant
-    expect(high[0]).toBeGreaterThan(high[2] + 100);
+    expect(cloudGroundRgba(false, 0)).toEqual(CLOUD_CLEAR_GREEN_RGBA);
+    expect(cloudGroundRgba(false, CLOUD_HIGH_MIN_PCT - 0.1)).toEqual(CLOUD_CLEAR_GREEN_RGBA);
+    expect(cloudGroundRgba(true, 0)[3]).toBe(0);
+    for (const below of [true, false]) {
+      const [r, g, b, a] = cloudGroundRgba(below, CLOUD_HIGH_MIN_PCT);
+      expect(r).toBeGreaterThan(Math.max(g, b) + 100);
+      expect(a).toBeGreaterThan(90);
+    }
   });
 
   it('SLABS exposure keeps low-angle terrain transparent and DL5 uniform red (no green)', () => {

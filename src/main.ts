@@ -11,6 +11,8 @@ import {
   WINTER_ONLY_LAYERS,
 } from './config/alps';
 import { AvalancheService } from './data/avalanche';
+import { CloudGridService } from './data/cloud-grid';
+import { CloudOverlayManager } from './data/cloud-overlay';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
 import {
@@ -190,6 +192,8 @@ function bootstrap(): void {
   const avalancheService = new AvalancheService();
   const terrainProtocol = new TerrainProtocolManager(demCache);
   const weatherProtocol = new WeatherProtocolManager();
+  const cloudGrid = new CloudGridService();
+  const cloudOverlay = new CloudOverlayManager(demCache);
   let scheduleRefreshTimer: number | null = null;
   let persistUrlTimer: number | null = null;
 
@@ -234,6 +238,19 @@ function bootstrap(): void {
     mapController.refreshSlabsSource(version, layers['avalanche-detail'].visible);
   };
 
+  // Depends on the forecast and the selected hour only, so moving the map never changes the clouds
+  const renderClouds = () => {
+    const base = weatherService.getBaseGrid();
+    if (!base || !layers.cloud.visible) return;
+    if (!cloudGrid.isSettled()) {
+      void cloudGrid.ensure(base).then(renderClouds);
+      return;
+    }
+    const { grid, hourIdx } = cloudGrid.resolve(base, getCurrentHourIdx());
+    const { field, version } = cloudOverlay.update(grid, hourIdx);
+    mapController.setCloudField(field, version);
+  };
+
   const renderWeatherLayers = () => {
     const baseGrid = weatherService.getBaseGrid();
     const refinedGrid = weatherService.getRefinedGrid();
@@ -243,7 +260,7 @@ function bootstrap(): void {
     const version = weatherProtocol.updateState(baseGrid, refinedGrid, hourIdx);
     const visibleWeather = WEATHER_LAYERS.filter((w) => layers[w].visible);
     mapController.refreshWeatherSources(version, visibleWeather);
-    mapController.setCloud3DData(baseGrid, refinedGrid, hourIdx);
+    renderClouds();
     mapController.setWeatherVectors(
       weatherService.getOverlayVectors(hourIdx, mapController.getViewportBbox())
     );
@@ -301,6 +318,7 @@ function bootstrap(): void {
 
     try {
       const grid = await weatherService.ensureBaseGrid(forceRefresh);
+      if (forceRefresh) cloudGrid.invalidate();
       const dates = weatherService.getAvailableDates();
       if (dates.length > 0 && !dates.includes(selectedDate)) {
         selectedDate = dates.includes(defaultSchedule.dateStr)
@@ -581,7 +599,12 @@ function bootstrap(): void {
       season,
       includeBothBasemaps: opts.includeBothBasemaps,
       onProgress: report,
-      prefetchWeather: () => weatherService.prefetchAreaWeather(opts.bbox, opts.id),
+      prefetchWeather: async () => {
+        const ok = await weatherService.prefetchAreaWeather(opts.bbox, opts.id);
+        const base = weatherService.getBaseGrid();
+        if (base) await cloudGrid.ensure(base); // Stores the cloud grid for offline use
+        return ok;
+      },
       prefetchAvalanche: async () => {
         if (season !== 'winter') return false;
         try {
@@ -670,6 +693,7 @@ function bootstrap(): void {
     mapEl,
     terrainProtocol,
     weatherProtocol,
+    cloudOverlay,
     {
       lng: urlState.lng ?? DEFAULT_VIEW.lng,
       lat: urlState.lat ?? DEFAULT_VIEW.lat,
@@ -1261,6 +1285,12 @@ function bootstrap(): void {
       // Finish loading the detailed forecast for this view, then keep it for the whole video
       await maybeLoadRefinedWeather();
       while (refinedInFlight.size > 0) await Promise.allSettled([...refinedInFlight]);
+      const cloudBase = weatherService.getBaseGrid();
+      if (layers.cloud.visible && cloudBase) {
+        // Otherwise the first frames could be recorded before any cloud is shown
+        await cloudGrid.ensure(cloudBase);
+        renderClouds();
+      }
       signal.throwIfAborted();
       videoGrids = { base: weatherService.getBaseGrid(), refined: weatherService.getRefinedGrid() };
       const { base, refined } = videoGrids;

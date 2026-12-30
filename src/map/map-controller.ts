@@ -20,6 +20,11 @@ import {
   SWISS_BOUNDS,
   WAYMARKED_HIKING_TILES,
 } from '../config/alps';
+import {
+  CLOUD_TILE_MAX_ZOOM,
+  CLOUD_TILE_SIZE,
+  type CloudOverlayManager,
+} from '../data/cloud-overlay';
 import { registerCachedTileProtocol } from '../data/offline-cache';
 import { toCachedTileUrl } from '../data/offline-store';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
@@ -33,9 +38,9 @@ import type {
   LayerId,
   SeasonMode,
   TourWaypoint,
-  WeatherGrid,
   WeatherLayerId,
 } from '../types';
+import type { CloudField } from './cloud-3d-geometry';
 import { Cloud3DLayer } from './cloud-3d-layer';
 
 export interface MapControllerCallbacks {
@@ -136,6 +141,7 @@ export class MapController {
   private readyQueue: Array<() => void> = [];
   private readonly cloud3DLayer = new Cloud3DLayer();
   private desiredWeatherVersion = 1;
+  private cloudVersion: number;
   private appliedWeatherVersions: Partial<Record<WeatherLayerId, number>> = {};
   private slabsVersion = 1;
   private appliedSlabsVersion = 1;
@@ -144,6 +150,7 @@ export class MapController {
     container: HTMLElement,
     terrainProtocol: TerrainProtocolManager,
     weatherProtocol: WeatherProtocolManager,
+    cloudOverlay: CloudOverlayManager,
     initial: {
       lng: number;
       lat: number;
@@ -160,16 +167,18 @@ export class MapController {
     setWorkerUrl(workerUrl);
     terrainProtocol.register();
     weatherProtocol.register();
+    cloudOverlay.register();
     registerCachedTileProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
     this.desiredWeatherVersion = weatherProtocol.getVersion();
+    this.cloudVersion = cloudOverlay.getVersion();
     this.slabsVersion = terrainProtocol.getSlabsVersion();
     this.appliedSlabsVersion = this.slabsVersion;
 
     const weatherV = this.desiredWeatherVersion;
     this.appliedWeatherVersions = {
-      cloud: weatherV,
+      cloud: this.cloudVersion,
       wind: weatherV,
       temp: weatherV,
       precip: weatherV,
@@ -271,9 +280,9 @@ export class MapController {
         },
         'weather-cloud': {
           type: 'raster',
-          tiles: [`weather://v${weatherV}/cloud/{z}/{x}/{y}`],
-          tileSize: 512,
-          maxzoom: 13,
+          tiles: [`clouds://v${this.cloudVersion}/{z}/{x}/{y}`],
+          tileSize: CLOUD_TILE_SIZE,
+          maxzoom: CLOUD_TILE_MAX_ZOOM,
           bounds: ALPS_WEATHER_BBOX,
         },
         'weather-wind': {
@@ -756,11 +765,14 @@ export class MapController {
   }
 
   private syncWeatherSourceVersion(layer: WeatherLayerId): void {
-    const targetVersion = this.desiredWeatherVersion;
+    const isCloud = layer === 'cloud';
+    const targetVersion = isCloud ? this.cloudVersion : this.desiredWeatherVersion;
     if (this.appliedWeatherVersions[layer] === targetVersion) return;
     if (
       this.reloadRasterSource(`weather-${layer}`, [
-        `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
+        isCloud
+          ? `clouds://v${targetVersion}/{z}/{x}/{y}`
+          : `weather://v${targetVersion}/${layer}/{z}/{x}/{y}`,
       ])
     ) {
       this.appliedWeatherVersions[layer] = targetVersion;
@@ -877,12 +889,11 @@ export class MapController {
     });
   }
 
-  setCloud3DData(
-    baseGrid: WeatherGrid | null,
-    refinedGrid: WeatherGrid | null,
-    hourIdx: number
-  ): void {
-    this.cloud3DLayer.setWeatherData(baseGrid, refinedGrid, hourIdx);
+  /** Shows the clouds and the ground overlay of the same field. Repeating a version is a no-op. */
+  setCloudField(field: CloudField, version: number): void {
+    this.cloudVersion = version;
+    this.cloud3DLayer.setField(field);
+    this.whenReady(() => this.syncWeatherSourceVersion('cloud'));
   }
 
   setWeatherVectors(vectors: {
