@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   windArrows: true,
   showScale: false,
   showLocation: false,
+  home: { name: 'München', lng: 11.5755, lat: 48.1374 },
 };
 
 function safeGetItem(key: string): string | null {

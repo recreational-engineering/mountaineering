@@ -295,6 +295,53 @@ export interface TourStats {
   estimatedMinutes: number;
 }
 
+/** A place that a tour can lead to. */
+export interface TourGoal {
+  name: string;
+  kind: 'peak' | 'hut' | 'bivy' | 'saddle' | 'lake' | 'point';
+  lng: number;
+  lat: number;
+  elevationM: number;
+}
+
+export interface TourStart {
+  /** Name of the parking place or of the place next to it. */
+  name: string;
+  lng: number;
+  lat: number;
+  elevationM: number;
+}
+
+/** What the trail network knows about a route that it found. */
+export interface TourRoute {
+  start: TourStart;
+  goal: TourGoal;
+  /** The same way back. False for loops, which already end at the start, and for one-way routes. */
+  isOutAndBack: boolean;
+  /** Highest grade on the SAC hiking scale, 1 to 6, or 0 where no part has a grade. */
+  sacGrade: number;
+  hasFerrata: boolean;
+  hasGlacier: boolean;
+  /** Metres that follow no mapped trail. */
+  offTrailM: number;
+  /** Share of the route on mapped ski tour lines, pistes and roads, 0 to 1. */
+  skiShare: number;
+}
+
+export interface RoutePlan extends TourRoute {
+  /** From start to goal, or the whole way of a loop. [lng, lat, elevation in m] */
+  line: Array<[number, number, number]>;
+  distanceM: number;
+  ascentM: number;
+  descentM: number;
+}
+
+export interface HomeLocation {
+  name: string;
+  lng: number;
+  lat: number;
+}
+
 export interface SavedTour {
   id: string;
   name: string;
@@ -304,6 +351,8 @@ export interface SavedTour {
   gpxXml?: string;
   createdAt: number;
   isSeed?: boolean;
+  /** Missing on tours that were drawn freely or imported. */
+  route?: TourRoute;
 }
 
 export interface TourScore {
@@ -366,6 +415,8 @@ export interface AppSettings {
   showScale: boolean;
   /** Marker at the device position. */
   showLocation: boolean;
+  /** Where drives to a tour begin. */
+  home: HomeLocation;
 }
 
 export interface AppUrlState {
