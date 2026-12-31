@@ -18,9 +18,6 @@ import type { TourTerrain } from './tour-terrain';
 export type RankingFiles = Pick<ForecastFiles, 'refresh' | 'finestLevel' | 'loadTiles' | 'getCreatedAt'>;
 export type RankingSurface = Pick<SurfaceWeatherStore, 'daySampler'>;
 
-/** The day before only tells how much new snow there is, points about 3.5 km apart are enough. */
-const NEW_SNOW_LEVEL = 5;
-
 /** Each hour of the day at one place, NaN where nothing is known. */
 export interface StationWeather {
   /** Reduced to sea level. */
@@ -56,8 +53,6 @@ export function atHour(day: Float32Array, hour: number): number {
   const t = hour - h;
   return t <= 0 || h === DAY_STEPS - 1 ? day[h] : day[h] * (1 - t) + day[h + 1] * t;
 }
-
-const dayBefore = (date: string) => new Date(Date.parse(`${date}T00:00Z`) - 86_400_000).toISOString().slice(0, 10);
 
 /** Wind and heat that load or weaken the slopes, as flagged at a pin. */
 function warningAt(s: Omit<StationWeather, 'warnings'>, fromDeg: number, h: number, terrain: TourTerrain, station: number) {
@@ -106,20 +101,17 @@ export async function loadTourWeather(
     bbox[3] = Math.max(bbox[3], lat[i]);
   }
   const finest = files.finestLevel(date);
-  const before = dayBefore(date);
-  const finestBefore = withNewSnow ? files.finestLevel(before) : null;
   const ids = finest === null ? [] : tilesIn(bbox, date, finest);
-  if (finestBefore !== null) ids.push(...tilesIn(bbox, before, Math.min(NEW_SNOW_LEVEL, finestBefore)));
   let isComplete = finest !== null && (await files.loadTiles(ids));
   await pacer.rest();
   // The map may have dropped tiles during the pause. With all of them there this takes no time.
   if (finest !== null) isComplete = await files.loadTiles(ids);
 
   const samplers = new Map<string, DaySampler>();
-  const read = (field: SurfaceField, place: number, day = date): Float32Array => {
-    const key = `${field}/${day}`;
+  const read = (field: SurfaceField, place: number): Float32Array => {
+    const key = `${field}/${date}`;
     let sampler = samplers.get(key);
-    if (!sampler) samplers.set(key, (sampler = surface.daySampler(field, day)));
+    if (!sampler) samplers.set(key, (sampler = surface.daySampler(field, date)));
     // The grid of the whole Alps counts as level 0
     if (sampler.level(lng[place], lat[place]) < RULES.minForecastLevel) return new Float32Array(DAY_STEPS).fill(NaN);
     return sampler.values(lng[place], lat[place]);
@@ -142,14 +134,14 @@ export async function loadTourWeather(
       newSnowCm: new Float32Array(DAY_STEPS),
     };
     if (!withNewSnow) return { ...s, warnings: [] };
-    const earlier = finestBefore === null ? null : read('snow', place, before);
-    // Today has no day before in the files. The snow quality then still tells of a fresh fall.
-    const isEarlierKnown = earlier !== null && !Number.isNaN(earlier[23]);
-    const isUnknown = !isEarlierKnown && s.quality[0] >= RULES.snow.freshQuality;
-    const cm = (v: number) => (v > 0 ? v * SNOW_CM_PER_MM : 0);
+    const last24h = read('new-snow-24', place);
+    // Areas saved by older versions only have the snow since midnight. The snow quality then still
+    // tells of a fresh fall before.
+    const isUnknown = s.quality[0] >= RULES.snow.freshQuality;
+    let sinceMidnight = 0;
     for (let h = 0; h < DAY_STEPS; h++) {
-      for (let k2 = h - 23; k2 <= h; k2++) s.newSnowCm[h] += k2 >= 0 ? cm(s.snowMmh[k2]) : cm(earlier?.[k2 + 24] ?? 0);
-      if (isUnknown) s.newSnowCm[h] = NaN;
+      if (h > 0 && s.snowMmh[h] > 0) sinceMidnight += s.snowMmh[h] * SNOW_CM_PER_MM;
+      s.newSnowCm[h] = !Number.isNaN(last24h[h]) ? last24h[h] : isUnknown ? NaN : sinceMidnight;
     }
     const from = windFrom(place);
     return { ...s, warnings: Array.from({ length: DAY_STEPS }, (_, h) => warningAt(s, from(h), h, terrain, k)) };
