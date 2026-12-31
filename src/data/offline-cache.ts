@@ -27,6 +27,7 @@ import {
   saveOfflinePack,
 } from './offline-store';
 import { driveFileUrl } from '../tour/drive-time';
+import { hutViewsUrl } from '../tour/similar-huts';
 import { trailTileUrls } from '../tour/trail-network';
 import { stationStore } from './stations';
 import { SNOW_MAP_MAX_ZOOM, SNOW_MAP_MIN_ZOOM, snowMap } from './snow-map';
@@ -387,6 +388,7 @@ export async function downloadOfflinePack(opts: {
         ),
         ...trailTileUrls([west - TRAIL_MARGIN_DEG, south - TRAIL_MARGIN_DEG, east + TRAIL_MARGIN_DEG, north + TRAIL_MARGIN_DEG]),
         driveFileUrl(),
+        hutViewsUrl(),
       ];
   const snow = await snowMap.downloads(
     computeTileListForBbox(plan.bbox, Array.from({ length: SNOW_MAP_MAX_ZOOM - SNOW_MAP_MIN_ZOOM + 1 }, (_, i) => SNOW_MAP_MIN_ZOOM + i), 2000)

@@ -94,6 +94,7 @@ import { issueUrl, proposalLink, tourFromLink } from './tour/shared-tours';
 import { describeTour, encodeTour } from './tour/tour-code';
 import { DEFAULT_TOUR_LIST_STATE, visibleTours, type TourListItem, type TourListState } from './tour/tour-list';
 import { TourListPanel } from './ui/tour-list-panel';
+import { loadHutViews, planFor, similarHuts, tourOfHut } from './tour/similar-huts';
 import { loadNavigation, RouteNavigator, saveNavigation } from './tour/navigation';
 import { TourBuilder } from './tour/tour-builder';
 import { TrailNetwork } from './tour/trail-network';
@@ -112,6 +113,7 @@ import type {
   SeasonMode,
   TourGroup,
   TourProfilePoint,
+  HomeLocation,
   TourGoal,
   TourWaypoint,
   WeatherGrid,
@@ -311,6 +313,12 @@ function bootstrap(): void {
     } catch (err) {
       console.warn('[drive] no drive times:', err);
     }
+  };
+  /** For huts, which are reached over passes that may be closed on the chosen day. */
+  const summerDrives = async (home: HomeLocation) => {
+    const summer = drives.from(home);
+    await summer.prepare(`${selectedDate.slice(0, 4)}-08-15`).catch((err: unknown) => console.warn('[drive] no drive times:', err));
+    return (lng: number, lat: number) => (summer.ready ? summer.minutes(lng, lat) : null);
   };
   const tourBuilder = new TourBuilder({
     network: trailNetwork,
@@ -1855,6 +1863,31 @@ function bootstrap(): void {
       tourBook.remove(tour.id);
       savedTours = deleteTour(tour.id, savedTours);
       renderTourList();
+    },
+    onFindSimilar: async ({ tour }) => {
+      const huts = await loadHutViews().catch(() => {
+        throw new Error('The huts could not be loaded. Try again when online.');
+      });
+      const driveMinutes = await summerDrives(settings.home);
+      const listed = listEntries().map((e) => e.tour.goal);
+      const found = similarHuts(huts, tour.goal, listed, { driveMinutes });
+      if (!found) throw new Error('This hut has no rating to compare with');
+      return found.map((s) => ({ ...s, driveMinutes: s.hut.start ? driveMinutes(...s.hut.start) : null }));
+    },
+    onAddSimilar: async ({ hut }) => {
+      const goal: TourGoal = { name: hut.name, kind: 'hut', lng: hut.lng, lat: hut.lat, elevationM: hut.ele };
+      const fromMunich = await summerDrives(DEFAULT_SETTINGS.home);
+      // Without the trails of that area it is added without its line
+      const plans = await trailNetwork.routesTo(goal, { season: 'summer', driveMinutes: fromMunich }).catch(() => []);
+      let id: string | null = null;
+      await tryInList(() => {
+        const minutes = hut.start ? fromMunich(...hut.start) : null;
+        const tour = tourOfHut(hut, planFor(hut, plans), minutes, (taken) => listEntries().some((e) => e.tour.id === taken));
+        if (!tourBook.keep(tour)) throw new Error('No room in this browser');
+        id = tour.id;
+      });
+      if (id !== null) void rankTours();
+      return id;
     },
     onClose: () => {
       mode = 'location';

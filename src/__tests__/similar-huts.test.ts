@@ -1,7 +1,8 @@
 // @ts-expect-error the app itself has no Node types
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { hutViewAt, similarHuts, type HutView } from '../tour/similar-huts';
+import { checkTour } from '../tour/tour-code';
+import { hutViewAt, similarHuts, tourOfHut, type HutView } from '../tour/similar-huts';
 
 const huts = JSON.parse(readFileSync('public/places/hut-views.json', 'utf8')) as HutView[];
 
@@ -71,5 +72,30 @@ describe('similar huts', () => {
   it('says when a place has no rated hut', () => {
     expect(hutViewAt(huts, { lng: 11.57, lat: 48.14 })).toBeNull();
     expect(similarHuts(huts, { lng: 11.57, lat: 48.14 }, [])).toBeNull();
+  });
+});
+
+describe('a suggestion in the list', () => {
+  it('can be saved, with the facts of the hut and open ratings', () => {
+    const tour = tourOfHut(hut('Zittauer Hütte'), null, 141, () => false);
+    expect(tour).toMatchObject({ id: 'zittauer-huette', attributes: ['hike', 'hut', 'lake'] });
+    expect(tour.hut).toMatchObject({ food: null, pano: null, perks: ['Lake'], driveH: 2.4, climbM: hut('Zittauer Hütte').climbM });
+  });
+
+  it('never takes the id of another tour', () => {
+    const taken = new Set(['zittauer-huette', 'zittauer-huette-2']);
+    expect(tourOfHut(hut('Zittauer Hütte'), null, null, (id) => taken.has(id)).id).toBe('zittauer-huette-3');
+  });
+
+  it('is valid for every rated hut', () => {
+    const invalid = huts.filter((h) => {
+      try {
+        checkTour(tourOfHut(h, null, 200, () => false));
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    expect(invalid.map((h) => h.name)).toEqual([]);
   });
 });

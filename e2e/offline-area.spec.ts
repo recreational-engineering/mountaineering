@@ -367,6 +367,20 @@ test('lists the huts, filters and compares them, and plans one without internet'
 
   await cards.filter({ hasText: 'Olpererhütte' }).locator('[data-act=open]').click();
   await expect(page.locator('.tl-sheet')).toContainText('View');
+  await page.locator('.tl-sheet [data-act=similar]').click();
+  const similar = page.locator('.tl-similar');
+  await expect(similar).toHaveCount(10);
+  await expect(similar.filter({ hasText: 'Olpererhütte' })).toHaveCount(0);
+  expect(await page.evaluate(() => document.querySelector('.tl-sheet-scroll')!.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('similar.png') });
+  const hutName = await similar.first().locator('h3').innerText();
+  await similar.first().locator('[data-act=add-similar]').click();
+  await similar.first().locator('[data-act=open-added]').click();
+  await expect(page.locator('.tl-sheet .tl-hero')).toContainText(hutName);
+  await expect(page.locator('.tl-sheet')).toContainText('Only on this device');
+  await page.screenshot({ path: test.info().outputPath('added.png') });
+  await page.locator('.tl-sheet [data-act=close]').click();
+  await cards.filter({ hasText: 'Olpererhütte' }).locator('[data-act=open]').click();
   await page.locator('.tl-sheet [data-act=plan]').click();
   await expect(page.locator('#tour-panel [data-tour-id]')).toContainText('Olpererhütte');
   await expect(page.locator('#tour-navigate-btn')).toBeVisible();

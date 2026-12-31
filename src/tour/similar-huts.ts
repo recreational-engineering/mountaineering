@@ -1,4 +1,6 @@
 import { haversineMeters } from '../data/dem';
+import type { RoutePlan } from '../types';
+import type { CatalogTour } from './catalog';
 
 /** A serviced hut of the Alps as rated from the terrain by `scripts/build-hut-views.mjs`. */
 export interface HutView {
@@ -108,6 +110,63 @@ export function similarHuts(
     .sort((a, b) => b.rank - a.rank)
     .slice(0, max)
     .map(({ hut, match }) => ({ hut, match }));
+}
+
+/** The same way as in the ratings, if it is among the routes. */
+export function planFor(hut: HutView, plans: RoutePlan[]): RoutePlan | null {
+  if (!hut.start) return null;
+  const [lng, lat] = hut.start;
+  return plans.find(({ start }) => isSamePlace(start, { lng, lat })) ?? null;
+}
+
+const UMLAUTS: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss' };
+
+function idOf(name: string, isTaken: (id: string) => boolean): string {
+  const plain = name
+    .toLowerCase()
+    .replace(/[äöüß]/g, (c) => UMLAUTS[c])
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .slice(0, 70)
+    .replace(/^-|-$/g, '');
+  const id = plain || 'hut';
+  for (let n = 1; ; n++) {
+    const candidate = n === 1 ? id : `${id}-${n}`;
+    if (!isTaken(candidate)) return candidate;
+  }
+}
+
+/** A suggestion as an entry of the list. Food and view stay open, because they are a matter of taste. */
+export function tourOfHut(
+  hut: HutView,
+  plan: RoutePlan | null,
+  munichMinutes: number | null,
+  isTaken: (id: string) => boolean
+): CatalogTour {
+  const isAtLake = hut.lakeM !== undefined && hut.lakeM <= 500;
+  return {
+    id: idOf(hut.name, isTaken),
+    name: hut.name.slice(0, 80).trim(),
+    attributes: isAtLake ? ['hike', 'hut', 'lake'] : ['hike', 'hut'],
+    goal: { lng: hut.lng, lat: hut.lat, elevationM: hut.ele },
+    hut: {
+      food: null,
+      pano: null,
+      perks: isAtLake ? ['Lake'] : [],
+      altitudeM: hut.ele,
+      climbM: hut.climbM ?? null,
+      distanceKm: hut.distanceKm ?? null,
+      driveH: munichMinutes === null ? null : Math.round(munichMinutes / 6) / 10,
+      ...(hut.website?.startsWith('https://') && { website: hut.website }),
+    },
+    ...(plan && {
+      line: plan.line.map(([lng, lat, elevation]) => [lng, lat, Math.round(elevation)] as [number, number, number]),
+      ...(plan.start.name && { startName: plan.start.name }),
+      isOutAndBack: plan.isOutAndBack,
+      way: { sacGrade: plan.sacGrade, hasGlacier: plan.hasGlacier, hasFerrata: plan.hasFerrata },
+    }),
+  };
 }
 
 export const hutViewsUrl = (): string => `${import.meta.env.BASE_URL}places/hut-views.json`;
