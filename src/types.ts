@@ -439,8 +439,6 @@ export interface PointInspection {
   sunMinutes?: number[];
   /** Closed areas around the place. */
   zones?: Zone[];
-  /** The strictest one that holds on the selected day. */
-  zoneNow?: Zone;
   hut?: Hut | null;
   /** Weather station at the pin, with the forecast for the time of its reading. */
   station?: { reading: Station; forecast: WeatherPointSample | null } | null;
