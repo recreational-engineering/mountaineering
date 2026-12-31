@@ -14,6 +14,16 @@ const EXACT_M = 100;
 const BACKWARD_COST = 3;
 const CLIMB_STEP_M = 3;
 
+/** A stretch this long, by the plan, tells the real pace. */
+const STRETCH_MIN = 5;
+/** Whoever takes this many times the planned time is resting, not walking. */
+const REST_FACTOR = 3;
+/** Nobody walks this many times as fast as planned. It was a lift, or a jump of the position. */
+const LIFT_FACTOR = 4;
+const REST_AFTER_MIN = 10;
+/** The plan counts like this much walking, so that the first stretches change little. */
+const PLAN_WEIGHT_MIN = 30;
+
 export interface GpsFix {
   lng: number;
   lat: number;
@@ -33,8 +43,16 @@ export interface RouteStatus {
   climbM: number;
   descendedM: number;
   descentM: number;
-  /** Of walking and breaks. */
+  /** Of walking at the own pace so far, and of breaks. */
   leftMin: number;
+}
+
+/** What the real pace is measured from. */
+export interface WalkLog {
+  /** Where the current stretch began. */
+  from: { meters: number; timeMs: number } | null;
+  /** Finished stretches: begin and end in metres, and the real minutes. */
+  stretches: Array<[fromM: number, toM: number, minutes: number]>;
 }
 
 /** Finds the own place on a tour and what is left of it. */
@@ -45,17 +63,20 @@ export class RouteNavigator {
   private readonly climb: Float64Array;
   private readonly descent: Float64Array;
   private minutes!: Float64Array;
+  /** Without the breaks. */
+  private walking!: Float64Array;
   /** Last point of the way there. */
   private readonly goal: number;
   private at: { meters: number; offM: number } | null = null;
   private lastFix: GpsFix | null = null;
 
-  /** `furthestM` is the progress of an earlier visit, along the way there and back. */
+  /** `furthestM` and `walk` are from an earlier visit. The progress runs along the way there and back. */
   constructor(
     line: Line,
     readonly hasWayBack: boolean,
     private readonly isSki: boolean,
-    public furthestM = 0
+    public furthestM = 0,
+    readonly walk: WalkLog = { from: null, stretches: [] }
   ) {
     this.points = hasWayBack ? [...line, ...line.slice(0, -1).reverse()] : line;
     this.goal = line.length - 1;
@@ -82,18 +103,48 @@ export class RouteNavigator {
     const profile = this.points
       .slice(0, this.goal + 1)
       .map(({ elevation }, i) => ({ distanceM: this.meters[i], elevation }));
-    this.minutes = scheduleTour(profile, { isSki: this.isSki, isOutAndBack: this.hasWayBack }).passMin;
+    const schedule = scheduleTour(profile, { isSki: this.isSki, isOutAndBack: this.hasWayBack });
+    this.minutes = schedule.passMin;
+    this.walking = schedule.walkMin;
   }
 
-  update(fix: GpsFix): RouteStatus {
+  update(fix: GpsFix, timeMs = Date.now()): RouteStatus {
     this.lastFix = fix;
     const near = this.nearParts(fix);
     const cost = (m: number) => (m >= this.furthestM ? m - this.furthestM : (this.furthestM - m) * BACKWARD_COST);
     this.at = near.reduce((best, p) => (cost(p.meters) < cost(best.meters) ? p : best));
     if (fix.accuracyM <= EXACT_M && this.at.offM <= Math.max(OFF_ROUTE_M, fix.accuracyM)) {
       this.furthestM = Math.max(this.furthestM, this.at.meters);
+      this.measurePace(timeMs);
     }
     return this.status()!;
+  }
+
+  private measurePace(timeMs: number): void {
+    const { walk, furthestM } = this;
+    const begin = () => (walk.from = { meters: furthestM, timeMs });
+    if (!walk.from) return void begin();
+    const { meters } = walk.from;
+    const planned = this.between(this.walking, meters, furthestM);
+    const breaks = this.between(this.minutes, meters, furthestM) - planned;
+    const passed = (timeMs - walk.from.timeMs) / 60_000;
+    // Planned breaks may have been taken while the app was closed
+    const minutes = passed > planned ? Math.max(planned, passed - breaks) : passed;
+    if (minutes >= REST_AFTER_MIN && minutes > planned * REST_FACTOR) begin();
+    else if (planned >= STRETCH_MIN) {
+      if (minutes * LIFT_FACTOR >= planned) walk.stretches.push([meters, furthestM, minutes]);
+      begin();
+    }
+  }
+
+  /** Real time over planned time, above 1 for slower than planned. */
+  private paceFactor(): number {
+    let [real, planned] = [PLAN_WEIGHT_MIN, PLAN_WEIGHT_MIN];
+    for (const [from, to, minutes] of this.walk.stretches) {
+      real += minutes;
+      planned += this.between(this.walking, from, to);
+    }
+    return real / planned;
   }
 
   /** For when the app has the direction wrong, such as after it was closed at the top. */
@@ -102,6 +153,7 @@ export class RouteNavigator {
     const goalM = this.meters[this.goal];
     const lineM = this.status()?.lineM ?? 0;
     this.furthestM = isWayBack ? 2 * goalM - lineM : lineM;
+    this.walk.from = null;
     if (this.lastFix) this.update(this.lastFix);
   }
 
@@ -115,6 +167,8 @@ export class RouteNavigator {
     const [first, last] = isWayBack ? [goal, this.points.length - 1] : [0, goal];
     const now = (values: Float64Array) => this.valueAt(values, meters);
     const accuracyM = this.lastFix?.accuracyM ?? 0;
+    const walkLeft = Math.max(0, this.walking[last] - now(this.walking));
+    const breaksLeft = Math.max(0, this.minutes[last] - now(this.minutes) - walkLeft);
     return {
       isWayBack,
       offRouteM: offM > Math.max(OFF_ROUTE_M, accuracyM) ? offM : null,
@@ -125,8 +179,12 @@ export class RouteNavigator {
       climbM: this.climb[last] - this.climb[first],
       descendedM: now(this.descent) - this.descent[first],
       descentM: this.descent[last] - this.descent[first],
-      leftMin: Math.max(0, this.minutes[last] - now(this.minutes)),
+      leftMin: walkLeft * this.paceFactor() + breaksLeft,
     };
+  }
+
+  private between(values: Float64Array, fromM: number, toM: number): number {
+    return this.valueAt(values, toM) - this.valueAt(values, fromM);
   }
 
   private valueAt(values: Float64Array, meters: number): number {
@@ -174,6 +232,7 @@ const RESUME_WITHIN_MS = 36 * 3600_000;
 export interface StoredNavigation {
   tourId: string;
   furthestM: number;
+  walk?: WalkLog;
   savedAt: number;
 }
 

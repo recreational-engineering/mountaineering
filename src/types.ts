@@ -360,10 +360,14 @@ export interface PaceSettings {
   hikeDown: number;
   /** Metres of climb per hour on skis. */
   skiUp: number;
+  /** Metres of descent per hour on skis. */
+  skiDown: number;
   /** Metres per hour along the way. */
   flat: number;
   /** Minutes of rest after every two hours. */
   breakMin: number;
+  /** Minutes of rest at the highest point. */
+  topBreakMin: number;
 }
 
 export interface HomeLocation {
