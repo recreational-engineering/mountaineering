@@ -518,3 +518,36 @@ describe('Weather grid engine & pin-relative cloud altitude', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('the forecast at a pin', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Eight days from three days ago. The temperature is the number of the hour. */
+  function servePoint() {
+    const time = Array.from({ length: 8 * 24 }, (_, i) =>
+      new Date(Date.UTC(2026, 11, 28, i)).toISOString().slice(0, 16)
+    );
+    const fetchSpy = vi.fn(async () =>
+      new Response(JSON.stringify({ elevation: 3100, hourly: { time, temperature_2m: time.map((_, i) => i) } }))
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    return fetchSpy;
+  }
+
+  it('follows the slider with its own values, without the grid of the whole Alps', async () => {
+    const fetchSpy = servePoint();
+    const service = new WeatherService();
+    const at = (day: string, hour: number) => service.pointWeatherAt(12.6841, 47.1882, day, hour, 3198);
+    expect(at('2027-01-01', 12)).toBeNull();
+    await service.loadPointWeather(12.6841, 47.1882);
+
+    const noon = at('2027-01-01', 12);
+    expect(noon).toMatchObject({ time: '2027-01-01T12:00', temperatureC: 4 * 24 + 12, source: 'point' });
+    expect(at('2027-01-01', 13)?.temperatureC).toBe(4 * 24 + 13);
+    expect(at('2027-01-01', 12)).toEqual(noon);
+    expect(at('2026-12-28', 0)?.temperatureC).toBe(0);
+    // Nothing instead of another hour
+    expect(at('2027-01-09', 12)).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+});

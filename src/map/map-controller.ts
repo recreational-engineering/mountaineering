@@ -115,6 +115,24 @@ function createWindArrowCanvas(): HTMLCanvasElement {
   return c;
 }
 
+/** Diagonal lines that repeat without a seam. */
+function createHatchCanvas(): HTMLCanvasElement {
+  const size = 16;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.strokeStyle = 'rgba(195, 200, 207, 0.6)';
+  ctx.lineWidth = 1.5;
+  for (const x of [-size, 0, size]) {
+    ctx.beginPath();
+    ctx.moveTo(x - 2, size + 2);
+    ctx.lineTo(x + size + 2, -2);
+    ctx.stroke();
+  }
+  return c;
+}
+
 function createHutIconCanvas(): HTMLCanvasElement {
   const size = 28;
   const c = document.createElement('canvas');
@@ -177,6 +195,7 @@ export class MapController {
   private readonly cloudGroundLayer: CloudGroundLayer;
   private readonly surfaceLayers: Record<SurfaceLayerId, SurfaceGroundLayer>;
   private readonly surfaceVisible = new Set<SurfaceLayerId>();
+  private readonly avalancheVisible = new Set<LayerId>();
   private cloudField: CloudField | null = null;
   private cloudVisible = false;
   private slabsVersion = 1;
@@ -352,6 +371,15 @@ export class MapController {
             'fill-opacity': 0.45,
           },
         },
+        // An area without a bulletin must not look like harmless terrain
+        {
+          id: 'layer-avalanche-missing',
+          type: 'fill',
+          source: 'avalanche-official',
+          filter: ['==', ['get', 'dangerLevel'], 0],
+          layout: { visibility: 'none' },
+          paint: { 'fill-pattern': 'no-bulletin' },
+        },
         {
           id: 'layer-avalanche-official-outline',
           type: 'line',
@@ -515,6 +543,7 @@ export class MapController {
       if (this.map.hasImage(id)) return;
       if (id === 'wind-arrow') this.addIcon(id, createWindArrowCanvas());
       else if (id === 'alpine-hut') this.addIcon(id, createHutIconCanvas());
+      else if (id === 'no-bulletin') this.addIcon(id, createHatchCanvas());
     });
 
     this.map.on('load', () => {
@@ -698,8 +727,17 @@ export class MapController {
       if (visible) this.surfaceVisible.add(id);
       else this.surfaceVisible.delete(id);
     }
+    if (id === 'avalanche-official' || id === 'avalanche-detail') {
+      if (visible) this.avalancheVisible.add(id);
+      else this.avalancheVisible.delete(id);
+    }
     this.whenReady(() => {
       const vis = visible ? 'visible' : 'none';
+      this.map.setLayoutProperty(
+        'layer-avalanche-missing',
+        'visibility',
+        this.avalancheVisible.size > 0 ? 'visible' : 'none'
+      );
       switch (id) {
         case 'avalanche-official':
           this.map.setLayoutProperty('layer-avalanche-official-fill', 'visibility', vis);

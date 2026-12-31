@@ -6,8 +6,10 @@ import './styles/components.css';
 import {
   ALPS_WEATHER_BBOX,
   DEFAULT_VIEW,
+  formatShortDay,
   getDefaultSeason,
   getDefaultTomorrowNoon,
+  getForecastDays,
   WINTER_ONLY_LAYERS,
 } from './config/alps';
 import { setContourOnlineStatus } from './data/contour-protocol';
@@ -123,6 +125,7 @@ function bootstrap(): void {
   const layerCardMount = document.getElementById('layer-card-mount')!;
   const sideDrawerMount = document.getElementById('side-drawer-mount')!;
   const legendMount = document.getElementById('legend-bar-mount')!;
+  const bulletinNotice = document.getElementById('bulletin-notice')!;
   const bottomMount = document.getElementById('bottom-bar-mount')!;
   preventPageZoom([mapEl, bottomMount]);
 
@@ -298,7 +301,16 @@ function bootstrap(): void {
       if (range) ranges[id] = range;
     }
     bottomBar.renderLegends(getActiveLayerIds(), ranges);
+    syncBulletinNotice();
     syncPinValues();
+  };
+
+  /** Says on the map when the bulletins in view are not for the selected day. */
+  const syncBulletinNotice = () => {
+    const isShown = layers['avalanche-detail'].visible || layers['avalanche-official'].visible;
+    const days = isShown ? avalancheService.getOtherDaysInView(mapController.getViewportBbox()) : [];
+    bulletinNotice.hidden = days.length === 0;
+    bulletinNotice.textContent = `Avalanche bulletin for ${days.map(formatShortDay).join(', ')}`;
   };
 
   let slabsSnow: { time: string; grid: WorkerSnowGrid | null } = { time: '', grid: null };
@@ -557,6 +569,7 @@ function bootstrap(): void {
       layers['avalanche-official'].detail = detail;
       layers['avalanche-detail'].status = nextStatus;
       layers['avalanche-detail'].detail = loadedRegions > 0 ? 'Live' : 'No bulletin';
+      syncBulletinNotice();
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
       pushSlabsWorkerState();
       syncLegends();
@@ -655,13 +668,11 @@ function bootstrap(): void {
 
     if (seq !== inspectSeq || mode !== 'location' || settingsOpen) return;
 
-    const hourIdx = getCurrentHourIdx();
-    const gridWeather = weatherService.sampleFromGrid(lng, lat, hourIdx, dem.elevation);
     const avy = avalancheService.lookupAtPoint(lng, lat);
 
     const inspection: PointInspection = {
       dem,
-      weather: gridWeather,
+      weather: weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, dem.elevation),
       avalanche: avy,
       slabs: null,
       weatherLoading: true,
@@ -683,9 +694,10 @@ function bootstrap(): void {
     void refreshInspectionSlabs(inspection);
 
     try {
-      const exactWeather = await weatherService.fetchPointWeather(lng, lat, hourIdx, dem.elevation);
+      await weatherService.loadPointWeather(lng, lat);
       if (seq === inspectSeq && lastInspection === inspection) {
-        inspection.weather = exactWeather;
+        // The time may have changed since the request
+        inspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, dem.elevation);
         inspection.weatherLoading = false;
         await refreshInspectionSlabs(inspection);
       }
@@ -885,14 +897,8 @@ function bootstrap(): void {
       pushSlabsWorkerState();
     }
     if (lastInspection) {
-      const hourIdx = getCurrentHourIdx();
-      const w = weatherService.sampleFromGrid(
-        lastInspection.dem.lng,
-        lastInspection.dem.lat,
-        hourIdx,
-        lastInspection.dem.elevation
-      );
-      if (w) lastInspection.weather = w;
+      const { lng, lat, elevation } = lastInspection.dem;
+      lastInspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, elevation);
       void refreshInspectionSlabs(lastInspection);
     }
     if (mode === 'tour' && !settingsOpen) {
@@ -1630,7 +1636,12 @@ function bootstrap(): void {
   topBar.syncConnectivity(isDeviceOnline());
   terrainProtocol.setOnlineStatus(isDeviceOnline());
   setContourOnlineStatus(isDeviceOnline());
-  bottomBar.setSchedule([selectedDate], selectedDate, selectedHour);
+  const forecastDays = getForecastDays();
+  bottomBar.setSchedule(
+    forecastDays.includes(selectedDate) ? forecastDays : [selectedDate],
+    selectedDate,
+    selectedHour
+  );
   syncContinuous();
   layerCard.sync(season, basemap, layers, settings.snowlineMask);
 

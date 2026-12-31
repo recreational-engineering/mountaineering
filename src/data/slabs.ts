@@ -15,6 +15,8 @@ import {
 } from './dem';
 
 const BORDER_BLEND_DEG = 0.03; // ~2.5-3.3 km smooth transition band across micro-region borders
+/** Danger level 5 reaches this far beyond its border, about 1 km, at its full level. */
+const DL5_FULL_DEG = 0.012;
 const ON_BORDER_TOL_DEG = 0.001;
 
 export interface Slabs1LRInput {
@@ -430,8 +432,17 @@ export function blendRegionsAtPoint(
   const elevationDirection =
     criticalElevationM !== null ? primary.region.elevationDirection : 'all';
 
+  // Danger level 5 is one uniform hazard: it is not softened inside its region, and fades out beyond it.
+  // The first part keeps the full level, as wide as the mesh that the map draws with.
+  let dangerLevel = dlSum / weightSum;
+  for (const c of candidates) {
+    if (c.dl < 5) continue;
+    const beyond = c.inside ? 0 : Math.max(0, c.distEdge - DL5_FULL_DEG) / (BORDER_BLEND_DEG - DL5_FULL_DEG);
+    dangerLevel = Math.max(dangerLevel, 5 - 4 * beyond);
+  }
+
   return {
-    dangerLevel: dlSum / weightSum,
+    dangerLevel,
     criticalElevationM,
     elevationDirection,
     criticalAspectsMask: blendedMask,
