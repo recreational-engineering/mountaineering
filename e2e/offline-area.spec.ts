@@ -219,6 +219,35 @@ async function toggle(id: string): Promise<void> {
   await page.locator('#layer-card-close').click();
 }
 
+test('shows one overlay at a time without internet', async () => {
+  await open(12, 'temp,slope&base=satellite');
+  const on = () =>
+    page.locator('.layer-item input[id^="layer-toggle-"]:checked').evaluateAll((els) => els.map((el) => el.id));
+  await page.locator('#layer-card-toggle').click();
+  expect(await on()).toEqual(['layer-toggle-temp']);
+  await page.locator('#layer-card-close').click();
+
+  // What the layer shows and the state of its data are on a card of its own
+  await page.locator('#layer-card-toggle').click();
+  await page.locator('#layer-info-temp').click();
+  await expect(page.locator('#layer-info-card')).toContainText(/2 m above the ground.*Data/s);
+  await page.locator('#layer-info-close').click();
+  await expect(page.locator('#layer-info-card')).toBeHidden();
+  await page.locator('#layer-card-close').click();
+
+  await toggle('slope');
+  await page.waitForTimeout(2000);
+  const switched = await picture();
+  await page.locator('#layer-card-toggle').click();
+  expect(await on()).toEqual(['layer-toggle-slope']);
+  await page.locator('#layer-card-close').click();
+
+  await open(12, 'slope&base=satellite');
+  await expect
+    .poll(async () => changed(switched, await picture()), { message: 'only slope on the map' })
+    .toBeLessThan(0.05);
+});
+
 test('changes hour and day, searches and shows tours without internet', async () => {
   await open(13, 'temp');
   const { width, height } = page.viewportSize()!;

@@ -83,7 +83,9 @@ export function parseUrlState(rawHash: string): AppUrlState {
     out.layers = layersRaw
       .split(',')
       .map((s) => s.trim() as LayerId)
-      .filter((l) => VALID_LAYERS.has(l));
+      .filter((l) => VALID_LAYERS.has(l))
+      // One overlay at a time. Older links can name several
+      .slice(0, 1);
   }
 
   const [pinLat, pinLng] = (params.get('pin') ?? '').split(',').map((v) => (v.trim() ? Number(v) : NaN));

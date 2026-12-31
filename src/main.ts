@@ -662,7 +662,7 @@ function bootstrap(): void {
       mapController.setAvalancheData(geojson);
       const nextStatus =
         loadedRegions > 0 ? (fromCache ? 'cached' : 'live') : 'unavailable';
-      const detail = loadedRegions > 0 ? `${loadedRegions}/${totalRegions}` : 'No bulletin';
+      const detail = loadedRegions > 0 ? `${loadedRegions} of ${totalRegions} regions` : 'No bulletin';
       layers['avalanche-official'].status = nextStatus;
       layers['avalanche-official'].detail = detail;
       layers['avalanche-detail'].status = nextStatus;
@@ -1362,6 +1362,13 @@ function bootstrap(): void {
       persistUrl();
     },
     onToggleLayer: (id, visible) => {
+      if (visible) {
+        for (const other of Object.keys(layers) as LayerId[]) {
+          if (other === id) continue;
+          layers[other].visible = false;
+          mapController.setLayerVisibility(other, false, settings.windArrows);
+        }
+      }
       layers[id].visible = visible;
       mapController.setLayerVisibility(id, visible, settings.windArrows);
       syncContinuous();

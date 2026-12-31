@@ -241,7 +241,8 @@ describe('layer card', () => {
     expect(builds).toBe(2);
     expect(container.querySelector('#layer-opacity')).toBe(slider);
     expect(slider.value).toBe('80');
-    expect(container.querySelector('#layer-status-temp').textContent).toBe('Live');
+    expect(markup).not.toContain('layer-status');
+    for (const id of ids) expect(markup).toContain(`id="layer-info-${id}"`);
 
     const toggle = container.querySelector('#layer-toggle-wind');
     toggle.checked = true;
@@ -250,6 +251,12 @@ describe('layer card', () => {
     expect(onToggleLayer).not.toHaveBeenCalled();
     vi.advanceTimersByTime(FRAME_MS + 1);
     expect(onToggleLayer).toHaveBeenCalledWith('wind', true);
+
+    const other = container.querySelector('#layer-toggle-slope');
+    other.checked = true;
+    other.dispatchEvent(new Event('change'));
+    expect(toggle.checked).toBe(false);
+    expect(ids.filter((id) => layers[id].visible)).toEqual(['slope']);
     expect(builds).toBe(2);
   });
 });

@@ -1,4 +1,6 @@
 import { ACCESS_LAYERS, ALWAYS_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
+import { LAYER_INFO } from '../config/layer-info';
+import { LAYER_LEGENDS } from '../config/scales';
 import type { BasemapId, LayerId, LayerState, SeasonMode } from '../types';
 import type { UserLocationState } from '../platform/user-location';
 import { escapeHtml } from '../utils/html';
@@ -7,6 +9,7 @@ import { attachTouchSlider } from './touch-slider';
 
 export interface LayerCardCallbacks {
   onChangeBasemap: (id: BasemapId) => void;
+  /** Switching an overlay on switches all others off. */
   onToggleLayer: (id: LayerId, visible: boolean) => void;
   /** One value for every overlay. */
   onChangeOpacity: (opacity: number) => void;
@@ -59,6 +62,8 @@ export class LayerCard {
   private snowlineMask = true;
   private showScale: boolean;
   private layers: Record<LayerId, LayerState> | null = null;
+  private infoDialog: HTMLDialogElement | null = null;
+  private infoLayer: LayerId | null = null;
   /** What the markup on the page was built for. */
   private builtFor = '';
   private bearing = 0;
@@ -88,6 +93,7 @@ export class LayerCard {
     // New markup would end a drag, lose a tap and scroll the panel back to the top
     if (this.builtFor !== this.markupKey()) this.render();
     else if (this.expanded) this.update();
+    this.syncInfoStatus();
   }
 
   setLocation(state: UserLocationState): void {
@@ -122,9 +128,6 @@ export class LayerCard {
       const st = this.layers![id];
       el(`layer-item-${id}`).classList.toggle('active', st.visible);
       el<HTMLInputElement>(`layer-toggle-${id}`).checked = st.visible;
-      const status = el(`layer-status-${id}`);
-      status.className = `layer-status ${st.status}`;
-      status.textContent = statusTextOf(st);
     }
     const mask = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
     if (mask) mask.checked = this.snowlineMask;
@@ -197,7 +200,9 @@ export class LayerCard {
                     <label class="layer-item-label" for="layer-toggle-${id}">
                       <span>${name}</span>
                     </label>
-                    <span class="layer-status ${st.status}" id="layer-status-${id}">${escapeHtml(statusTextOf(st))}</span>
+                    <button type="button" class="icon-btn layer-info-btn" id="layer-info-${id}" aria-label="About ${name}" aria-haspopup="dialog">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.01"/></svg>
+                    </button>
                     <label class="switch" aria-label="Toggle ${name}">
                       <input type="checkbox" id="layer-toggle-${id}" ${st.visible ? 'checked' : ''} />
                       <span class="switch-track"></span>
@@ -304,14 +309,65 @@ export class LayerCard {
     });
 
     for (const id of ids) {
+      this.container
+        .querySelector<HTMLButtonElement>(`#layer-info-${id}`)!
+        .addEventListener('click', () => this.openInfo(id));
+
       const cb = this.container.querySelector<HTMLInputElement>(`#layer-toggle-${id}`);
       cb?.addEventListener('change', () => {
         const visible = cb.checked;
+        // One overlay at a time
+        if (visible) for (const other of Object.values(this.layers!)) other.visible = false;
         this.layers![id].visible = visible;
         this.update();
         afterPaint(() => this.callbacks.onToggleLayer(id, visible));
       });
     }
+  }
+
+  /** The card that explains a layer: what its colors mean and the state of its data. */
+  private openInfo(id: LayerId): void {
+    if (!this.infoDialog) {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'glass-card layer-info-card';
+      dialog.id = 'layer-info-card';
+      dialog.setAttribute('aria-labelledby', 'layer-info-title');
+      dialog.addEventListener('click', (e) => {
+        // The dialog itself is only hit beside its content, on the backdrop
+        if (e.target === dialog || (e.target as Element).closest('#layer-info-close')) dialog.close();
+      });
+      document.body.appendChild(dialog);
+      this.infoDialog = dialog;
+    }
+    const legend = LAYER_LEGENDS[id];
+    const labels = legend.segments
+      ? legend.segments.map((s) => `<span style="flex:${s.weight}">${s.label}</span>`)
+      : [legend.lowLabel, legend.midLabel, legend.highLabel].filter(Boolean).map((label) => `<span>${label}</span>`);
+    this.infoLayer = id;
+    this.infoDialog.innerHTML = `
+      <div class="panel-header">
+        <h2 class="panel-title" id="layer-info-title">${LAYER_LABELS[id]}</h2>
+        <button type="button" class="icon-btn" id="layer-info-close" aria-label="Close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+      </div>
+      <div class="layer-info-body">
+        <p>${LAYER_INFO[id]}</p>
+        <div class="layer-info-bar" style="background:${legend.gradientCss}"></div>
+        <div class="layer-info-labels${legend.segments ? ' segments' : ''}">${labels.join('')}</div>
+        <div class="layer-info-status"><span>Data</span><span class="layer-status" id="layer-info-status"></span></div>
+      </div>
+    `;
+    this.syncInfoStatus();
+    this.infoDialog.showModal();
+  }
+
+  private syncInfoStatus(): void {
+    const status = this.infoLayer && this.infoDialog?.querySelector<HTMLElement>('#layer-info-status');
+    if (!status) return;
+    const st = this.layers![this.infoLayer!];
+    const text = statusTextOf(st);
+    status.className = `layer-status ${st.status}`;
+    status.textContent = text;
+    status.parentElement!.hidden = !text;
   }
 
   private selectBasemap(id: BasemapId): void {
