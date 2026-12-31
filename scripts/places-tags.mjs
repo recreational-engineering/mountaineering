@@ -81,7 +81,7 @@ const IS_NO_RESERVE = new RegExp(
   [
     'landschafts(schutz|teil)|natur(denkmal|gebilde)|monument|geomorph|spomenik|wasserschutz|local|örtliches',
     "adhésion|parc naturel|parco (?!(nazionale|naturale))|parco locale|\\bplis\\b|park prirode|national forest|landscape|tájvédelmi|chráněná krajinná|chránená krajinná|maritim",
-    'biosphären(?!.*kernzone)',
+    'biosphären(?!.*kernzone)|réserve de biosphère(?!.*centrale)',
   ].join('|'),
   'i'
 );
@@ -132,17 +132,17 @@ export function matchOfficial(official, tags, geometry) {
   const byNumber = official.find((o) => o.tags.lfu_id === tags['ref:DE-BY']);
   if (byNumber) return byNumber;
   const name = plainName(tags.name);
-  const spot = geometry.coordinates.flat(geometry.type === 'Polygon' ? 1 : 2)[0];
-  return official.find((o) => name && plainName(o.tags.name) === name && isNear(o.geometry, spot));
+  return official.find((o) => name && plainName(o.tags.name) === name && sharedBox(o.geometry, geometry) > 0.5);
 }
 
-function isNear({ coordinates }, [lng, lat], degrees = 0.01) {
-  const points = coordinates.flat(2);
-  const isWithin = (axis, v) => {
-    const values = points.map((p) => p[axis]);
-    return v > Math.min(...values) - degrees && v < Math.max(...values) + degrees;
-  };
-  return isWithin(0, lng) && isWithin(1, lat);
+/** How much of the box around `b` lies in the box around `a`. A reserve can go on across the border under the same name. */
+function sharedBox(a, b) {
+  const [p, q] = [a, b].map(({ type, coordinates }) => {
+    const points = coordinates.flat(type === 'Polygon' ? 1 : 2);
+    return [0, 1].map((axis) => points.map((c) => c[axis])).map((v) => [v.reduce((m, x) => Math.min(m, x)), v.reduce((m, x) => Math.max(m, x))]);
+  });
+  const [w, h] = [0, 1].map((i) => Math.max(0, Math.min(p[i][1], q[i][1]) - Math.max(p[i][0], q[i][0])));
+  return (w * h) / ((q[0][1] - q[0][0]) * (q[1][1] - q[1][0]));
 }
 
 function isInArea(polygons, [lng, lat]) {

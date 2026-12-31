@@ -236,9 +236,10 @@ const CHECKS: Record<LayerId, Check> = {
     if (clear) expect(spots.filter((i) => dayOf(i) < clear.day).length / spots.length, 'spots from an older image').toBeLessThan(0.5);
   },
   // OpenStreetMap has no closed area at these places. Real ones are compared below
-  // Only Kitzsteinhorn lies at a reserve: 56% of the raw spots are in the national park Hohe Tauern
+  // Two lie at a reserve: 56% of the raw spots at Kitzsteinhorn are in the national park Hohe Tauern, 8% at Aachensee in the
+  // nature park Karwendel
   zones: async (place) =>
-    expect(mean(await readOverlay('zones', session, place, 14))).toBeCloseTo(place.name === 'Kitzsteinhorn' ? 0.56 : 0, 1),
+    expect(mean(await readOverlay('zones', session, place, 14))).toBeCloseTo({ Kitzsteinhorn: 0.56, Aachensee: 0.08 }[place.name] ?? 0, 1),
   'avalanche-official': (place) => {
     const { level, region } = rawBulletin(place);
     const shown = session.avalanche.lookupAtPoint(place.lng, place.lat)!;

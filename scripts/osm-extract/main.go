@@ -106,27 +106,7 @@ func relations() {
 						if kind == "" {
 							continue
 						}
-						rel := relation{ID: id, Kind: kind, T: most(t)}
-						var roles, refs, types rd
-						for rest.more() {
-							k := rest.u()
-							switch k >> 3 {
-							case 8:
-								roles = rd{rest.bytes(), 0}
-							case 9:
-								refs = rd{rest.bytes(), 0}
-							case 10:
-								types = rd{rest.bytes(), 0}
-							default:
-								rest.skip(k & 7)
-							}
-						}
-						ref := int64(0)
-						for refs.more() {
-							ref += refs.s()
-							rel.M = append(rel.M, member{[]string{"n", "w", "r"}[types.u()], ref, string(bl.strs[roles.u()])})
-						}
-						out = append(out, rel)
+						out = append(out, relation{ID: id, Kind: kind, T: most(t), M: members(bl, rest)})
 					}
 				}
 			})
@@ -466,6 +446,16 @@ type index struct {
 
 func loadIndex() *index {
 	x := &index{bm: bitmap()}
+	b := mmap("work/coords.bin")
+	x.pos = unsafe.Slice((*int32)(unsafe.Pointer(&b[0])), len(b)/4)
+	if x.count()*2 != uint64(len(x.pos)) {
+		fatal("coords.bin does not match nodes.bitmap")
+	}
+	return x
+}
+
+// count fills the ranks and returns the number of nodes.
+func (x *index) count() uint64 {
 	x.rank = make([]uint64, len(x.bm)/8+1)
 	n := uint64(0)
 	for i, w := range x.bm {
@@ -474,12 +464,7 @@ func loadIndex() *index {
 		}
 		n += uint64(bits.OnesCount64(w))
 	}
-	b := mmap("work/coords.bin")
-	x.pos = unsafe.Slice((*int32)(unsafe.Pointer(&b[0])), len(b)/4)
-	if n*2 != uint64(len(x.pos)) {
-		fatal("coords.bin does not match nodes.bitmap")
-	}
-	return x
+	return n
 }
 func (x *index) at(id uint64) (int32, int32, bool) {
 	i := id / 64
@@ -514,6 +499,8 @@ func main() {
 			ways()
 		case "resolve":
 			resolve()
+		case "areas":
+			areas()
 		default:
 			fatal("unknown step", a)
 		}

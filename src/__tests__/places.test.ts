@@ -57,6 +57,8 @@ describe('OpenStreetMap tags of closed areas', () => {
     expect(rules({ ...area, protection_title: 'Naturdenkmal', name: 'Linde' })).toEqual([]);
     expect(rules({ ...area, protect_class: '4', name: 'Naturpark Karwendel' })).toEqual(['reserve']);
     expect(rules({ ...area, protect_class: '5', protection_title: 'Ruhegebiet' })).toEqual(['reserve']);
+    expect(rules({ ...area, name: 'Réserve de biosphère de Camargue (zone centrale)' })).toEqual(['reserve']);
+    expect(rules({ ...area, name: 'Zone tampon de la réserve de biosphère de Camargue' })).toEqual([]);
     expect(readZones({ bafu_rule: 'R170', name: 'Kärpf' })).toMatchObject([{ name: 'Kärpf', rule: 'paths', season: 'winter' }]);
   });
 
@@ -72,6 +74,8 @@ describe('OpenStreetMap tags of closed areas', () => {
     expect(matchOfficial(official, { ...tags, name: 'Naturschutzgebiet Filz' }, square(11))).toBe(official[0]);
     expect(matchOfficial(official, { ...tags, name: 'Filz' }, square(13))).toBeUndefined();
     expect(matchOfficial(official, { ...area, protect_class: '5', name: 'Filz' }, square(11))).toBeUndefined();
+    // It goes on across the border, as another reserve
+    expect(matchOfficial(official, { ...tags, name: 'Naturschutzgebiet Filz' }, square(11.09, 0.2))).toBeUndefined();
   });
 
   it('marks restricted areas within others, but no closed ones and none within a seasonal one', () => {
@@ -189,5 +193,32 @@ describe('Bundled huts', () => {
     });
     expect(known.length).toBeGreaterThan(5000);
     expect(missing.length).toBeLessThan(known.length / 100);
+  });
+});
+
+describe('Bundled protected areas', () => {
+  const store = new PlaceStore('/');
+  store.zones = ['zones', 'reserves'].flatMap((name) => JSON.parse(readFileSync(`public/places/${name}.json`, 'utf8')) as Zone[]);
+
+  // Large areas have long outlines, so they are the first to go when a part of the map data is lost
+  it.each([
+    ['Naturpark Karwendel', 11.45, 47.42],
+    ['Hochgebirgs-Naturpark Zillertaler Alpen', 11.8, 47.03],
+    ['Naturschutzgebiet Arnspitze', 11.2, 47.4],
+    ['Nationalpark Berchtesgaden', 12.92, 47.55],
+    ['Nationalpark Hohe Tauern', 12.7, 47.1],
+    ['Nationalpark Gesäuse', 14.62, 47.56],
+    ['Naturpark Texelgruppe', 11.05, 46.75],
+    ['Naturpark Fanes-Sennes-Prags', 12.05, 46.65],
+    ['Naturpark Drei Zinnen', 12.31, 46.65],
+    ['Stelvio', 10.55, 46.48],
+    ['Parco Nazionale Gran Paradiso', 7.3, 45.53],
+    ['Parc national de la Vanoise', 6.8, 45.4],
+    ['Parc national des Écrins', 6.35, 44.9],
+    ['Triglavski narodni park', 13.84, 46.38],
+    ['Schweizerischer Nationalpark', 10.2, 46.66],
+    ['Sihlwald', 8.55, 47.26],
+  ])('has %s', (name, lng, lat) => {
+    expect(store.zonesAt(lng, lat).map((z) => z.name).join(' | ')).toContain(name);
   });
 });
