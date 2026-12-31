@@ -145,3 +145,17 @@ jobs:
 
       - name: Refresh the test data after a month without commits
         run: bash scripts/refresh-test-data.sh
+
+  keep-timer:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TIMER: repos/${{ github.repository }}/actions/workflows/forecast-timer.yml
+    steps:
+      - name: Start the forecast timer if none is running
+        run: |
+          active=$(gh api "$TIMER/runs?per_page=20" --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [ "$active" -eq 0 ]; then gh api -X POST "$TIMER/dispatches" -f ref=main; else echo "The timer is running."; fi

@@ -67,19 +67,18 @@ async function checkNewSnow(place: Place, layer: 'new-snow-24' | 'new-snow-72', 
   const { groundM } = await pixel(place, 'temp', 12);
   const last = place.history.slice(-hours);
   expect(last).toHaveLength(hours);
-  // Rain or snow depends on the height, and the forecast points around a place stand higher or lower
-  const sums = [0, 1, 2, 3].flatMap((k) =>
-    [-300, 0, 300, 600].map((m) =>
-      last.reduce((sum, cells) => {
-        const [, , water, limit] = cells[k];
-        const share = Math.max(0, Math.min(1, (groundM + m - (limit ?? 0) + 200) / 400));
-        return sum + water * share * 0.7;
-      }, 0)
-    )
-  );
-  // The history is the 2 km forecast, the overlay also has the 1 km one
+  // Each hour lies between the least and the most that fell on the nearest model cells. How much of
+  // it is snow depends on the height, and the forecast points around a place stand higher or lower.
+  let [least, most] = [0, 0];
+  for (const cells of last) {
+    const fell = cells.flatMap(([, , water, limit]) =>
+      [-300, 0, 300, 600].map((m) => water * Math.max(0, Math.min(1, (groundM + m - (limit ?? 0) + 200) / 400)) * 0.7)
+    );
+    least += Math.min(...fell);
+    most += Math.max(...fell);
+  }
   const { value } = await pixel(place, layer, 12);
-  expectWithin(value, sums, 2 + Math.max(...sums) * 0.3, `new snow of ${hours} hours`);
+  expectWithin(value, [least, most], 0.5 + most * 0.05, `new snow of ${hours} hours`);
 }
 
 type Check = (place: Place, cells: RawCell[], hour: number) => Promise<void> | void;
