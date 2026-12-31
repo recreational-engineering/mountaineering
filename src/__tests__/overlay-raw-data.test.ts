@@ -416,6 +416,9 @@ describe('Protected areas compared with untouched areas of OpenStreetMap and BAF
     'Wald-Wild-Schongebiet': [['2027-01-15', 'avoid'], ['2027-07-15', undefined]],
     'Schutzzone Gams/Steinbock': [['2026-11-30', undefined], ['2026-12-31', 'avoid'], ['2027-04-15', 'avoid'], ['2027-04-16', undefined]],
     'Naturschutzgebiet Vilsalpsee': [['2027-01-15', 'reserve'], ['2027-07-15', 'reserve']],
+    'Gromberger Heide': [['2027-01-15', 'reserve'], ['2027-07-15', 'reserve']],
+    'Kälberklamm und Hasenklamm': [['2027-01-15', 'reserve'], ['2027-07-15', 'reserve']],
+    'přírodní rezervace Světlá': [['2027-01-15', 'reserve'], ['2027-07-15', 'reserve']],
     Kaisergebirge: [['2027-01-15', 'reserve'], ['2027-07-15', 'reserve']],
     Augstmatthorn: [['2027-01-15', 'paths'], ['2027-07-15', undefined]],
   };

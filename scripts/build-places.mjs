@@ -20,6 +20,9 @@ import { inAlps } from './vector-tiles.mjs';
 
 const OUT = resolve(dirname(fileURLToPath(import.meta.url)), '../public/places');
 
+/** How far the map can be moved, see ALPS_MAX_BOUNDS. */
+const isOnMap = ([lng, lat]) => lng > 3.5 && lng < 18.5 && lat > 42.8 && lat < 49.2;
+
 const files = process.argv.slice(2);
 if (files.length === 0) throw new Error('Usage: node scripts/build-places.mjs <places.geojsonseq>...');
 
@@ -53,26 +56,33 @@ for await (const raw of linesOf(files)) {
 }
 for (const { tags, geometry } of official) add(geometry, tags);
 
+/** 15 m for wide reserves, and less for small ones, which would lose their shape. */
+function reserveTolerance(ring) {
+  const spans = [0, 1].map((axis) => Math.max(...ring.map((p) => p[axis])) - Math.min(...ring.map((p) => p[axis])));
+  return Math.min(15, Math.max(2, Math.hypot(spans[0] * 76_000, spans[1] * 111_320) / 100));
+}
+
 function add(geometry, tags) {
   const polygons =
     geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.type === 'MultiPolygon' ? geometry.coordinates : null;
   const start = polygons ? polygons[0][0][0] : geometry.coordinates;
-  if (!tags.lfu_id && !inAlps(start)) return;
 
   const hut = readHut(tags);
   if (hut) {
+    if (!inAlps(start)) return;
     const ring = polygons?.[0][0];
     const at = ring ? [0, 1].map((axis) => (Math.min(...ring.map((p) => p[axis])) + Math.max(...ring.map((p) => p[axis]))) / 2) : start;
     huts.push({ lng: +at[0].toFixed(5), lat: +at[1].toFixed(5), ...hut });
     return;
   }
-  const found = polygons ? readZones(tags) : [];
+  if (!polygons?.some(([outer]) => outer.some(isOnMap))) return;
+  const found = readZones(tags);
   if (found.length === 0) return;
   for (const zone of found) {
     const isReserve = zone.rule === 'reserve';
     // Without the outer ring, nothing is left of the area
     const outlines = polygons
-      .map((p) => p.map((ring) => simplifyRing(ring, isReserve && !tags.lfu_id ? 15 : undefined)))
+      .map((p) => p.map((ring) => simplifyRing(ring, isReserve ? reserveTolerance(p[0]) : undefined)))
       .flatMap(([outer, ...holes]) => (outer ? [[outer, ...holes.filter(Boolean)]] : []));
     if (outlines.length > 0) (isReserve ? reserves : zones).push({ ...zone, polygons: outlines });
   }
