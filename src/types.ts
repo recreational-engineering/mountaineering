@@ -40,7 +40,6 @@ export type LayerStatus = 'idle' | 'loading' | 'live' | 'partial' | 'cached' | '
 
 export interface LayerState {
   visible: boolean;
-  opacity: number;
   status: LayerStatus;
   detail?: string;
 }
@@ -467,12 +466,14 @@ export interface AppSettings {
   hillshade: boolean;
   snowlineMask: boolean;
   windArrows: boolean;
-  /** Color legends and the distance bar on the map. */
-  showScale: boolean;
+  /** Distance bar on the map. Not `showScale`: that also stood for the legend in stored settings. */
+  distanceScale: boolean;
   /** Marker at the device position. */
   showLocation: boolean;
   /** Measured snow and wind of weather stations on the map. */
   showStations: boolean;
+  /** The new snow layers in the layer menu. */
+  showNewSnow: boolean;
   /** Where drives to a tour begin. */
   home: HomeLocation;
 }

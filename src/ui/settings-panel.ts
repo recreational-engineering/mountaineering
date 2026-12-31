@@ -22,6 +22,7 @@ export interface SettingsPanelCallbacks {
   onToggleSnowlineMask: (enabled: boolean) => void;
   onToggleWindArrows: (enabled: boolean) => void;
   onToggleStations: (enabled: boolean) => void;
+  onToggleNewSnow: (enabled: boolean) => void;
   onDownloadViewportOffline: (includeBothBasemaps: boolean) => void;
   onClearFallbackCache: () => void;
   onClearAllOfflineData: () => void;
@@ -133,6 +134,10 @@ export class SettingsPanel {
               <input type="checkbox" id="settings-stations-cb" ${settings.showStations ? 'checked' : ''} />
             </label>
             <p class="note warn" id="settings-stations-note" role="status"></p>
+            <label class="check-row">
+              <span>New snow layers</span>
+              <input type="checkbox" id="settings-new-snow-cb" ${settings.showNewSnow ? 'checked' : ''} />
+            </label>
           </div>
 
           <div class="panel-section">
@@ -271,6 +276,11 @@ export class SettingsPanel {
       .querySelector<HTMLInputElement>('#settings-stations-cb')!
       .addEventListener('change', (e) =>
         this.callbacks.onToggleStations((e.target as HTMLInputElement).checked)
+      );
+    this.container
+      .querySelector<HTMLInputElement>('#settings-new-snow-cb')!
+      .addEventListener('change', (e) =>
+        this.callbacks.onToggleNewSnow((e.target as HTMLInputElement).checked)
       );
     this.container
       .querySelector<HTMLInputElement>('#settings-both-basemaps-cb')!

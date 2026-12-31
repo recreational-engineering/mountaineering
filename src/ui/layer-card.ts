@@ -1,4 +1,6 @@
-import { ACCESS_LAYERS, ALWAYS_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
+import { ACCESS_LAYERS, ALWAYS_LAYERS, NEW_SNOW_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
+import { LAYER_INFO } from '../config/layer-info';
+import { LAYER_LEGENDS } from '../config/scales';
 import type { BasemapId, LayerId, LayerState, SeasonMode } from '../types';
 import type { UserLocationState } from '../platform/user-location';
 import { escapeHtml } from '../utils/html';
@@ -7,8 +9,10 @@ import { attachTouchSlider } from './touch-slider';
 
 export interface LayerCardCallbacks {
   onChangeBasemap: (id: BasemapId) => void;
+  /** Switching an overlay on switches all others off. */
   onToggleLayer: (id: LayerId, visible: boolean) => void;
-  onChangeOpacity: (id: LayerId, opacity: number) => void;
+  /** One value for every overlay. */
+  onChangeOpacity: (opacity: number) => void;
   onToggleSnowlineMask: (enabled: boolean) => void;
   onToggleScale: (visible: boolean) => void;
   onToggleLocation: (visible: boolean) => void;
@@ -16,7 +20,7 @@ export interface LayerCardCallbacks {
 }
 
 const LAYER_LABELS: Record<LayerId, string> = {
-  sun: 'Sun & Shadow',
+  sun: 'Shadow',
   cloud: 'Cloud Cover',
   wind: 'Wind Strength',
   temp: 'Ground Temp',
@@ -58,12 +62,20 @@ export class LayerCard {
   private snowlineMask = true;
   private showScale: boolean;
   private layers: Record<LayerId, LayerState> | null = null;
+  private infoDialog: HTMLDialogElement | null = null;
+  private infoLayer: LayerId | null = null;
   /** What the markup on the page was built for. */
   private builtFor = '';
   private bearing = 0;
   private location: UserLocationState = { on: false, message: '' };
 
-  constructor(container: HTMLElement, showScale: boolean, callbacks: LayerCardCallbacks) {
+  constructor(
+    container: HTMLElement,
+    showScale: boolean,
+    private opacity: number,
+    private showNewSnow: boolean,
+    callbacks: LayerCardCallbacks
+  ) {
     this.showScale = showScale;
     this.container = container;
     this.callbacks = callbacks;
@@ -82,6 +94,7 @@ export class LayerCard {
     // New markup would end a drag, lose a tap and scroll the panel back to the top
     if (this.builtFor !== this.markupKey()) this.render();
     else if (this.expanded) this.update();
+    this.syncInfoStatus();
   }
 
   setLocation(state: UserLocationState): void {
@@ -100,7 +113,7 @@ export class LayerCard {
   }
 
   private markupKey(): string {
-    return this.expanded ? `expanded ${this.season}` : `compact ${this.countActive()}`;
+    return this.expanded ? `expanded ${this.season} ${this.showNewSnow}` : `compact ${this.countActive()}`;
   }
 
   private countActive(): number {
@@ -116,13 +129,6 @@ export class LayerCard {
       const st = this.layers![id];
       el(`layer-item-${id}`).classList.toggle('active', st.visible);
       el<HTMLInputElement>(`layer-toggle-${id}`).checked = st.visible;
-      const status = el(`layer-status-${id}`);
-      status.className = `layer-status ${st.status}`;
-      status.textContent = statusTextOf(st);
-      const pct = String(Math.round(st.opacity * 100));
-      const slider = el<HTMLInputElement>(`layer-opacity-${id}`);
-      if (slider.value !== pct) slider.value = pct;
-      el(`layer-opacity-val-${id}`).textContent = `${pct}%`;
     }
     const mask = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
     if (mask) mask.checked = this.snowlineMask;
@@ -135,9 +141,18 @@ export class LayerCard {
     this.render();
   }
 
+  /** Lists the new snow layers or leaves them out, from the next sync on. */
+  setNewSnow(show: boolean): void {
+    this.showNewSnow = show;
+  }
+
+  private winterLayers(): LayerId[] {
+    return this.showNewSnow ? WINTER_ONLY_LAYERS : WINTER_ONLY_LAYERS.filter((id) => !NEW_SNOW_LAYERS.includes(id));
+  }
+
   private getVisibleIds(): LayerId[] {
     return this.season === 'winter'
-      ? [...ALWAYS_LAYERS, ...WINTER_ONLY_LAYERS, ...ACCESS_LAYERS]
+      ? [...ALWAYS_LAYERS, ...this.winterLayers(), ...ACCESS_LAYERS]
       : [...ALWAYS_LAYERS, ...ACCESS_LAYERS];
   }
 
@@ -189,38 +204,33 @@ export class LayerCard {
             .map((id) => {
               const st = this.layers![id];
               const name = LAYER_LABELS[id];
-              const pct = Math.round(st.opacity * 100);
               return `
                 <div class="layer-item${st.visible ? ' active' : ''}" id="layer-item-${id}">
                   <div class="layer-item-row">
                     <label class="layer-item-label" for="layer-toggle-${id}">
                       <span>${name}</span>
                     </label>
-                    <span class="layer-status ${st.status}" id="layer-status-${id}">${escapeHtml(statusTextOf(st))}</span>
+                    <button type="button" class="icon-btn layer-info-btn" id="layer-info-${id}" aria-label="About ${name}" aria-haspopup="dialog">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.01"/></svg>
+                    </button>
                     <label class="switch" aria-label="Toggle ${name}">
                       <input type="checkbox" id="layer-toggle-${id}" ${st.visible ? 'checked' : ''} />
                       <span class="switch-track"></span>
                     </label>
                   </div>
-                  <div class="layer-item-sub">
-                    ${
-                      id === 'avalanche-detail'
-                        ? `
+                  ${
+                    id === 'avalanche-detail'
+                      ? `
+                    <div class="layer-item-sub">
                       <label class="check-row">
                         <span>Hide below snowline</span>
                         <input type="checkbox" id="slabs-snowline-mask-toggle" ${this.snowlineMask ? 'checked' : ''} />
                       </label>
                       <p class="note warn">Planning aid. Green or uncolored ≠ safe.</p>
-                    `
-                        : ''
-                    }
-                    <div class="slider-row">
-                      <div class="slider-hit in-panel" id="layer-opacity-hit-${id}">
-                        <input type="range" aria-label="${name} opacity" min="15" max="100" value="${pct}" id="layer-opacity-${id}" />
-                      </div>
-                      <span class="mono" id="layer-opacity-val-${id}">${pct}%</span>
                     </div>
-                  </div>
+                  `
+                      : ''
+                  }
                 </div>
               `;
             })
@@ -229,6 +239,7 @@ export class LayerCard {
       </div>
     `;
 
+    const pct = Math.round(this.opacity * 100);
     this.container.innerHTML = `
       <aside class="glass-card layer-card-expanded" id="layer-card-expanded" aria-label="Map layer options">
         <div class="panel-header">
@@ -241,8 +252,15 @@ export class LayerCard {
               <button type="button" class="seg-btn${this.basemap === 'topo' ? ' active' : ''}" id="basemap-topo-btn">Topo</button>
               <button type="button" class="seg-btn${this.basemap === 'satellite' ? ' active' : ''}" id="basemap-sat-btn">Satellite</button>
             </div>
+            <div class="layer-item-row slider-row">
+              <label class="layer-item-label" for="layer-opacity">Opacity</label>
+              <div class="slider-hit in-panel" id="layer-opacity-hit">
+                <input type="range" min="15" max="100" value="${pct}" id="layer-opacity" />
+              </div>
+              <span class="mono" id="layer-opacity-val">${pct}%</span>
+            </div>
             <div class="layer-item-row">
-              <label class="layer-item-label" for="scale-toggle">Legend</label>
+              <label class="layer-item-label" for="scale-toggle">Scale</label>
               <span class="switch">
                 <input type="checkbox" id="scale-toggle" ${this.showScale ? 'checked' : ''} />
                 <span class="switch-track"></span>
@@ -258,7 +276,7 @@ export class LayerCard {
             <p class="note location-note" id="location-note" role="status">${escapeHtml(this.location.message)}</p>
           </div>
           ${renderGroup('Weather', ALWAYS_LAYERS)}
-          ${this.season === 'winter' ? renderGroup('Winter', WINTER_ONLY_LAYERS) : ''}
+          ${this.season === 'winter' ? renderGroup('Winter', this.winterLayers()) : ''}
           ${renderGroup('Access', ACCESS_LAYERS)}
         </div>
       </aside>
@@ -292,28 +310,74 @@ export class LayerCard {
     const maskCb = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
     maskCb?.addEventListener('change', () => this.callbacks.onToggleSnowlineMask(maskCb.checked));
 
+    const slider = this.container.querySelector<HTMLInputElement>('#layer-opacity')!;
+    attachTouchSlider(this.container.querySelector<HTMLElement>('#layer-opacity-hit')!, slider, { scrolls: true });
+    slider.addEventListener('input', () => {
+      this.opacity = Number(slider.value) / 100;
+      this.container.querySelector('#layer-opacity-val')!.textContent = `${slider.value}%`;
+      this.callbacks.onChangeOpacity(this.opacity);
+    });
+
     for (const id of ids) {
+      this.container
+        .querySelector<HTMLButtonElement>(`#layer-info-${id}`)!
+        .addEventListener('click', () => this.openInfo(id));
+
       const cb = this.container.querySelector<HTMLInputElement>(`#layer-toggle-${id}`);
       cb?.addEventListener('change', () => {
         const visible = cb.checked;
+        // One overlay at a time
+        if (visible) for (const other of Object.values(this.layers!)) other.visible = false;
         this.layers![id].visible = visible;
         this.update();
         afterPaint(() => this.callbacks.onToggleLayer(id, visible));
       });
-
-      const slider = this.container.querySelector<HTMLInputElement>(`#layer-opacity-${id}`);
-      const hitArea = this.container.querySelector<HTMLElement>(`#layer-opacity-hit-${id}`);
-      if (slider && hitArea) attachTouchSlider(hitArea, slider, { scrolls: true });
-      slider?.addEventListener('input', () => {
-        const val = Number(slider.value);
-        const valEl = this.container.querySelector<HTMLElement>(`#layer-opacity-val-${id}`);
-        if (valEl) valEl.textContent = `${val}%`;
-        if (this.layers?.[id]) {
-          this.layers[id].opacity = val / 100;
-        }
-        this.callbacks.onChangeOpacity(id, val / 100);
-      });
     }
+  }
+
+  /** The card that explains a layer: what its colors mean and the state of its data. */
+  private openInfo(id: LayerId): void {
+    if (!this.infoDialog) {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'glass-card layer-info-card';
+      dialog.id = 'layer-info-card';
+      dialog.setAttribute('aria-labelledby', 'layer-info-title');
+      dialog.addEventListener('click', (e) => {
+        // The dialog itself is only hit beside its content, on the backdrop
+        if (e.target === dialog || (e.target as Element).closest('#layer-info-close')) dialog.close();
+      });
+      document.body.appendChild(dialog);
+      this.infoDialog = dialog;
+    }
+    const legend = LAYER_LEGENDS[id];
+    const labels = legend.segments
+      ? legend.segments.map((s) => `<span style="flex:${s.weight}">${s.label}</span>`)
+      : [legend.lowLabel, legend.midLabel, legend.highLabel].filter(Boolean).map((label) => `<span>${label}</span>`);
+    this.infoLayer = id;
+    this.infoDialog.innerHTML = `
+      <div class="panel-header">
+        <h2 class="panel-title" id="layer-info-title">${LAYER_LABELS[id]}</h2>
+        <button type="button" class="icon-btn" id="layer-info-close" aria-label="Close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+      </div>
+      <div class="layer-info-body">
+        <p>${LAYER_INFO[id]}</p>
+        <div class="layer-info-bar" style="background:${legend.gradientCss}"></div>
+        <div class="layer-info-labels${legend.segments ? ' segments' : ''}">${labels.join('')}</div>
+        <div class="layer-info-status"><span>Data</span><span class="layer-status" id="layer-info-status"></span></div>
+      </div>
+    `;
+    this.syncInfoStatus();
+    this.infoDialog.showModal();
+  }
+
+  private syncInfoStatus(): void {
+    const status = this.infoLayer && this.infoDialog?.querySelector<HTMLElement>('#layer-info-status');
+    if (!status) return;
+    const st = this.layers![this.infoLayer!];
+    const text = statusTextOf(st);
+    status.className = `layer-status ${st.status}`;
+    status.textContent = text;
+    status.parentElement!.hidden = !text;
   }
 
   private selectBasemap(id: BasemapId): void {

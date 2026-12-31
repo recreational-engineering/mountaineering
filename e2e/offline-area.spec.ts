@@ -156,6 +156,7 @@ for (const zoom of [12, 15.5]) {
     await page.mouse.click(width / 2, height * 0.6);
     await expect(page.locator('#point-inspector')).toContainText(/\d+ m/);
     const plain = await picture();
+    await setNewSnow(true);
 
     for (const [id, value] of Object.entries(LAYERS)) {
       await toggle(id);
@@ -163,9 +164,21 @@ for (const zoom of [12, 15.5]) {
       await expect
         .poll(async () => changed(plain, await picture()), { message: `${id} on the map` })
         .toBeGreaterThan(0.2);
+      await expect(page.locator('#legend-bar-mount > *'), `legend of ${id}`).toBeVisible();
+      const full = strength(plain, await picture());
+      await setOpacity(15);
+      await expect
+        .poll(async () => strength(plain, await picture()) / full, { message: `${id} follows the opacity slider` })
+        .toBeLessThan(0.6);
+      await setOpacity(70);
       await toggle(id);
       await expect.poll(async () => changed(plain, await picture()), { message: `${id} switched off` }).toBeLessThan(0.1);
     }
+    await expect(page.locator('#legend-bar-mount > *')).toHaveCount(0);
+    await setNewSnow(false);
+    await page.locator('#layer-card-toggle').click();
+    await expect(page.locator('[id^="layer-toggle-new-snow"]')).toHaveCount(0);
+    await page.locator('#layer-card-close').click();
   });
 }
 
@@ -176,6 +189,33 @@ function changed(a: PNG, b: PNG): number {
     if (distance([...a.data.subarray(i, i + 3)], [...b.data.subarray(i, i + 3)]) > 12) n++;
   }
   return n / (a.data.length / 4);
+}
+
+/** Mean difference of the picture. */
+function strength(a: PNG, b: PNG): number {
+  let sum = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    sum += distance([...a.data.subarray(i, i + 3)], [...b.data.subarray(i, i + 3)]);
+  }
+  return sum / (a.data.length / 4);
+}
+
+/** Lists the new snow layers in the menu. */
+async function setNewSnow(on: boolean): Promise<void> {
+  await page.locator('#tool-settings-btn').click();
+  await page.locator('#settings-new-snow-cb').setChecked(on);
+  await page.locator('#settings-close-btn').click();
+}
+
+/** Moves the one slider that all overlays share. */
+async function setOpacity(percent: number): Promise<void> {
+  await page.locator('#layer-card-toggle').click();
+  await expect(page.locator('#layer-card-expanded input[type="range"]')).toHaveCount(1);
+  await page.locator('#layer-opacity').evaluate((el: HTMLInputElement, value) => {
+    el.value = String(value);
+    el.dispatchEvent(new Event('input'));
+  }, percent);
+  await page.locator('#layer-card-close').click();
 }
 
 /** A slow computer draws the places some seconds after the map, and only then a tap can find them. */
@@ -192,6 +232,40 @@ async function toggle(id: string): Promise<void> {
   await box.evaluate((el: HTMLInputElement) => el.click());
   await page.locator('#layer-card-close').click();
 }
+
+test('shows one overlay at a time without internet', async () => {
+  await open(12, 'temp,slope&base=satellite');
+  const on = () =>
+    page.locator('.layer-item input[id^="layer-toggle-"]:checked').evaluateAll((els) => els.map((el) => el.id));
+  await page.locator('#layer-card-toggle').click();
+  expect(await on()).toEqual(['layer-toggle-temp']);
+  await page.locator('#layer-card-close').click();
+
+  // What the layer shows and the state of its data are on a card of its own
+  await page.locator('#layer-card-toggle').click();
+  const bar = page.locator('.maplibregl-ctrl-scale');
+  await expect(bar).toBeHidden();
+  await page.locator('#scale-toggle').setChecked(true);
+  await expect(bar).toBeVisible();
+  await page.locator('#scale-toggle').setChecked(false);
+  await page.locator('#layer-info-temp').click();
+  await expect(page.locator('#layer-info-card')).toContainText(/2 m above the ground.*Data/s);
+  await page.locator('#layer-info-close').click();
+  await expect(page.locator('#layer-info-card')).toBeHidden();
+  await page.locator('#layer-card-close').click();
+
+  await toggle('slope');
+  await page.waitForTimeout(2000);
+  const switched = await picture();
+  await page.locator('#layer-card-toggle').click();
+  expect(await on()).toEqual(['layer-toggle-slope']);
+  await page.locator('#layer-card-close').click();
+
+  await open(12, 'slope&base=satellite');
+  await expect
+    .poll(async () => changed(switched, await picture()), { message: 'only slope on the map' })
+    .toBeLessThan(0.05);
+});
 
 test('changes hour and day, searches and shows tours without internet', async () => {
   await open(13, 'temp');

@@ -185,8 +185,10 @@ describe('layer card', () => {
   it('keeps its controls while data loads, so a drag goes on, and shows a toggle before the map', () => {
     const elements = new Map<string, any>();
     let builds = 0;
+    let markup = '';
     const container = {
-      set innerHTML(_: string) {
+      set innerHTML(html: string) {
+        markup = html;
         builds++;
         elements.clear();
       },
@@ -212,13 +214,14 @@ describe('layer card', () => {
     };
     const ids: LayerId[] = ['sun', 'cloud', 'wind', 'temp', 'precip', 'avalanche-detail', 'avalanche-official', 'slope', 'snow-height', 'snow-quality', 'new-snow-24', 'new-snow-72', 'zones', 'satellite-snow'];
     const layers = Object.fromEntries(
-      ids.map((id) => [id, { visible: false, opacity: 0.6, status: 'loading' }])
+      ids.map((id) => [id, { visible: false, status: 'loading' }])
     ) as Record<LayerId, LayerState>;
     const onToggleLayer = vi.fn();
-    const card = new LayerCard(container as unknown as HTMLElement, false, {
+    const onChangeOpacity = vi.fn();
+    const card = new LayerCard(container as unknown as HTMLElement, false, 0.7, true, {
       onChangeBasemap: vi.fn(),
       onToggleLayer,
-      onChangeOpacity: vi.fn(),
+      onChangeOpacity,
       onToggleSnowlineMask: vi.fn(),
       onToggleScale: vi.fn(),
       onToggleLocation: vi.fn(),
@@ -228,15 +231,18 @@ describe('layer card', () => {
     container.querySelector('#layer-card-toggle').dispatchEvent(new Event('click'));
     expect(builds).toBe(2);
 
-    const slider = container.querySelector('#layer-opacity-temp');
+    expect(markup.match(/type="range"/g)).toHaveLength(1);
+    const slider = container.querySelector('#layer-opacity');
     slider.value = '80';
     slider.dispatchEvent(new Event('input'));
+    expect(onChangeOpacity).toHaveBeenCalledWith(0.8);
     layers.temp.status = 'live';
     card.sync('winter', 'satellite', layers, true);
     expect(builds).toBe(2);
-    expect(container.querySelector('#layer-opacity-temp')).toBe(slider);
+    expect(container.querySelector('#layer-opacity')).toBe(slider);
     expect(slider.value).toBe('80');
-    expect(container.querySelector('#layer-status-temp').textContent).toBe('Live');
+    expect(markup).not.toContain('layer-status');
+    for (const id of ids) expect(markup).toContain(`id="layer-info-${id}"`);
 
     const toggle = container.querySelector('#layer-toggle-wind');
     toggle.checked = true;
@@ -245,6 +251,21 @@ describe('layer card', () => {
     expect(onToggleLayer).not.toHaveBeenCalled();
     vi.advanceTimersByTime(FRAME_MS + 1);
     expect(onToggleLayer).toHaveBeenCalledWith('wind', true);
+
+    const other = container.querySelector('#layer-toggle-slope');
+    other.checked = true;
+    other.dispatchEvent(new Event('change'));
+    expect(toggle.checked).toBe(false);
+    expect(ids.filter((id) => layers[id].visible)).toEqual(['slope']);
     expect(builds).toBe(2);
+
+    card.setNewSnow(false);
+    card.sync('winter', 'satellite', layers, true);
+    expect(markup).not.toContain('new-snow');
+    expect(markup.match(/id="layer-item-[a-z0-9-]+/g)!.map((m) => m.slice(15))).toEqual([
+      'cloud', 'wind', 'temp', 'precip', 'sun',
+      'avalanche-detail', 'avalanche-official', 'slope', 'snow-height', 'snow-quality', 'satellite-snow',
+      'zones',
+    ]);
   });
 });

@@ -451,6 +451,64 @@
   color: var(--ink);
 }
 
+/* The finger gets more room than the icon takes in the row */
+.layer-info-btn {
+  margin: 0 -4px;
+}
+
+.layer-info-card {
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  overflow-y: auto;
+  color: var(--ink);
+}
+
+.layer-info-card::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.layer-info-body {
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.layer-info-body p {
+  margin: 0 0 12px;
+}
+
+.layer-info-bar {
+  height: 8px;
+}
+
+.layer-info-labels,
+.layer-info-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* Each name starts under its own color */
+.layer-info-labels.segments {
+  gap: 0;
+}
+
+.layer-info-status {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.layer-info-status[hidden] {
+  display: none;
+}
+
 .layer-status {
   font-size: 11px;
   color: var(--ink-muted);
@@ -482,6 +540,10 @@
   gap: 8px;
   font-size: 11px;
   color: var(--ink-muted);
+}
+
+.slider-row .layer-item-label {
+  flex: none;
 }
 
 /* The area that moves a slider, larger than what is drawn */
@@ -581,12 +643,8 @@ input[type='range']::-moz-range-thumb {
 
   .slider-hit.in-panel {
     height: 44px;
-    margin-bottom: -10px;
   }
 
-  .slider-row:has(.in-panel) .mono {
-    margin-bottom: -10px;
-  }
 }
 
 /* Switch */

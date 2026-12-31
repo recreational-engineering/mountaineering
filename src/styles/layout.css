@@ -107,10 +107,17 @@
   pointer-events: auto;
 }
 
-/* Legends and the distance bar are switched on in the layer card */
-.map-stage:not(.show-scale) .legend-bar-mount,
-.map-stage:not(.show-scale) .maplibregl-ctrl-scale {
+/* The distance bar is switched on in the layer card. The legend always shows with an overlay */
+.map-stage:not(.show-scale) .map-scale-mount {
   display: none;
+}
+
+.map-scale-mount {
+  position: absolute;
+  left: calc(var(--dock-l) + 10px + env(safe-area-inset-left, 0px));
+  bottom: 10px;
+  z-index: var(--z-overlay);
+  pointer-events: none;
 }
 
 /* The avalanche layers show the bulletin of another day than the selected one */
@@ -149,12 +156,9 @@
 }
 
 /* MapLibre controls */
-.maplibregl-ctrl-bottom-left {
-  left: calc(var(--dock-l) + env(safe-area-inset-left, 0px));
-}
-
 .maplibregl-ctrl-scale.maplibregl-ctrl-scale {
-  background: transparent;
+  margin: 0;
+  background: rgba(11, 12, 13, 0.7);
   border: 1px solid var(--ink-2);
   border-top: none;
   color: var(--ink);
@@ -237,7 +241,17 @@
     min-height: 0;
   }
 
-  .maplibregl-ctrl-bottom-left {
-    display: none;
+  /* Beside the zoom buttons, above whatever is at the bottom. It takes no room of its own */
+  .map-scale-mount {
+    position: relative;
+    inset: auto;
+    order: 1;
+    align-self: flex-start;
+    height: 20px;
+    margin: -28px 8px 8px calc(8px + env(safe-area-inset-left, 0px));
+  }
+
+  .map-stage:has(.layer-card-expanded) .map-scale-mount {
+    align-self: flex-end;
   }
 }
