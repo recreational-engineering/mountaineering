@@ -43,7 +43,7 @@ const PACE_ROWS: Array<{ key: keyof PaceSettings; label: string; min: number; ma
   { key: 'hikeUp', label: 'Climb', min: 200, max: 1000, step: 25, text: (v) => `${v} m/h` },
   { key: 'hikeDown', label: 'Descent', min: 300, max: 1500, step: 50, text: (v) => `${v} m/h` },
   { key: 'skiUp', label: 'Ski climb', min: 200, max: 1000, step: 25, text: (v) => `${v} m/h` },
-  { key: 'flat', label: 'Along the way', min: 2000, max: 7000, step: 250, text: (v) => `${(v / 1000).toFixed(2)} km/h` },
+  { key: 'flat', label: 'On the flat', min: 2000, max: 7000, step: 250, text: (v) => `${(v / 1000).toFixed(2)} km/h` },
   { key: 'breakMin', label: 'Break every 2 h', min: 0, max: 45, step: 5, text: (v) => `${v} min` },
 ];
 
