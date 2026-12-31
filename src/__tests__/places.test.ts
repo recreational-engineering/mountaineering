@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error A script without types
 import { markInside, matchOfficial, mergeHuts, readHut, readPeriods, readZone, readZones, simplifyRing } from '../../scripts/places-tags.mjs';
+import { ALPS_POIS } from '../data/alps-poi';
 import { type Hut, isZoneActive, PlaceStore, zonePeriodText, type Zone } from '../data/places';
 import { GOAL_KINDS, PackedReader } from '../tour/trail-network';
 
@@ -165,6 +166,12 @@ describe('Bundled huts', () => {
   ])('has the %s with its height and phone number', (name, lng, lat, ele) => {
     const hut = huts.find((h) => h.name === name && metres(h, { lng, lat }) < 100);
     expect(hut).toMatchObject({ kind: 'hut', ele, phone: expect.stringMatching(/^\+4[13]/) });
+  });
+
+  it('puts the huts of the search where they stand', () => {
+    // Not mapped as a hut
+    const pois = ALPS_POIS.filter((p) => p.kind === 'hut' && p.id !== 'poi-mauritzalm');
+    expect(pois.filter((p) => !huts.some((h) => metres(h, p) < 60)).map((p) => p.name)).toEqual([]);
   });
 
   // Both lists come from the same map data, so a gap means that a part of it was lost
