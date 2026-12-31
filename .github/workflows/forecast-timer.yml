@@ -2,16 +2,14 @@ name: Start the forecast update every 3 hours
 
 # GitHub has not been starting the schedule in deploy.yml. Here the "forecast-timer" environment
 # (repository settings) holds each run for 180 minutes without using a runner. The run then starts
-# the update and the next timer. Pushes start it again if it ever stops.
+# the update and the next timer. If the timer ever stops, the next push starts it again (deploy.yml).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   actions: write
 
-# One timer at a time. A newer waiting run replaces an older one.
+# One timer at a time.
 concurrency:
   group: forecast-timer
   cancel-in-progress: false

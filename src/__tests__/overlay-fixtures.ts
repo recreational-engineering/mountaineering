@@ -37,7 +37,7 @@ interface ForecastCheck {
       /** Low, middle and high cloud (%) within about 7 km. */
       cloudsAround: Array<[number, number, number]>;
     }>;
-    /** Hours up to noon, then four cells of temperature, height, precipitation, snow limit and depth. */
+    /** Hours up to noon, then the nearest four cells of each model, the most important first, with temperature, height, precipitation, snow limit and depth. */
     history: Array<Array<[number, number | null, number, number | null, number]>>;
   }>;
   bulletins: Record<string, unknown[]>;

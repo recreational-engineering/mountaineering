@@ -600,12 +600,13 @@ class Forecast:
             history = []
             moment = start - timedelta(hours=HISTORY_H)
             while moment <= hours[12]:
+                # The same models as in `write`, the one that counts most comes first
                 run = newest_run(self.wide, moment)
-                if run:
-                    history.append([
-                        [c['temp'], c['height'], c['water'], c['snowLimit'], c['depth']]
-                        for c in raw_cells(self.wide, run, moment, lat, lng, 4)
-                    ])
+                past = [(self.wide, 1, run)] if run else []
+                sources = past if moment < start else sorted(self.sources(moment), key=lambda s: -s[1])
+                cells = [c for model, _, run in sources for c in raw_cells(model, run, moment, lat, lng, 4)]
+                if cells:
+                    history.append([[c['temp'], c['height'], c['water'], c['snowLimit'], c['depth']] for c in cells])
                 moment += timedelta(hours=1)
             places.append({'name': name, 'lat': lat, 'lng': lng, 'checks': checks, 'history': history})
         with open(path, 'w') as f:
