@@ -11,6 +11,7 @@ import { lngLatToTilePixel, metersPerPixelAtLat } from '../data/dem';
 import { computeSlabs1LR } from '../data/slabs';
 import { deriveSnowQualitySeries } from '../data/snow-quality';
 import { loadTerrainWindow, renderSurfaceTile, windTerrainFactor } from '../data/surface-tile';
+import type { SurfaceLayerId } from '../data/surface-weather';
 import type { LayerId } from '../types';
 import { forecastCheck, mean, PLACES, spotsAround, terrainAt, type Place, type RawCell } from './overlay-fixtures';
 import { bulletins, moveTo, OVERLAYS, readOverlay, startSession, type Session } from './overlay-readings';
@@ -40,7 +41,7 @@ function expectWithin(value: number, raw: number[], tolerance: number, what: str
 }
 
 /** One drawn pixel of the finest zoom, and the terrain below it. */
-async function pixel(place: Place, layer: 'temp' | 'wind' | 'precip' | 'snow-height' | 'snow-quality', hour: number) {
+async function pixel(place: Place, layer: SurfaceLayerId, hour: number) {
   const z = 14;
   const { x, y, px, py } = lngLatToTilePixel(place.lng, place.lat, z, 256);
   const terrain = await loadTerrainWindow(layer, z, x, y, terrainAt(place.name));
@@ -53,6 +54,26 @@ async function pixel(place: Place, layer: 'temp' | 'wind' | 'precip' | 'snow-hei
     groundM: terrain ? terrain.elevations[(py + terrain.halo) * width + px + terrain.halo] : NaN,
     windFactor: (fromDeg: number) => windTerrainFactor(terrain!, px, py, fromDeg),
   };
+}
+
+/** Snow that fell in the hours up to noon, from the model cells around the place. The recorded history ends there. */
+async function checkNewSnow(place: Place, layer: 'new-snow-24' | 'new-snow-72', hours: number) {
+  const { groundM } = await pixel(place, 'temp', 12);
+  const last = place.history.slice(-hours);
+  expect(last).toHaveLength(hours);
+  // Rain or snow depends on the height, and the forecast points around a place stand higher or lower
+  const sums = [0, 1, 2, 3].flatMap((k) =>
+    [-300, 0, 300, 600].map((m) =>
+      last.reduce((sum, cells) => {
+        const [, , water, limit] = cells[k];
+        const share = Math.max(0, Math.min(1, (groundM + m - (limit ?? 0) + 200) / 400));
+        return sum + water * share * 0.7;
+      }, 0)
+    )
+  );
+  // The history is the 2 km forecast, the overlay also has the 1 km one
+  const { value } = await pixel(place, layer, 12);
+  expectWithin(value, sums, 2 + Math.max(...sums) * 0.3, `new snow of ${hours} hours`);
 }
 
 type Check = (place: Place, cells: RawCell[], hour: number) => Promise<void> | void;
@@ -119,6 +140,8 @@ const CHECKS: Record<LayerId, Check> = {
     const scores = [0, 1, 2, 3].flatMap((k) => [-300, 0, 300, 600].map((m) => score(k, placeM + m)));
     expectWithin((await pixel(place, 'snow-quality', 12)).value, scores, 15, 'snow quality');
   },
+  'new-snow-24': (place, _, hour) => (hour === 12 ? checkNewSnow(place, 'new-snow-24', 24) : undefined),
+  'new-snow-72': (place, _, hour) => (hour === 12 ? checkNewSnow(place, 'new-snow-72', 72) : undefined),
   cloud: (place, cells, hour) => {
     const field = session.clouds.getField(null, time(hour));
     const { cloudsAround } = place.checks.find((c) => c.hour === hour)!;
@@ -139,6 +162,15 @@ const CHECKS: Record<LayerId, Check> = {
     const css = ([r, g, b]: readonly number[]) => `rgb(${r}, ${g}, ${b})`;
     if (cover > 98) expect(new Set(pins)).toEqual(new Set([css(CLOUD_ABOVE_RED_RGBA)]));
     if (cover < 1) expect(new Set(pins)).toEqual(new Set([css(CLOUD_CLEAR_GREEN_RGBA)]));
+  },
+  sun: async (place, _, hour) => {
+    for (const at of new Set([hour, 10, 14.5])) {
+      const drawn = await readOverlay('sun', session, place, 13, at, 300);
+      const raw = await rawSunlight(place, at, 300);
+      expect(Math.abs(mean(drawn) - mean(raw)), `share of sunlit ground at ${at}:00`).toBeLessThan(0.06);
+      const wrong = drawn.filter((v, i) => Math.abs(v - raw[i]) > 0.6).length;
+      expect(wrong / drawn.length, `spots that differ at ${at}:00`).toBeLessThan(0.08);
+    }
   },
   slope: async (place) => {
     const { drawn, raw } = await slopesAt('slope', place);
@@ -215,6 +247,47 @@ function rawBulletin(place: Place) {
   }
   if (bounds.length === 0) bounds.push(() => 0);
   return { region, level, morning: highest(dangerRatings.filter((r) => r.validTimePeriod !== 'later')) || level, bounds };
+}
+
+/**
+ * 1 where the sun shines, 0 in the shadow. Independent of the app: the sun from the textbook formulas for
+ * its declination and the equation of time, and the line of sight in steps of 10 m through recorded heights.
+ */
+async function rawSunlight(place: Place, hour: number, halfM: number): Promise<number[]> {
+  const day = Math.floor((Date.parse(date) - Date.parse(`${date.slice(0, 4)}-01-01`)) / 86_400_000) + 1;
+  const isSummerTime = new Date(`${date}T12:00:00Z`).toLocaleString('en-GB', { timeZone: 'Europe/Vienna', hour: '2-digit' }) === '14';
+  const utc = hour - (isSummerTime ? 2 : 1);
+  const g = ((2 * Math.PI) / 365) * (day - 1 + (utc - 12) / 24);
+  const [s, c] = [Math.sin, Math.cos];
+  const decl =
+    0.006918 - 0.399912 * c(g) + 0.070257 * s(g) - 0.006758 * c(2 * g) + 0.000907 * s(2 * g) - 0.002697 * c(3 * g) + 0.00148 * s(3 * g);
+  const equationMin = 229.18 * (0.000075 + 0.001868 * c(g) - 0.032077 * s(g) - 0.014615 * c(2 * g) - 0.040849 * s(2 * g));
+  const hourAngle = ((utc * 60 + equationMin + 4 * place.lng) / 4 - 180) * (Math.PI / 180);
+  const lat = (place.lat * Math.PI) / 180;
+  const height = Math.asin(s(lat) * s(decl) + c(lat) * c(decl) * c(hourAngle));
+  const azimuth = Math.atan2(-s(hourAngle) * c(decl), c(lat) * s(decl) - s(lat) * c(decl) * c(hourAngle));
+  const spots = spotsAround(place, halfM);
+  if (height <= 0) return spots.map(() => 0);
+
+  const tiles = new Map<string, Promise<Float32Array>>();
+  const heightAt = async (z: number, lng: number, la: number) => {
+    const { x, y, px, py } = lngLatToTilePixel(lng, la, z, 512);
+    const key = `${z}/${x}/${y}`;
+    if (!tiles.has(key)) tiles.set(key, terrainAt(place.name)(z, x, y).then((t) => t.elevations));
+    return (await tiles.get(key)!)[py * 512 + px];
+  };
+  return Promise.all(
+    spots.map(async ([lng, la]) => {
+      const ground = await heightAt(13, lng, la);
+      for (let d = 15; d < 12_000; d += d < 400 ? 10 : 40) {
+        const ray = ground + d * Math.tan(height) + (d * d * 0.87) / (2 * 6_371_000);
+        if (ray > 4900) break;
+        const at = [lng + (d * s(azimuth)) / (111_320 * c(lat)), la + (d * c(azimuth)) / 111_200] as const;
+        if ((await heightAt(d < 400 ? 13 : d < 3000 ? 11 : 9, ...at)) > ray) return 0;
+      }
+      return 1;
+    })
+  );
 }
 
 /** What a layer draws at spots around a place, and the slope there. */

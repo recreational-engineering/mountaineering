@@ -16,6 +16,7 @@ import { setContourOnlineStatus } from './data/contour-protocol';
 import { AvalancheService } from './data/avalanche';
 import { mixCloudFields, type CloudField } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
+import { SunPointReader } from './data/sun-shadow';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
 import {
@@ -34,6 +35,7 @@ import {
   missingPinValue,
   slabsPinValue,
   slopePinValue,
+  sunPinValue,
   SurfacePoint,
   type PinValue,
 } from './data/pin-values';
@@ -115,6 +117,8 @@ const WEATHER_LAYERS: WeatherLayerId[] = [
   'precip',
   'snow-height',
   'snow-quality',
+  'new-snow-24',
+  'new-snow-72',
 ];
 
 function isWeatherLayer(id: LayerId): id is WeatherLayerId {
@@ -161,6 +165,12 @@ function bootstrap(): void {
   const initialLayerSet = new Set<LayerId>(defaultInitialLayers);
 
   const layers: Record<LayerId, LayerState> = {
+    sun: {
+      visible: initialLayerSet.has('sun'),
+      opacity: 0.8,
+      status: 'live',
+      detail: 'Clear sky',
+    },
     cloud: { visible: initialLayerSet.has('cloud'), opacity: 0.65, status: 'idle' },
     wind: { visible: initialLayerSet.has('wind'), opacity: 0.72, status: 'idle' },
     temp: { visible: initialLayerSet.has('temp'), opacity: 0.72, status: 'idle' },
@@ -190,12 +200,23 @@ function bootstrap(): void {
       opacity: 0.62,
       status: 'idle',
     },
+    'new-snow-24': {
+      visible: season === 'winter' && initialLayerSet.has('new-snow-24'),
+      opacity: 0.75,
+      status: 'idle',
+    },
+    'new-snow-72': {
+      visible: season === 'winter' && initialLayerSet.has('new-snow-72'),
+      opacity: 0.75,
+      status: 'idle',
+    },
   };
 
   let favorites: FavoriteLocation[] = loadFavorites();
   let savedTours: SavedTour[] = loadSavedTours();
   let lastInspection: PointInspection | null = null;
   let surfacePoint: SurfacePoint | null = null;
+  let sunPoint: SunPointReader | null = null;
   let shownClouds: CloudField | null = null;
   let tourFilters: TourAttribute[] = [];
   let selectedTourId: string | null = null;
@@ -282,6 +303,8 @@ function bootstrap(): void {
       case 'precip':
       case 'snow-height':
       case 'snow-quality':
+      case 'new-snow-24':
+      case 'new-snow-72':
         value = surfacePoint?.read(id, selectedDate, bottomBar.getPosition()) ?? null;
         isLoading ||=
           surfaceInFlight.size > 0 || surfaceRetryTimer !== null || (surfacePoint?.isLoading(id) ?? false);
@@ -289,6 +312,12 @@ function bootstrap(): void {
       case 'cloud':
         value = shownClouds && cloudPinValue(shownClouds, dem.lng, dem.lat, dem.elevation);
         break;
+      case 'sun': {
+        const share = sunPoint?.shareAt(selectedDate, bottomBar.getPosition()) ?? null;
+        value = share === null ? null : sunPinValue(share);
+        isLoading = sunPoint?.isLoading ?? true;
+        break;
+      }
       case 'slope':
         value = slopePinValue(dem.slopeDeg);
         break;
@@ -491,6 +520,10 @@ function bootstrap(): void {
       }
       syncPinValues();
     }
+    if (layers.sun.visible) {
+      mapController.setSunTime(selectedDate, position);
+      syncPinValues();
+    }
     renderClouds();
   };
 
@@ -511,6 +544,7 @@ function bootstrap(): void {
   };
 
   const renderWeatherLayers = () => {
+    mapController.setSunTime(selectedDate, bottomBar.getPosition());
     renderSurfaceLayers();
     renderClouds();
     syncLegends();
@@ -626,7 +660,7 @@ function bootstrap(): void {
         weather: weather && {
           ...weather,
           snowDepthCm:
-            surfaceStore.sample('snow-height', dem.lng, dem.lat, slabsSnow.time)?.value ?? weather.snowDepthCm,
+            surfaceStore.sample('snow-height', dem.lng, dem.lat, slabsSnow.time || getSurfaceTime())?.value ?? weather.snowDepthCm,
         },
         period: getCurrentPeriod(),
         snowlineMaskEnabled: settings.snowlineMask,
@@ -647,6 +681,7 @@ function bootstrap(): void {
     const { lng, lat, elevation } = inspection.dem;
     inspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, elevation);
     inspection.day = weatherService.pointDayAt(lng, lat, selectedDate, elevation);
+    inspection.sunMinutes = sunPoint?.minutesOfDay(selectedDate) ?? undefined;
   };
 
   const loadPinWeather = async (inspection: PointInspection) => {
@@ -717,6 +752,12 @@ function bootstrap(): void {
       placeName,
       category,
     };
+    sunPoint = new SunPointReader(lng, lat, mapController.shadowTerrain, () => {
+      if (lastInspection !== inspection) return;
+      setPinTime(inspection);
+      syncPinValues();
+      if (mode === 'location' && !settingsOpen) inspectorCard.render(inspection, season);
+    });
     setPinTime(inspection);
     lastInspection = inspection;
     persistUrl();
@@ -740,6 +781,7 @@ function bootstrap(): void {
     inspectSeq++;
     lastInspection = null;
     surfacePoint = null;
+    sunPoint = null;
     mapController.setPin(null, null);
     inspectorCard.reset();
     persistUrl();
@@ -1128,7 +1170,7 @@ function bootstrap(): void {
   });
   const timePacer = new ResultPacer(renderMovingLayers);
   const syncContinuous = () =>
-    bottomBar.setContinuous(layers.cloud.visible || visibleSurfaceLayers().length > 0);
+    bottomBar.setContinuous(layers.sun.visible || layers.cloud.visible || visibleSurfaceLayers().length > 0);
 
   const layerCard = new LayerCard(layerCardMount, settings.showScale, {
     onToggleLocation: (visible) => {
@@ -1153,6 +1195,7 @@ function bootstrap(): void {
       syncContinuous();
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
+      if (visible && id === 'sun') mapController.setSunTime(selectedDate, bottomBar.getPosition());
       if (visible && isSurfaceLayer(id)) {
         renderSurfaceLayers();
         // The base grid also supplies the dates of the time bar
@@ -1501,7 +1544,10 @@ function bootstrap(): void {
   let lastOnline = isDeviceOnline();
   onConnectivityChange((online) => {
     const reconnected = !lastOnline && online;
-    if (reconnected) demCache.clear();
+    if (reconnected) {
+      demCache.clear();
+      mapController.shadowTerrain.clear();
+    }
     lastOnline = online;
     topBar.syncConnectivity(online);
     terrainProtocol.setOnlineStatus(online);
@@ -1558,6 +1604,7 @@ function bootstrap(): void {
       }
     }
     mapController.setSurfaceTime(surfaceTime.slice(0, 10), hourOfDay(surfaceTime));
+    mapController.setSunTime(surfaceTime.slice(0, 10), hourOfDay(surfaceTime));
     syncWindArrows(surfaceTime);
     syncSnowLabels(surfaceTime);
 

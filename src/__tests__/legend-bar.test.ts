@@ -6,6 +6,7 @@ import { buildLegendMarkup } from '../ui/bottom-bar';
 describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => {
   it('renders fixed global labels with no localized viewport range text for every layer', () => {
     const allLayers: LayerId[] = [
+      'sun',
       'cloud',
       'wind',
       'temp',
@@ -15,6 +16,8 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
       'slope',
       'snow-height',
       'snow-quality',
+      'new-snow-24',
+      'new-snow-72',
     ];
 
     for (const id of allLayers) {

@@ -102,9 +102,12 @@ describe('MapController cloud layer', () => {
       ['overlay-drape-split', 'layer-slope'],
       ['layer-snow-height', 'layer-slope'],
       ['layer-snow-quality', 'layer-slope'],
+      ['layer-new-snow-72', 'layer-slope'],
+      ['layer-new-snow-24', 'layer-slope'],
       ['layer-temp', 'layer-slope'],
       ['layer-precip', 'layer-slope'],
       ['layer-wind', 'layer-slope'],
+      ['layer-sun', 'layer-slope'],
       ['layer-cloud', 'layer-slope'],
       ['layer-cloud-3d', 'alps-peak-labels'],
     ]);

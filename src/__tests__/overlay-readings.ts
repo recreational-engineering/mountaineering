@@ -7,6 +7,8 @@ import { drawSlabsTile, padElevations, slabsMeshForTile } from '../data/slabs-ti
 import { renderSlopeTile, SLOPE_MAX_ZOOM } from '../data/slope-field';
 import { loadTerrainWindow, SURFACE_MAX_ZOOM, buildSurfaceDay, surfaceValueAt } from '../data/surface-tile';
 import { SURFACE_LAYERS, SurfaceWeatherStore, type SurfaceLayerId } from '../data/surface-weather';
+import { sliderTimeToUtc, sunPointAt } from '../data/sun';
+import { ShadowTerrainLoader, SUN_MAX_ZOOM, SUN_TILE_SIZE, sunShareOfPixel } from '../data/sun-shadow';
 import type { LayerId, SlabsRegionSummary } from '../types';
 import { forecastCheck, readSpots, recordedFiles, spotsAround, terrainAt, type Place } from './overlay-fixtures';
 
@@ -94,6 +96,16 @@ const surface =
  */
 export const READERS: Record<LayerId, Reader> = {
   ...(Object.fromEntries(SURFACE_LAYERS.map((id) => [id, surface(id)])) as Record<SurfaceLayerId, Reader>),
+  /** Share of the sun that is seen past the mountains, 0 to 1. */
+  sun: async (_, place, zoom, spots, hour) => {
+    const z = Math.min(SUN_MAX_ZOOM, zoom + 1);
+    const loader = new ShadowTerrainLoader(terrainAt(place.name));
+    const sun = sunPointAt(sliderTimeToUtc(forecastCheck.date, hour));
+    return readSpots(spots, z, SUN_TILE_SIZE, async (x, y) => {
+      const terrain = await loader.load(z, x, y);
+      return (px, py) => sunShareOfPixel(terrain, px, py, sun);
+    });
+  },
   /** 1 below a cloud, 0 elsewhere. */
   cloud: (s, place, zoom, spots, hour) => {
     const z = zoom + 1;

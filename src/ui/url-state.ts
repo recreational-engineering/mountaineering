@@ -1,6 +1,7 @@
 import type { AppMode, AppUrlState, BasemapId, LayerId, SeasonMode } from '../types';
 
 const VALID_LAYERS = new Set<LayerId>([
+  'sun',
   'cloud',
   'wind',
   'temp',
@@ -10,6 +11,8 @@ const VALID_LAYERS = new Set<LayerId>([
   'slope',
   'snow-height',
   'snow-quality',
+  'new-snow-24',
+  'new-snow-72',
 ]);
 
 const LAST_VIEW_KEY = 'mt_last_view_v1';

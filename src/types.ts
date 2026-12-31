@@ -5,6 +5,7 @@ export type AppMode = 'location' | 'tour';
 export type BasemapId = 'topo' | 'satellite';
 
 export type LayerId =
+  | 'sun'
   | 'cloud'
   | 'wind'
   | 'temp'
@@ -13,7 +14,9 @@ export type LayerId =
   | 'avalanche-official'
   | 'slope'
   | 'snow-height'
-  | 'snow-quality';
+  | 'snow-quality'
+  | 'new-snow-24'
+  | 'new-snow-72';
 
 export type WeatherLayerId =
   | 'cloud'
@@ -21,7 +24,9 @@ export type WeatherLayerId =
   | 'temp'
   | 'precip'
   | 'snow-height'
-  | 'snow-quality';
+  | 'snow-quality'
+  | 'new-snow-24'
+  | 'new-snow-72';
 
 export type TourAttribute = 'hike' | 'ski' | 'bivy' | 'hut' | 'lake';
 
@@ -343,6 +348,8 @@ export interface PointInspection {
   weather: WeatherPointSample | null;
   /** All hours of the selected day, empty while unknown. */
   day?: WeatherPointSample[];
+  /** Minutes with sun in each hour of the selected day past the mountains around, for a clear sky. */
+  sunMinutes?: number[];
   avalanche: AvalancheRegionData | null;
   slabs: SlabsBreakdown | null;
   weatherLoading: boolean;

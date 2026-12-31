@@ -181,7 +181,7 @@ const files = new Map<string, Buffer>();
 function forecastFile(path: string): Buffer {
   if (path === 'index.json') {
     const days = Array.from({ length: FILE_DAYS }, (_, d) => ({ date: localDate(d), finest: FINEST_LEVEL }));
-    return Buffer.from(JSON.stringify({ v: 2, createdAt, days }));
+    return Buffer.from(JSON.stringify({ v: 3, createdAt, days }));
   }
   const day = Array.from({ length: FILE_DAYS }, (_, d) => localDate(d)).indexOf(path.slice(0, 10));
   const isClouds = path.endsWith('/clouds.bin');
@@ -200,8 +200,8 @@ function overlayFile(day: number): Buffer {
   const base = Buffer.alloc(2);
   base.writeInt16LE(-50);
   const temperature = (h: number) => 1 + Math.round((h / 4 + day * 3) / 0.2);
-  // Water, wind speed and direction, cloud, snow, lightning, snow height and quality
-  const others = [15, 90, 180, 90, 4, 0, 118, 160];
+  // Water, wind speed and direction, cloud, snow, lightning, snow height, quality and new snow
+  const others = [15, 90, 180, 90, 4, 0, 118, 160, 45, 70];
   return Buffer.concat([base, plane(1024, temperature), ...others.map((v) => plane(1024, () => v + 1))]);
 }
 

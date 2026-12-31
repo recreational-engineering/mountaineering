@@ -78,13 +78,15 @@ export const DEFAULT_FAVORITES: FavoriteLocation[] = [
   },
 ];
 
-export const ALWAYS_LAYERS: LayerId[] = ['cloud', 'wind', 'temp', 'precip'];
+export const ALWAYS_LAYERS: LayerId[] = ['sun', 'cloud', 'wind', 'temp', 'precip'];
 
 export const WINTER_ONLY_LAYERS: LayerId[] = [
   'avalanche-detail',
   'avalanche-official',
   'slope',
   'snow-height',
+  'new-snow-24',
+  'new-snow-72',
   'snow-quality',
 ];
 

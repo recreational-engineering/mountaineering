@@ -30,7 +30,11 @@ const TOLERANCE: Record<LayerId, [near: number, wide: number]> = {
   'snow-height': [4, 25],
   // Differs a lot from one kilometre to the next, for example where rain has fallen on the snow
   'snow-quality': [5, 50],
+  'new-snow-24': [2, 10],
+  'new-snow-72': [3, 15],
   cloud: [0.15, 0.3],
+  // The edge of a shadow moves by up to a pixel
+  sun: [0.2, 0.3],
   slope: [3.5, 8],
   'avalanche-detail': [0.1, 0.15],
   'avalanche-official': [0, 0],
@@ -94,7 +98,7 @@ describe('Forecast files of different detail', () => {
         return y === undefined ? [] : [{ date, level: +level, x: +x, y: +y }];
       })
     );
-    const rounding = { seaLevelTemp: 0.25, water: 0.15, speed: 0.6, cloud: 1.1, depth: 6 };
+    const rounding = { seaLevelTemp: 0.25, water: 0.15, speed: 0.6, cloud: 1.1, depth: 6, fresh24: 2, fresh72: 3 };
     let compared = 0;
     for (const { lng, lat } of PLACES) {
       for (let level = 4; level <= finest; level++) {

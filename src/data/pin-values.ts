@@ -8,6 +8,7 @@ import {
   slopeAngleToRgba,
   snowHeightToRgba,
   snowQualityToRgba,
+  newSnowToRgba,
   WET_FROM_MMH,
   windSpeedToRgba,
   type PrecipSky,
@@ -38,6 +39,7 @@ import {
   type SurfaceDay,
   type TerrainWindow,
 } from './surface-tile';
+import { sunShareToRgba } from './sun-shadow';
 import type { SurfaceLayerId, SurfaceWeatherStore } from './surface-weather';
 
 /** What an overlay shows at the pin. */
@@ -92,6 +94,10 @@ export function cloudPinValue(field: CloudField, lng: number, lat: number, groun
   return covered[0]
     ? known('cloud', 'Cloud above', CLOUD_ABOVE_RED_RGBA)
     : known('cloud', 'No cloud above', CLOUD_CLEAR_GREEN_RGBA);
+}
+
+export function sunPinValue(share: number): PinValue {
+  return known('sun', share >= 0.5 ? 'Sun' : 'Shadow', sunShareToRgba(share));
 }
 
 export const slopePinValue = (deg: number) => known('slope', `${fixed(deg)}°`, slopeAngleToRgba(deg));
@@ -180,6 +186,9 @@ export class SurfacePoint {
         return known(layer, `${fixed(value)} cm`, snowHeightToRgba(value));
       case 'snow-quality':
         return known(layer, `${fixed(value)}/100`, snowQualityToRgba(value));
+      case 'new-snow-24':
+      case 'new-snow-72':
+        return known(layer, `${fixed(value)} cm`, newSnowToRgba(value));
     }
   }
 
