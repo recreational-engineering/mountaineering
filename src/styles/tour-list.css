@@ -1124,3 +1124,28 @@
     transition: none !important;
   }
 }
+
+.tl-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-raised, #20242a);
+  color: var(--warn);
+  font-size: 13px;
+}
+
+.tl-rate {
+  display: flex;
+  gap: 6px;
+}
+
+.tl-rate .tl-chip {
+  min-width: 44px;
+  justify-content: center;
+}
+
+.tl-way {
+  margin: 0 0 10px;
+  color: var(--ink-2);
+  font-size: 13px;
+}

@@ -70,6 +70,8 @@ export class FakeInternet {
         return send('application/json', '{}');
       case 'static.avalanche.report':
         return send('application/json', JSON.stringify(bulletins(url.pathname)));
+      case 'raw.githubusercontent.com':
+        return send('application/json', '{"version":1,"tours":[]}');
       case 'fonts.googleapis.com':
         return route.abort(); // The page falls back to a font of the device
       default:

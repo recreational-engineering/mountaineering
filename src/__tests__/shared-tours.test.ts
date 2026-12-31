@@ -20,6 +20,7 @@ import {
 import { checkTour, decodeTour, encodeTour, issueBlock } from '../tour/tour-code';
 
 const OWNER = 'recreational-engineering';
+const account = (login: string) => ({ login, id: login === OWNER ? 1 : 2 });
 const PHOTO = 'https://github.com/user-attachments/assets/0a1b2c3d-1111-2222-3333-444455556666';
 
 const hut: CatalogTour = {
@@ -66,9 +67,9 @@ function makeEvent(
   return {
     action,
     label: { name: label },
-    sender: { login: sender },
-    repository: { owner: { login: OWNER } },
-    issue: { number: 7, body, user: { login: author } },
+    sender: account(sender),
+    repository: { owner: account(OWNER) },
+    issue: { number: 7, body, user: account(author) },
   };
 }
 

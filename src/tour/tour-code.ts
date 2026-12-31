@@ -1,5 +1,5 @@
 import { ALL_TOUR_ATTRIBUTES, ALPS_MAX_BOUNDS } from '../config/alps.ts';
-import type { CatalogTour, HutFacts } from './catalog.ts';
+import type { CatalogTour, CatalogWay, HutFacts } from './catalog.ts';
 
 /**
  * Checks a tour from outside and packs it into a short code for links and GitHub issues.
@@ -57,7 +57,7 @@ function readPhoto(raw: unknown): string {
 
 function readWebsite(raw: unknown): string {
   const text = readText(raw, 'Website', 300);
-  if (!/^https?:\/\/[^\s"'`\\@]+$/i.test(text) || !URL.canParse(text)) throw new Error('Website is not a web address');
+  if (!/^https:\/\/[^\s"'`\\@]+$/i.test(text) || !URL.canParse(text)) throw new Error('Website is not a web address');
   return text;
 }
 
@@ -82,6 +82,12 @@ function readHut(raw: unknown): HutFacts {
   };
 }
 
+function readWay(raw: unknown): CatalogWay {
+  const { sacGrade, hasGlacier, hasFerrata } = readObject(raw, 'Way', ['sacGrade', 'hasGlacier', 'hasFerrata']);
+  if (typeof hasGlacier !== 'boolean' || typeof hasFerrata !== 'boolean') throw new Error('Way is not yes or no');
+  return { sacGrade: readNumber(sacGrade, 'Grade', 0, 6), hasGlacier, hasFerrata };
+}
+
 function readLine(raw: unknown, maxPoints: number): Line {
   if (!Array.isArray(raw) || raw.length < 2 || raw.length > maxPoints) {
     throw new Error(`Line does not have 2 to ${maxPoints} points`);
@@ -95,7 +101,7 @@ function readLine(raw: unknown, maxPoints: number): Line {
 /** A new object with only what belongs in a tour, always in the same order. Throws what is wrong. */
 export function checkTour(raw: unknown, maxPoints = MAX_POINTS): CatalogTour {
   const tour = readObject(raw, 'Tour', [
-    'id', 'name', 'attributes', 'goal', 'hut', 'line', 'startName', 'isOutAndBack',
+    'id', 'name', 'attributes', 'goal', 'hut', 'line', 'startName', 'isOutAndBack', 'way',
   ]);
   if (typeof tour.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(tour.id)) {
     throw new Error('Id is not made of up to 80 lower case letters, digits and dashes');
@@ -119,6 +125,7 @@ export function checkTour(raw: unknown, maxPoints = MAX_POINTS): CatalogTour {
     ...(tour.line !== undefined && { line: readLine(tour.line, maxPoints) }),
     ...(tour.startName !== undefined && { startName: readText(tour.startName, 'Start', 80) }),
     ...(isOutAndBack !== undefined && { isOutAndBack }),
+    ...(tour.way !== undefined && { way: readWay(tour.way) }),
   };
 }
 
@@ -247,6 +254,9 @@ export function issueBlock(code: string): string {
   return `${ISSUE_MARKER}\n${code}\n-->`;
 }
 
+export const wayFacts = ({ sacGrade, hasGlacier, hasFerrata }: CatalogWay): string[] =>
+  [sacGrade > 0 && `T${sacGrade}`, hasGlacier && 'Glacier', hasFerrata && 'Via ferrata'].filter((text) => text !== false);
+
 /** The facts for a person to read, one a line. */
 export function describeTour(tour: CatalogTour): string[] {
   const { goal, hut, line } = tour;
@@ -256,6 +266,7 @@ export function describeTour(tour: CatalogTour): string[] {
     ['Goal', `${goal.lat}, ${goal.lng}, ${goal.elevationM} m`],
     ['Start', tour.startName],
     ['Line', line && `${line.length} points`],
+    ['Way', tour.way && wayFacts(tour.way).join(', ')],
     ['Climb', hut?.climbM, ' m'],
     ['Distance', hut?.distanceKm, ' km'],
     ['Drive', hut?.driveH, ' h'],

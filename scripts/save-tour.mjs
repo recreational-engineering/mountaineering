@@ -15,10 +15,11 @@ const BLOCK = /<!-- tour-data\r?\n([\w.-]{1,30000})\r?\n-->/;
 
 /** 'save' for the owner's own issue, 'approve' for the owner's label, 'propose' for anybody else's issue. */
 export function readIntent(event) {
-  const owner = event.repository?.owner?.login;
+  // By number, which stays with the account when it is renamed
+  const owner = event.repository?.owner?.id;
   if (!owner || !String(event.issue?.body ?? '').includes(ISSUE_MARKER)) return 'ignore';
-  const isOwner = event.sender?.login === owner;
-  if (event.action === 'opened') return isOwner && event.issue.user?.login === owner ? 'save' : 'propose';
+  const isOwner = event.sender?.id === owner;
+  if (event.action === 'opened') return isOwner && event.issue.user?.id === owner ? 'save' : 'propose';
   if (event.action === 'labeled' && event.label?.name === 'approved' && isOwner) return 'approve';
   return 'ignore';
 }
@@ -95,7 +96,7 @@ export function handle(event, tours, bundled = [], comments = '') {
   }
   // The author can still change the issue until the label is there. The owner's own needs no second look
   const isSeen =
-    event.issue.user?.login === event.repository.owner.login || comments.split(/\r?\n/).includes(checkLine(tour));
+    event.issue.user?.id === event.repository.owner.id || comments.split(/\r?\n/).includes(checkLine(tour));
   if (intent === 'propose' || (intent === 'approve' && !isSeen)) {
     const comment = proposalComment(tour, [...tours, ...bundled], intent === 'approve');
     return { action: intent === 'approve' ? 'ask-again' : 'propose', id: tour.id, comment };

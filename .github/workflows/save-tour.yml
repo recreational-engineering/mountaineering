@@ -15,7 +15,7 @@ jobs:
     if: >-
       contains(github.event.issue.body, '<!-- tour-data') &&
       (github.event.action == 'opened' ||
-      (github.event.label.name == 'approved' && github.event.sender.login == github.repository_owner))
+      (github.event.label.name == 'approved' && github.event.sender.id == github.event.repository.owner.id))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # One run at a time for each issue. GitHub drops waiting runs of a shared group, and with them

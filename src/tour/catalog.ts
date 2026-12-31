@@ -36,6 +36,15 @@ export interface CatalogTour {
   startName?: string;
   /** False for loops and one-way routes. */
   isOutAndBack?: boolean;
+  /** What to know about the line before taking it. */
+  way?: CatalogWay;
+}
+
+export interface CatalogWay {
+  /** Highest grade on the SAC hiking scale, 1 to 6, or 0 where no part has a grade. */
+  sacGrade: number;
+  hasGlacier: boolean;
+  hasFerrata: boolean;
 }
 
 export interface CatalogFile {

@@ -137,6 +137,7 @@ try {
       tour.line = simplify(plan.line);
       if (plan.start.name) tour.startName = plan.start.name;
       tour.isOutAndBack = plan.isOutAndBack;
+      tour.way = { sacGrade: plan.sacGrade, hasGlacier: plan.hasGlacier, hasFerrata: plan.hasFerrata };
       const { start } = plan;
       found.push(
         `${start.name} (${start.elevationM}; ${start.lat.toFixed(4)}, ${start.lng.toFixed(4)})`,

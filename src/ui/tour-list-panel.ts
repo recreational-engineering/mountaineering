@@ -1,4 +1,5 @@
-import { costBenefit, type CatalogTour } from '../tour/catalog';
+import { costBenefit, type CatalogTour, type HutFacts } from '../tour/catalog';
+import { wayFacts } from '../tour/tour-code';
 import { formatDrive } from '../tour/drive-time';
 import {
   activeFilterCount,
@@ -21,6 +22,8 @@ export interface TourListView {
   homeName: string;
   canPrev: boolean;
   canNext: boolean;
+  /** Something that went wrong, or empty. */
+  notice: string;
 }
 
 export interface TourListCallbacks {
@@ -30,6 +33,8 @@ export interface TourListCallbacks {
   onAdd: () => void;
   onSave: (item: TourListItem) => void;
   onShareProposal: (item: TourListItem) => void;
+  /** Ratings of a hut that is only on this device. */
+  onRateHut: (item: TourListItem, change: Pick<Partial<HutFacts>, 'food' | 'pano' | 'perks'>) => void;
   onDelete: (item: TourListItem) => void;
   onClose: () => void;
 }
@@ -128,7 +133,7 @@ const miniMarkup = (key: MetricKey, item: TourListItem, label: string = METRICS[
 const isShown = (key: MetricKey, item: TourListItem) => Boolean(item.tour.hut) || METRICS[key].value(item) !== null;
 
 function scoresMarkup(item: TourListItem, withWeather: boolean): string {
-  const reason = item.weather !== null && item.weatherReason;
+  const reason = !item.isRating && item.weatherReason;
   return `
     ${withWeather ? scoreRow('weather', item) + (reason ? `<p class="tl-reason">${escapeHtml(reason)}</p>` : '') : ''}
     ${isShown('benefit', item) ? scoreRow('benefit', item) : ''}`;
@@ -200,6 +205,23 @@ export function cardMarkup(item: TourListItem, withWeather: boolean): { media: s
   };
 }
 
+const RATED_PERKS = ['Lake', 'River', 'Glacier'];
+
+function ratingMarkup({ food, pano, perks }: HutFacts): string {
+  const row = (label: string, act: string, value: number | null) => `
+    <div class="tl-pending-row"><span>${label}</span>
+      <div class="tl-rate" role="group" aria-label="${label}">${[0, 1, 2, 3]
+        .map((n) => `<button type="button" class="tl-chip" data-act="${act}-${n}" aria-pressed="${value === n}">${n}</button>`)
+        .join('')}</div>
+    </div>`;
+  return `${row('View', 'pano', pano)}${row('Food', 'food', food)}
+    <div class="tl-pending-row"><span>Nearby</span>
+      <div class="tl-rate" role="group" aria-label="Nearby">${RATED_PERKS.map(
+        (perk) => `<button type="button" class="tl-chip" data-act="perk-${perk}" aria-pressed="${perks.includes(perk)}">${perk}</button>`
+      ).join('')}</div>
+    </div>`;
+}
+
 function hostOf(url: string): string {
   return new URL(url).hostname.replace(/^www\./, '');
 }
@@ -240,13 +262,14 @@ export function detailMarkup(item: TourListItem, withWeather: boolean, homeName:
         <div class="tl-legend">${parts.map((p) => `<span><i style="background:${p.color}"></i>${p.label} ${p.value.toFixed(1)}</span>`).join('')}</div>`
       : '',
     pending: item.isPending
-      ? `<div class="tl-pending-row"><span>Only on this device</span><button type="button" class="tl-btn" data-act="save">Save</button></div>
+      ? `${tour.hut ? ratingMarkup(tour.hut) : ''}
+        <div class="tl-pending-row"><span>Only on this device</span><button type="button" class="tl-btn" data-act="save">Save</button></div>
         <div class="tl-pending-row">
           <button type="button" class="tl-text-btn" data-act="share">No GitHub? Share as proposal</button>
           <button type="button" class="tl-text-btn danger" data-act="delete">${isDeleting ? 'Delete for good?' : 'Delete'}</button>
         </div>`
       : '',
-    more: `${website ? `<a class="tl-link" href="${escapeHtml(website)}" target="_blank" rel="noopener noreferrer">${escapeHtml(hostOf(website))}${LINK_SVG}</a>` : ''}${
+    more: `${tour.way && wayFacts(tour.way).length > 0 ? `<p class="tl-way">Route: ${wayFacts(tour.way).join(' · ')}</p>` : ''}${website ? `<a class="tl-link" href="${escapeHtml(website)}" target="_blank" rel="noopener noreferrer">${escapeHtml(hostOf(website))}${LINK_SVG}</a>` : ''}${
       credit ? `<p class="tl-credit">Photo: ${escapeHtml(credit)}</p>` : ''
     }`,
     foot: '<button type="button" class="tl-primary" data-act="plan">Plan tour</button>',
@@ -313,13 +336,14 @@ const pageMarkup = `
         </div>
       </div>
     </header>
+    <p class="tl-notice" role="alert" hidden></p>
     <div class="tl-scroll">
       <div class="tl-list"></div>
       <div class="tl-empty" hidden><p></p><button type="button" class="tl-btn" data-act="reset-all">Show all</button></div>
     </div>
     <div class="tl-tray" role="group" aria-label="Compare" hidden></div>
   </section>
-  <dialog class="tl-sheet"><div class="tl-sheet-scroll"></div></dialog>`;
+  <dialog class="tl-sheet"><div class="tl-sheet-scroll"></div><p class="tl-notice" role="alert" hidden></p></dialog>`;
 
 const DETAIL_PARTS = ['hero', 'scores', 'facts', 'worth', 'pending', 'more', 'foot'] as const;
 
@@ -380,6 +404,13 @@ export class TourListPanel {
     if (isOpening) this.scroller.scrollTop = this.scrollTop;
   }
 
+  /** Shows one tour of the list. */
+  open(id: string): void {
+    if (!this.itemOf(id) || !this.root.isConnected) return;
+    if (this.sheet) this.dialog.close();
+    this.openSheet({ kind: 'detail', id });
+  }
+
   hide(): void {
     if (!this.root.isConnected) return;
     this.scrollTop = this.scroller.scrollTop;
@@ -416,6 +447,10 @@ export class TourListPanel {
     this.updateList(shown);
     this.updateTray();
     this.updateSheet();
+    for (const el of this.root.querySelectorAll<HTMLElement>('.tl-notice')) {
+      el.hidden = this.view.notice === '';
+      if (el.textContent !== this.view.notice) el.textContent = this.view.notice;
+    }
   }
 
   private updateHeader(shownCount: number): void {
@@ -619,6 +654,14 @@ export class TourListPanel {
         return this.update();
     }
     if (!item) return;
+    const [kind, value] = act.split('-');
+    if (kind === 'food' || kind === 'pano') return this.callbacks.onRateHut(item, { [kind]: Number(value) });
+    if (kind === 'perk') {
+      const perks = item.tour.hut?.perks ?? [];
+      return this.callbacks.onRateHut(item, {
+        perks: perks.includes(value) ? perks.filter((p) => p !== value) : [...perks, value],
+      });
+    }
     switch (act) {
       case 'open':
         return this.openSheet({ kind: 'detail', id: item.tour.id });
