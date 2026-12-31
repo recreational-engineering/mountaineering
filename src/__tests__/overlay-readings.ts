@@ -1,3 +1,6 @@
+// @ts-expect-error The app has no Node.js types
+import { readFileSync } from 'node:fs';
+import { GeoJSONVT } from '@maplibre/geojson-vt';
 import { vi } from 'vitest';
 import { AvalancheService } from '../data/avalanche';
 import { CloudForecastStore } from '../data/cloud-forecast';
@@ -7,9 +10,12 @@ import { drawSlabsTile, padElevations, slabsMeshForTile } from '../data/slabs-ti
 import { renderSlopeTile, SLOPE_MAX_ZOOM } from '../data/slope-field';
 import { loadTerrainWindow, SURFACE_MAX_ZOOM, buildSurfaceDay, surfaceValueAt } from '../data/surface-tile';
 import { SURFACE_LAYERS, SurfaceWeatherStore, type SurfaceLayerId } from '../data/surface-weather';
+import { PlaceStore, type Zone } from '../data/places';
+import { seenSnowAt, SNOW_MAP_MAX_ZOOM, SNOW_TILE_SIZE } from '../data/snow-map';
 import { sliderTimeToUtc, sunPointAt } from '../data/sun';
 import { ShadowTerrainLoader, SUN_MAX_ZOOM, SUN_TILE_SIZE, sunShareOfPixel } from '../data/sun-shadow';
 import type { LayerId, SlabsRegionSummary } from '../types';
+import { recordedSnowMap } from './snow-fixtures';
 import { forecastCheck, readSpots, recordedFiles, spotsAround, terrainAt, type Place } from './overlay-fixtures';
 
 /** The app's data behind all overlays, as it is after a visit to the page. */
@@ -57,6 +63,32 @@ export async function startSession(): Promise<Session> {
     avalanche,
     regions: avalanche.getSlabsRegionSummaries(),
   };
+}
+
+const snowMap = recordedSnowMap();
+
+export const bundled = <T>(name: string) =>
+  JSON.parse(readFileSync(`public/places/${name}.json`, 'utf8')) as T[];
+export const zoneStore = new PlaceStore();
+zoneStore.zones = bundled<Zone>('zones');
+/** The same cutting and simplification as in MapLibre's GeoJSON sources. */
+const zoneTiles = new GeoJSONVT(zoneStore.zoneFeatures(forecastCheck.date) as never, {
+  maxZoom: 18,
+  extent: 8192,
+  buffer: 2048,
+  tolerance: 6,
+});
+
+/** Even-odd rule over all rings, so that holes stay out. */
+function isInShape(rings: Array<Array<[number, number]>>, x: number, y: number): boolean {
+  let inside = false;
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [[xi, yi], [xj, yj]] = [ring[i], ring[j]];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+  }
+  return inside;
 }
 
 /** Width and height of the map in pixels. */
@@ -134,6 +166,22 @@ export const READERS: Record<LayerId, Reader> = {
       const mesh = slabsMeshForTile(s.regions, 'am', z, x, y);
       const tile = mesh && drawSlabsTile(mesh, padElevations(dem), z, x, y, null);
       return (px, py) => (tile ? tile.scores[py * 256 + px] : 0);
+    });
+  },
+  /** 1 snow, 0 bare ground, between them where the ground is hidden. */
+  'satellite-snow': (_, __, zoom, spots) => {
+    const z = Math.min(SNOW_MAP_MAX_ZOOM, zoom);
+    return readSpots(spots, z, SNOW_TILE_SIZE, async (x, y) => {
+      const tile = await snowMap.loadTile(z, x, y);
+      return (px, py) => Number((tile && seenSnowAt(tile, px, py))?.hasSnow ?? 0.5);
+    });
+  },
+  /** Share of the ground in a closed area of any kind, as the map cuts them into tiles. */
+  zones: (_, __, zoom, spots) => {
+    const z = Math.min(18, zoom);
+    return readSpots(spots, z, 512, async (x, y) => {
+      const rings = zoneTiles.getTile(z, x, y)?.features.map((f) => f.geometry as Array<Array<[number, number]>>) ?? [];
+      return (px, py) => Number(rings.some((shape) => isInShape(shape, (px + 0.5) * 16, (py + 0.5) * 16)));
     });
   },
   /** Danger level. The map draws these areas as shapes, which have no zoom steps. */

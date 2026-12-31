@@ -9,12 +9,17 @@ import {
 import { cloudPinValue } from '../data/pin-values';
 import { lngLatToTilePixel, metersPerPixelAtLat } from '../data/dem';
 import { computeSlabs1LR } from '../data/slabs';
+import { isZoneActive } from '../data/places';
 import { deriveSnowQualitySeries } from '../data/snow-quality';
 import { loadTerrainWindow, renderSurfaceTile, windTerrainFactor } from '../data/surface-tile';
 import type { SurfaceLayerId } from '../data/surface-weather';
 import type { LayerId } from '../types';
 import { forecastCheck, mean, PLACES, spotsAround, terrainAt, type Place, type RawCell } from './overlay-fixtures';
-import { bulletins, moveTo, OVERLAYS, readOverlay, startSession, type Session } from './overlay-readings';
+import { recordedSnowMap, snowCheck, type RawImage } from './snow-fixtures';
+import { bulletins, moveTo, OVERLAYS, readOverlay, startSession, zoneStore, type Session } from './overlay-readings';
+import rawZoneData from './fixtures/zones-raw.json';
+
+const rawZones = rawZoneData as unknown as Array<{ tags: Record<string, string | undefined>; polygons: number[][][][] }>;
 
 /**
  * Compares what every overlay draws at five places with untouched source data: the cells of the
@@ -201,6 +206,37 @@ const CHECKS: Record<LayerId, Check> = {
     expect(mean(scores), 'least exposure').toBeGreaterThanOrEqual(mean(least) - 0.02);
     expect(mean(scores), 'highest exposure').toBeLessThanOrEqual(mean(most) + 0.02);
   },
+  'satellite-snow': async (place, _, hour) => {
+    if (hour !== 12) return;
+    const { images } = snowCheck.places.find((p) => p.name === place.name)!;
+    expect(images.length, 'satellite images').toBeGreaterThan(0);
+    const { x, y } = lngLatToTilePixel(place.lng, place.lat, 11, 512);
+    expect(await recordedSnowMap().loadTile(11, x, y), 'tile').not.toBeNull();
+    const drawn = await Promise.all(spotsAround(place, 400).map(([lng, lat]) => recordedSnowMap().at(lng, lat)));
+    // Snow reflects green light and swallows short infrared, whatever ESA's own class says
+    const isSnow = ({ green, swir }: RawImage, i: number) => green[i] > swir[i] * 2.33 && green[i] > 500;
+    const dayOf = (i: number) => (drawn[i] ? Date.parse(drawn[i].date) / 86_400_000 : 0);
+    const spots = drawn.map((_, i) => i);
+    const days = [...new Set(images.map((image) => image.day))];
+    for (const day of days) {
+      const own = spots.filter((i) => dayOf(i) === day);
+      // A drawn pixel is the mean of several raw ones, so single spots at the edge of the snow differ
+      if (own.length < 150) continue;
+      const near = images.filter((image) => image.day === day).map((image) => {
+        const raw = own.map((i) => Number(isSnow(image, i)));
+        const same = own.filter((i, k) => drawn[i]!.hasSnow === Boolean(raw[k])).length / own.length;
+        return { same, off: Math.abs(mean(raw) - mean(own.map((i) => Number(drawn[i]!.hasSnow)))) };
+      });
+      const best = near.reduce((a, b) => (b.same > a.same ? b : a));
+      expect(best.same, `spots with the same answer as the image of day ${day}`).toBeGreaterThan(0.7);
+      expect(best.off, `share of snow compared with the image of day ${day}`).toBeLessThan(0.25);
+    }
+    // An image that shows all of the place replaces older ones, but for the surroundings of clouds
+    const clear = images.find(({ scl }) => scl.every((c) => [4, 5, 7, 11].includes(c)));
+    if (clear) expect(spots.filter((i) => dayOf(i) < clear.day).length / spots.length, 'spots from an older image').toBeLessThan(0.5);
+  },
+  // OpenStreetMap has no closed area at these places. Real ones are compared below
+  zones: async (place) => expect(Math.max(...(await readOverlay('zones', session, place, 14)))).toBe(0),
   'avalanche-official': (place) => {
     const { level, region } = rawBulletin(place);
     const shown = session.avalanche.lookupAtPoint(place.lng, place.lat)!;
@@ -353,4 +389,37 @@ describe.each(PLACES)('Raw data at $name', (place) => {
       await CHECKS[id](place, place.checks.find((c) => c.hour === hour)!.cells, hour);
     }
   }, 20_000);
+});
+
+describe('Closed areas compared with untouched OpenStreetMap areas', () => {
+  /** What the tags of each area say, read by a person. */
+  const RULES: Record<string, Array<[date: string, rule: string | undefined]>> = {
+    'Gebietsverbot und Wegegebot': [['2026-12-01', 'closed'], ['2027-05-31', 'closed'], ['2027-06-01', 'paths']],
+    'Krün-West': [['2026-12-14', undefined], ['2026-12-15', 'closed'], ['2027-04-15', 'closed'], ['2027-04-16', undefined]],
+    'Wald-Wild-Schongebiet': [['2027-01-15', 'avoid'], ['2027-07-15', undefined]],
+    'Schutzzone Gams/Steinbock': [['2026-11-30', undefined], ['2026-12-31', 'avoid'], ['2027-04-15', 'avoid'], ['2027-04-16', undefined]],
+  };
+  const isInside = ([outer]: number[][][], lng: number, lat: number) => {
+    // Angles that the outline covers around the spot: a full turn inside, none outside
+    let turn = 0;
+    for (let i = 1; i < outer.length; i++) {
+      const [a, b] = [outer[i - 1], outer[i]].map(([x, y]) => Math.atan2(y - lat, (x - lng) * 0.68));
+      turn += ((b - a + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+    }
+    return Math.abs(turn) > Math.PI;
+  };
+
+  it.each(rawZones.map((zone) => [zone.tags.name ?? zone.tags.protection_title, zone.polygons] as const))('%s', (name, polygons) => {
+    const xs = polygons.flatMap(([outer]) => outer.map((p) => p[0]));
+    const ys = polygons.flatMap(([outer]) => outer.map((p) => p[1]));
+    const [w, e, s, n] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const spots = Array.from({ length: 900 }, (_, i) => [w + ((e - w) * ((i % 30) + 0.5)) / 30, s + ((n - s) * (Math.floor(i / 30) + 0.5)) / 30]);
+    const inside = spots.map(([lng, lat]) => polygons.some((polygon) => isInside(polygon, lng, lat)));
+    const all = zoneStore.zones.filter((z) => (z.name ?? '') === name);
+    const own = new Set(all.filter((z) => z.polygons[0][0].some(([x, y]) => x >= w - 1e-4 && x <= e + 1e-4 && y >= s - 1e-4 && y <= n + 1e-4)));
+    const drawn = spots.map(([lng, lat]) => zoneStore.zonesAt(lng, lat).filter((z) => own.has(z)));
+    expect(inside.filter((v, i) => v === drawn[i].length > 0).length / spots.length).toBeGreaterThan(0.98);
+    const zones = drawn[inside.indexOf(true)];
+    for (const [day, rule] of RULES[name!]) expect(zones.find((zone) => isZoneActive(zone, day))?.rule, day).toBe(rule);
+  });
 });

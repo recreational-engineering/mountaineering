@@ -1,3 +1,6 @@
+import type { Hut, Zone } from './data/places';
+import type { SeenSnow } from './data/snow-map';
+
 export type SeasonMode = 'winter' | 'summer';
 
 export type AppMode = 'location' | 'tour';
@@ -16,7 +19,9 @@ export type LayerId =
   | 'snow-height'
   | 'snow-quality'
   | 'new-snow-24'
-  | 'new-snow-72';
+  | 'new-snow-72'
+  | 'zones'
+  | 'satellite-snow';
 
 export type WeatherLayerId =
   | 'cloud'
@@ -431,6 +436,13 @@ export interface PointInspection {
   day?: WeatherPointSample[];
   /** Minutes with sun in each hour of the selected day past the mountains around, for a clear sky. */
   sunMinutes?: number[];
+  /** Closed areas around the place. */
+  zones?: Zone[];
+  /** The strictest one that holds on the selected day. */
+  zoneNow?: Zone;
+  hut?: Hut | null;
+  /** What the newest clear satellite image shows. Undefined while loading, null if it is hidden. */
+  seenSnow?: SeenSnow | null;
   avalanche: AvalancheRegionData | null;
   slabs: SlabsBreakdown | null;
   weatherLoading: boolean;

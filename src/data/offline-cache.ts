@@ -28,6 +28,7 @@ import {
 } from './offline-store';
 import { driveFileUrl } from '../tour/drive-time';
 import { trailTileUrls } from '../tour/trail-network';
+import { SNOW_MAP_MAX_ZOOM, SNOW_MAP_MIN_ZOOM, snowMap } from './snow-map';
 import { BUNDLED_MAX_ZOOM, BUNDLED_MIN_ZOOM, bundledTileUrls, saveBundledTile } from './bundled-tiles';
 
 export const MAX_OFFLINE_TILES = 120;
@@ -386,7 +387,10 @@ export async function downloadOfflinePack(opts: {
         ...trailTileUrls([west - TRAIL_MARGIN_DEG, south - TRAIL_MARGIN_DEG, east + TRAIL_MARGIN_DEG, north + TRAIL_MARGIN_DEG]),
         driveFileUrl(),
       ];
-  const total = plan.tiles.length + bundled.length;
+  const snow = await snowMap.downloads(
+    computeTileListForBbox(plan.bbox, Array.from({ length: SNOW_MAP_MAX_ZOOM - SNOW_MAP_MIN_ZOOM + 1 }, (_, i) => SNOW_MAP_MIN_ZOOM + i), 2000)
+  );
+  const total = plan.tiles.length + bundled.length + snow.length;
   let done = 0;
   let cached = 0;
   let bytesDownloaded = 0;
@@ -419,6 +423,7 @@ export async function downloadOfflinePack(opts: {
       return res.data.byteLength;
     }),
     ...bundled.map((url) => () => saveBundledTile(url)),
+    ...snow,
   ];
 
   /** Runs a few downloads at a time and returns those that failed. */

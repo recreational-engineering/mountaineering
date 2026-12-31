@@ -1,8 +1,9 @@
-import { EAWS_DANGER_SCALE, LAYER_LEGENDS, slopeAngleToHex, slopeSteepnessLabel } from '../config/scales';
+import { EAWS_DANGER_SCALE, LAYER_LEGENDS, slopeAngleToHex, slopeSteepnessLabel, ZONE_COLORS } from '../config/scales';
 import { formatShortDay } from '../config/alps';
 import { bulletinDay } from '../data/avalanche';
 import { aspectDegToCardinal } from '../data/dem';
-import type { PinValue } from '../data/pin-values';
+import { ZONE_RULE_TEXT, zonePeriodText, type Hut, type Zone } from '../data/places';
+import { seenSnowPinValue, type PinValue } from '../data/pin-values';
 import type { AvalancheRegionData, LayerId, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
 import { escapeHtml, sanitizeHttpUrl } from '../utils/html';
 import { buildDayChartHtml } from './day-chart';
@@ -127,6 +128,46 @@ function renderSlabsSection(slabs: SlabsBreakdown | null): string {
   `;
 }
 
+function renderZones(zones: Zone[]): string {
+  if (zones.length === 0) return '';
+  return `
+    <div class="panel-section" id="inspector-zones">
+      <p class="section-label">Closed areas</p>
+      ${zones
+        .map((zone) => {
+          const url = sanitizeHttpUrl(zone.website);
+          return `
+        <div class="kv-row zone-row" style="border-color:${ZONE_COLORS[zone.rule]}">
+          <span>${escapeHtml(zone.name ?? 'Protected area')}</span>
+          <span>${ZONE_RULE_TEXT[zone.rule]} · ${zonePeriodText(zone)}${url ? ` · <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">Rules ↗</a>` : ''}</span>
+          ${zone.note ? `<p class="note">${escapeHtml(zone.note)}</p>` : ''}
+        </div>`;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function renderHut(hut: Hut | null | undefined): string {
+  if (!hut) return '';
+  const winter = hut.winterRoom === 'no' ? 'None' : hut.winterBeds ? `${hut.winterBeds} beds` : hut.winterRoom ? 'Yes' : 'Not known';
+  const row = (label: string, value: string) => `<div class="kv-row"><span>${label}</span><span>${value}</span></div>`;
+  const url = sanitizeHttpUrl(hut.website);
+  const phone = hut.phone?.replace(/[^+\d]/g, '');
+  return `
+    <div class="panel-section" id="inspector-hut">
+      <p class="section-label">${hut.kind === 'hut' ? 'Hut' : 'Shelter'} · ${escapeHtml(hut.name)}</p>
+      <div class="kv-grid">
+        ${row('Open', escapeHtml(hut.hours ?? 'Not known'))}
+        ${row('Winter room', winter)}
+        ${hut.beds ? row('Beds', String(hut.beds)) : ''}
+        ${phone ? row('Phone', `<a href="tel:${phone}" class="ext-link">${escapeHtml(hut.phone!)}</a>`) : ''}
+      </div>
+      ${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">Website ↗</a>` : ''}
+    </div>
+  `;
+}
+
 function renderOfficialBulletin(avy: AvalancheRegionData | null): string {
   if (!avy) {
     return `
@@ -246,6 +287,7 @@ export function buildCompactInspectorHtml(
         <button type="button" class="inspector-compact-trigger" id="inspector-expand-btn" aria-expanded="false" aria-label="Expand details for ${escapeHtml(title)}">
           <div class="inspector-compact-title-row">
             <span class="inspector-compact-title">${escapeHtml(title)}</span>
+            ${data.zoneNow ? `<span class="inspector-compact-badge" id="inspector-zone-badge" style="background:${ZONE_COLORS[data.zoneNow.rule]};color:#0b0c0d">${ZONE_RULE_TEXT[data.zoneNow.rule]}</span>` : ''}
             ${avyBadgeHtml}
             <span class="inspector-compact-hint">${CHEVRON_DOWN_SVG}</span>
           </div>
@@ -317,6 +359,8 @@ export function buildExpandedInspectorHtml(
             </div>
           </div>
 
+          ${renderHut(data.hut)}
+          ${renderZones(data.zones ?? [])}
           <div class="panel-section">
             <p class="section-label">Conditions</p>
             ${data.day || data.sunMinutes ? buildDayChartHtml(data.day ?? [], weather ? Number(weather.time.slice(11, 13)) : -1, data.sunMinutes) : ''}
@@ -337,6 +381,7 @@ export function buildExpandedInspectorHtml(
                   ${forecastRow('snow-quality', 'Snow quality', `${Math.round(weather.snowQuality)}/100 ${escapeHtml(weather.snowQualityLabel)}`)}
                   ${forecastRow('new-snow-24', 'New snow 24 h', `${weather.freshSnow24hCm.toFixed(0)} cm`)}
                   ${forecastRow('new-snow-72', 'New snow 72 h', `${weather.freshSnow72hCm.toFixed(0)} cm`)}
+                  ${data.seenSnow ? forecastRow('satellite-snow', 'Seen by satellite', escapeHtml(seenSnowPinValue(data.seenSnow).text)) : ''}
                   <div class="kv-row"><span>Snow age</span><span>${Math.round(weather.snowAgeHours)} h</span></div>
                 `
                     : ''

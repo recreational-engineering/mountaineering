@@ -1,4 +1,4 @@
-import { ALWAYS_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
+import { ACCESS_LAYERS, ALWAYS_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
 import type { BasemapId, LayerId, LayerState, SeasonMode } from '../types';
 import type { UserLocationState } from '../platform/user-location';
 import { escapeHtml } from '../utils/html';
@@ -28,6 +28,8 @@ const LAYER_LABELS: Record<LayerId, string> = {
   'snow-quality': 'Snow Quality',
   'new-snow-24': 'New Snow 24 h',
   'new-snow-72': 'New Snow 72 h',
+  zones: 'Closed Areas',
+  'satellite-snow': 'Satellite Snow',
 };
 
 function statusTextOf(st: LayerState): string {
@@ -135,8 +137,8 @@ export class LayerCard {
 
   private getVisibleIds(): LayerId[] {
     return this.season === 'winter'
-      ? [...ALWAYS_LAYERS, ...WINTER_ONLY_LAYERS]
-      : [...ALWAYS_LAYERS];
+      ? [...ALWAYS_LAYERS, ...WINTER_ONLY_LAYERS, ...ACCESS_LAYERS]
+      : [...ALWAYS_LAYERS, ...ACCESS_LAYERS];
   }
 
   private render(): void {
@@ -257,6 +259,7 @@ export class LayerCard {
           </div>
           ${renderGroup('Weather', ALWAYS_LAYERS)}
           ${this.season === 'winter' ? renderGroup('Winter', WINTER_ONLY_LAYERS) : ''}
+          ${renderGroup('Access', ACCESS_LAYERS)}
         </div>
       </aside>
     `;
