@@ -43,7 +43,7 @@ import {
   seenSnowPinValue,
   zonesPinValue,
 } from './data/pin-values';
-import { isZoneActive, PlaceStore } from './data/places';
+import { PlaceStore } from './data/places';
 import { snowMap } from './data/snow-map';
 import { forecastAtReading, stationStore } from './data/stations';
 import { evaluateSlabsPoint } from './data/slabs';
@@ -727,7 +727,6 @@ function bootstrap(): void {
     const { lng, lat, elevation } = inspection.dem;
     inspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, elevation);
     inspection.day = weatherService.pointDayAt(lng, lat, selectedDate, elevation);
-    inspection.zoneNow = inspection.zones?.find((zone) => isZoneActive(zone, selectedDate));
     setPinStation(inspection);
     inspection.sunMinutes = sunPoint?.minutesOfDay(selectedDate) ?? undefined;
   };
@@ -792,7 +791,6 @@ function bootstrap(): void {
     const { lng, lat } = inspection.dem;
     inspection.zones = places.zonesAt(lng, lat);
     inspection.hut = places.hutNear(lng, lat, inspection.category === 'hut' ? 150 : 30);
-    inspection.zoneNow = inspection.zones.find((zone) => isZoneActive(zone, selectedDate));
     return inspection.zones.length > 0 || inspection.hut !== null;
   };
 

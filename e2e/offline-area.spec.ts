@@ -347,7 +347,7 @@ test('shows a hut and the closed area around it without internet', async () => {
   const { width, height } = page.viewportSize()!;
   const card = page.locator('#point-inspector');
   await tapUntil(width / 2, height / 2, 'Testhütte');
-  await expect(page.locator('#inspector-zone-badge')).toHaveText('Closed');
+  await expect(page.locator('#pin-value-zones strong')).toHaveText('Closed');
   await page.locator('#inspector-expand-btn').click();
   await expect(page.locator('#inspector-hut')).toContainText(/Jun-Oct.*8 beds/s);
   await expect(page.locator('#inspector-zones')).toContainText(/Ruhezone.*Naturschutzgebiet Test\s*Nature reserve/s);

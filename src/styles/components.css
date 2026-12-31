@@ -913,15 +913,6 @@ input[type='range']::-moz-range-thumb {
   text-overflow: ellipsis;
 }
 
-.inspector-compact-badge {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 3px 5px;
-  border-radius: var(--radius-sm);
-}
-
 .inspector-compact-hint {
   flex-shrink: 0;
   margin-left: auto;
