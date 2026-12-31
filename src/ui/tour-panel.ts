@@ -14,9 +14,7 @@ import type {
   SeasonMode,
   TourAttribute,
   TourGoal,
-  TourGroup,
   TourProfilePoint,
-  TourScore,
   TourWay,
   TourWaypoint,
 } from '../types';
@@ -25,8 +23,8 @@ import { PROGRESS_MARKUP, replacePanel, showProgress } from './panel-markup';
 
 export interface TourPanelCallbacks {
   onClose: () => void;
-  onToggleFilter: (attr: TourAttribute) => void;
-  onSelectTour: (tour: SavedTour) => void;
+  /** Shows the list, or one tour of it. */
+  onOpenList: (tourId?: string) => void;
   onDeleteTour: (tourId: string) => void;
   onImportGpxFile: (xml: string, filename: string) => void;
   onExportTourGpx: (tour: SavedTour) => void;
@@ -113,17 +111,22 @@ function buildMiniProfileSvg(profile: TourProfilePoint[], atM: number | null = n
   `;
 }
 
-const GRADE_CLASS: Record<TourScore['grade'], string> = { 'Best fit': 'best', OK: 'ok', Weak: 'weak', Poor: 'poor' };
-
 const CLOSE_SVG =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>';
 
-/** What the panel shows of a saved tour. */
+const EMPTY_MARKUP = `
+  <div class="panel-section">
+    <button type="button" class="btn primary" id="tour-open-list-btn">Choose a tour</button>
+    <button type="button" class="btn" id="tour-own-route-btn">Plan an own route</button>
+  </div>`;
+
+/** What the panel shows of the chosen tour. */
 export interface TourEntry {
   tour: SavedTour;
-  /** Null until the tour is rated. */
-  evaluation: TourScore | null;
   driveMinutes: number | null;
+  /** Not on GitHub yet. */
+  canSave: boolean;
+  canDelete: boolean;
 }
 
 /** What the panel shows while a tour is walked. */
@@ -207,19 +210,6 @@ function toProfile(waypoints: TourWaypoint[]): TourProfilePoint[] {
 }
 
 const facts = (...parts: Array<string | null | false>) => parts.filter(Boolean).join(' · ');
-
-const clock = (hour: number) => {
-  const minutes = Math.round(hour * 12) * 5;
-  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-};
-
-function scoreMarkup(evaluation: TourScore | null): string {
-  if (!evaluation) return '<span class="tour-score-badge" aria-label="Rating…">…</span>';
-  const { score, grade, group } = evaluation;
-  return group === 'No forecast'
-    ? '<span class="tour-score-badge">–</span>'
-    : `<span class="tour-score-badge ${GRADE_CLASS[grade]}" title="${grade}">${score}</span>`;
-}
 
 /** What to know about a way before taking it. */
 function warningMarkup(way: TourWay | undefined, isSki: boolean): string {
@@ -352,34 +342,25 @@ export class TourPanel {
       ${mode === 'goal' ? this.goalMarkup(builder, season) : this.tapMarkup(builder, season)}`;
   }
 
-  private cardMarkup({ tour, evaluation, driveMinutes }: TourEntry, isSelected: boolean, isOffline: boolean, season: SeasonMode): string {
-    const stats = computeTourStats(tour.waypoints, [], { route: tour.route, isSki: isSkiTour(tour, season) });
-    const window = evaluation?.window;
+  private cardMarkup({ tour, driveMinutes }: TourEntry, isOffline: boolean): string {
     return `
-      <div class="tour-card${isSelected ? ' selected' : ''}" data-tour-id="${escapeHtml(tour.id)}">
-        <div class="row">
-          <span class="tour-name truncate">${escapeHtml(tour.name)}</span>
-          ${scoreMarkup(evaluation)}
-        </div>
-        <div class="note truncate">${escapeHtml(facts(tour.region ?? null, tour.attributes.join(', '), isOffline && 'offline'))}</div>
-        <div class="note">${facts(
-          driveMinutes !== null && `Drive ${formatDrive(driveMinutes)}`,
-          `+${stats.totalAscentM} m`,
-          window ? `${clock(window.startHour)}–${clock(window.endHour)}` : formatDrive(stats.estimatedMinutes)
+      <div class="panel-section" data-tour-id="${escapeHtml(tour.id)}">
+        <span class="tour-name">${escapeHtml(tour.name)}</span>
+        <div class="note truncate">${escapeHtml(
+          facts(
+            tour.region ?? tour.route?.start.name ?? null,
+            tour.attributes.join(', '),
+            driveMinutes !== null && `Drive ${formatDrive(driveMinutes)}`,
+            isOffline && 'offline'
+          )
         )}</div>
-        ${
-          evaluation && evaluation.chips.length > 0
-            ? `<div class="tour-reasons">${evaluation.chips.map((c) => `<span class="${c.tone}">${escapeHtml(c.text)}</span>`).join('')}</div>`
-            : ''
-        }
       </div>`;
   }
 
   render(opts: {
     season: SeasonMode;
-    entries: TourEntry[];
-    activeFilters: TourAttribute[];
-    selectedTourId: string | null;
+    /** The tour that was chosen in the list. */
+    entry: TourEntry | null;
     selectedProfile: TourProfilePoint[];
     builder: TourBuilder;
     /** While the selected tour is walked. */
@@ -389,13 +370,13 @@ export class TourPanel {
     offlineStatus?: string;
     notice?: string;
   }): void {
-    const { season, entries, activeFilters, selectedTourId, selectedProfile, builder } = opts;
+    const { season, entry, selectedProfile, builder } = opts;
     const { offlinePacks, offlineProgress, offlineStatus, notice, navigation } = opts;
     const isAdding = builder.mode !== 'off';
     const packOf = (tour: SavedTour) =>
       offlinePacks.find((p) => p.tourId === tour.id || p.id === `tour-${tour.id}`) ?? null;
 
-    const selected = isAdding ? undefined : entries.find((r) => r.tour.id === selectedTourId);
+    const selected = (!isAdding && entry) || undefined;
     const selectedPack = selected ? packOf(selected.tour) : null;
     const isDownloading =
       selected !== undefined &&
@@ -403,7 +384,7 @@ export class TourPanel {
       offlineProgress.phase !== 'done' &&
       offlineProgress.packId === `tour-${selected.tour.id}`;
 
-    const detailMarkup = ({ tour, evaluation }: TourEntry) => {
+    const detailMarkup = ({ tour, canSave, canDelete }: TourEntry) => {
       const stats = computeTourStats(tour.waypoints, [], { route: tour.route, isSki: isSkiTour(tour, season) });
       return `
         <div class="panel-section">
@@ -411,7 +392,7 @@ export class TourPanel {
             `${stats.totalDistanceKm.toFixed(1)} km`,
             `+${stats.totalAscentM} m`,
             `Max ${stats.maxElevationM} m`,
-            formatDrive(evaluation?.durationMin || stats.estimatedMinutes)
+            formatDrive(stats.estimatedMinutes)
           )}</div>
           ${warningMarkup(tour.route ?? tour.way, isSkiTour(tour, season))}
           ${buildMiniProfileSvg(selectedProfile)}
@@ -425,7 +406,8 @@ export class TourPanel {
             <button type="button" class="btn" id="tour-export-gpx-btn">Export GPX</button>
             <button type="button" class="btn" id="tour-cache-offline-btn" ${isDownloading ? 'disabled' : ''}>${isDownloading ? 'Downloading…' : selectedPack ? 'Update offline map' : 'Download offline map'}</button>
             ${selectedPack ? `<button type="button" class="btn danger" id="tour-delete-offline-btn" ${isDownloading ? 'disabled' : ''}>Remove offline map</button>` : ''}
-            <button type="button" class="btn danger" id="tour-delete-btn">Delete</button>
+            ${canSave ? '<button type="button" class="btn" id="tour-share-btn">Save for everybody</button>' : ''}
+            ${canDelete ? '<button type="button" class="btn danger" id="tour-delete-btn">Delete</button>' : ''}
           </div>
           ${
             isDownloading
@@ -435,20 +417,6 @@ export class TourPanel {
                 : ''
           }
         </div>`;
-    };
-
-    const listMarkup = () => {
-      if (entries.length === 0) return '<div class="search-empty">No tours yet</div>';
-      let group: TourGroup = 'Rated';
-      return entries
-        .map((entry) => {
-          const next = entry.evaluation?.group ?? group;
-          const heading = next === group ? '' : `<p class="section-label tour-group">${next}</p>`;
-          group = next;
-          const isSelected = entry === selected;
-          return heading + this.cardMarkup(entry, isSelected, packOf(entry.tour) !== null, season) + (isSelected ? detailMarkup(entry) : '');
-        })
-        .join('');
     };
 
     if (navigation && selected) {
@@ -480,16 +448,16 @@ export class TourPanel {
     }
 
     const html = `
-      <aside class="glass-card drawer-panel${isAdding ? ' adding' : ''}" id="tour-panel" aria-label="Tours">
+      <aside class="glass-card drawer-panel${isAdding ? ' adding' : ''}" id="tour-panel" aria-label="Planner">
         <div class="panel-header">
-          <h2 class="panel-title">${isAdding ? 'Add tour' : 'Tours'}</h2>
+          <h2 class="panel-title">${isAdding ? 'New route' : 'Planner'}</h2>
           <div class="panel-actions">
             ${
               isAdding
                 ? '<button type="button" class="btn" id="tour-add-cancel-btn">Cancel</button>'
                 : `<button type="button" class="btn" id="tour-import-gpx-btn" title="Import GPX">GPX</button>
                    <input type="file" id="tour-gpx-file-input" accept=".gpx,application/gpx+xml,application/xml,text/xml" class="hidden" />
-                   <button type="button" class="btn primary" id="tour-new-btn">Add tour</button>`
+                   <button type="button" class="btn primary" id="tour-new-btn">New route</button>`
             }
             <button type="button" class="icon-btn" id="tour-panel-close" aria-label="Close tour panel">${CLOSE_SVG}</button>
           </div>
@@ -499,16 +467,8 @@ export class TourPanel {
           ${
             isAdding
               ? this.addMarkup(builder, season)
-              : `<div class="panel-section">
-                  <div class="attr-filter-row" role="group" aria-label="Tour attribute filters">
-                    ${ALL_TOUR_ATTRIBUTES.map(
-                      (a) =>
-                        `<button type="button" class="attr-chip${activeFilters.includes(a) ? ' active' : ''}" id="tour-filter-${a}" data-filter-attr="${a}">${a}</button>`
-                    ).join('')}
-                  </div>
-                  ${notice ? `<p class="note warn" role="status">${escapeHtml(notice)}</p>` : ''}
-                </div>
-                <div class="tour-list">${listMarkup()}</div>`
+              : `${notice ? `<div class="panel-section"><p class="note warn" role="status">${escapeHtml(notice)}</p></div>` : ''}
+                ${selected ? this.cardMarkup(selected, selectedPack !== null) + detailMarkup(selected) : EMPTY_MARKUP}`
           }
         </div>
       </aside>
@@ -523,7 +483,7 @@ export class TourPanel {
 
     this.onClick('#tour-panel-close', () => this.callbacks.onClose());
     if (isAdding) this.bindAdding(builder);
-    else this.bindList(entries, selected?.tour, selectedPack);
+    else this.bindChosen(selected?.tour, selectedPack);
   }
 
   private onClick(selector: string, run: () => void): void {
@@ -536,7 +496,7 @@ export class TourPanel {
     }
   }
 
-  private bindList(entries: TourEntry[], selected: SavedTour | undefined, pack: OfflineMapPack | null): void {
+  private bindChosen(selected: SavedTour | undefined, pack: OfflineMapPack | null): void {
     const { callbacks } = this;
     const gpxInput = this.container.querySelector<HTMLInputElement>('#tour-gpx-file-input')!;
     this.onClick('#tour-import-gpx-btn', () => gpxInput.click());
@@ -552,16 +512,18 @@ export class TourPanel {
       this.draftAttrs.clear();
       callbacks.onStartAdding('goal');
     });
-    this.onEach('[data-filter-attr]', (el) => callbacks.onToggleFilter(el.dataset.filterAttr as TourAttribute));
-    this.onEach('[data-tour-id]', (el) => {
-      const found = entries.find((r) => r.tour.id === el.dataset.tourId);
-      if (found) callbacks.onSelectTour(found.tour);
+    this.onClick('#tour-open-list-btn', () => callbacks.onOpenList());
+    this.onClick('#tour-own-route-btn', () => {
+      this.draftName = '';
+      this.draftAttrs.clear();
+      callbacks.onStartAdding('tap');
     });
     if (!selected) return;
     this.onClick('#tour-navigate-btn', () => callbacks.onStartNavigation(selected));
     this.onClick('#tour-export-gpx-btn', () => callbacks.onExportTourGpx(selected));
     this.onClick('#tour-cache-offline-btn', () => callbacks.onDownloadTourOffline(selected));
     if (pack) this.onClick('#tour-delete-offline-btn', () => callbacks.onDeleteTourOffline(pack.id));
+    this.onClick('#tour-share-btn', () => callbacks.onOpenList(selected.id));
     this.onClick('#tour-delete-btn', () => callbacks.onDeleteTour(selected.id));
   }
 

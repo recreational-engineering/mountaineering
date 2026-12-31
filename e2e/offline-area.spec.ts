@@ -1,3 +1,6 @@
+import catalog from '../public/huts/catalog.json' with { type: 'json' };
+import type { CatalogTour } from '../src/tour/catalog';
+import { encodeTour } from '../src/tour/tour-code';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -290,8 +293,8 @@ test('changes hour and day, searches and shows tours without internet', async ()
   await expect(page.locator('#unified-search-results')).toContainText('Zugspitze');
   await page.locator('#unified-search-close').click();
 
-  await page.locator('#tool-tour-btn').click();
-  await expect(page.locator('#tour-panel [data-tour-id]').first()).toBeVisible();
+  await page.locator('#tool-list-btn').click();
+  await expect(page.locator('.tl-card').first()).toBeVisible();
 });
 
 test('adds a tour by its goal and rates it without internet', async () => {
@@ -304,16 +307,77 @@ test('adds a tour by its goal and rates it without internet', async () => {
   await expect(route).toContainText(/Drive 1 h \d+/);
   await expect(route).toContainText(/\+\d+ m/);
   await page.locator('#tour-add-btn').click();
-  const card = page.locator('#tour-panel .tour-card.selected');
-  await expect(card).toContainText('Pfeishütte');
-  await expect(card.locator('.tour-score-badge')).not.toHaveText('…', { timeout: 20_000 });
+  await expect(page.locator('#tour-panel [data-tour-id]')).toContainText('Pfeishütte');
+
+  await page.locator('#tool-list-btn').click();
+  const card = page.locator('.tl-card[data-id^=tour-]');
+  await expect(card).toContainText('Only on this device');
+  await expect(card.locator('.tl-score', { hasText: 'Weather' }).locator('b')).toHaveText(/^\d+$/, { timeout: 40_000 });
+
+  await card.locator('[data-act=open]').click();
+  const sheet = page.locator('.tl-sheet');
+  await sheet.locator('[data-act=pano-3]').click();
+  await sheet.locator('[data-act=food-2]').click();
+  await expect(sheet.locator('.tl-score', { hasText: 'Cost Benefit' }).locator('b')).toHaveText(/^\d+\.\d$/);
+  await page.evaluate(() => {
+    window.open = (url) => {
+      document.body.dataset.opened = String(url);
+      return null;
+    };
+  });
+  await sheet.locator('[data-act=save]').click();
+  await expect(page.locator('body')).toHaveAttribute('data-opened', /^https:\/\/github\.com\/.+\/issues\/new\?title=Hut/);
+  await page.screenshot({ path: test.info().outputPath('own-hut.png') });
+  await sheet.locator('[data-act=close]').click();
 
   await page.locator('#tool-settings-btn').click();
   await page.locator('#settings-home-input').fill('Innsbruck');
   await page.locator('#settings-home-results button').first().click();
   await expect(page.locator('#settings-home-name')).toHaveText('Innsbruck');
-  await page.locator('#tool-tour-btn').click();
-  await expect(card).toContainText(/Drive \d+ min/);
+  await page.locator('#tool-list-btn').click();
+  await expect(card).toContainText(/Drive\s*\d+ min/);
+});
+
+test('lists the huts, filters and compares them, and plans one without internet', async () => {
+  await open(12);
+  await page.locator('#tool-list-btn').click();
+  const cards = page.locator('.tl-card');
+  await page.locator('[data-chip=hut]').click();
+  await expect.poll(() => cards.count()).toBeGreaterThan(35);
+  await page.locator('[data-act=weather]').click();
+  await expect(page.locator('.tl-day')).toBeHidden();
+  await expect(cards.first()).toContainText('Seethalerhütte');
+  await expect(cards.first()).toContainText('31.3');
+
+  await page.screenshot({ path: test.info().outputPath('list.png') });
+  await page.locator('[data-act=filter]').click();
+  await page.locator('[data-limit=minBenefit]').evaluate((el: HTMLInputElement) => {
+    el.value = '5';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect.poll(() => cards.count()).toBeLessThan(12);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.locator('[data-act=filter]').click();
+  await cards.nth(0).locator('[data-act=pick]').click();
+  await cards.nth(1).locator('[data-act=pick]').click();
+  await page.locator('.tl-tray [data-act=compare]').click();
+  await expect(page.locator('.tl-compare-body')).toContainText('Cost Benefit');
+  await page.locator('.tl-sheet [data-act=close]').click();
+
+  await cards.filter({ hasText: 'Olpererhütte' }).locator('[data-act=open]').click();
+  await expect(page.locator('.tl-sheet')).toContainText('View');
+  await page.locator('.tl-sheet [data-act=plan]').click();
+  await expect(page.locator('#tour-panel [data-tour-id]')).toContainText('Olpererhütte');
+  await expect(page.locator('#tour-navigate-btn')).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('planner.png') });
+
+  const known = (catalog.tours as unknown as CatalogTour[]).find((t) => t.id === 'olpererhuette')!;
+  const changed = { ...known, line: undefined, hut: { ...known.hut!, food: 3 } };
+  await page.evaluate((hash) => (location.hash = hash), `tour=${encodeTour(JSON.parse(JSON.stringify(changed)))}`);
+  await expect(page.locator('.tl-sheet .tl-notice')).toContainText('Changed by the link: Food: 3 of 3');
+  await expect(page.locator('.tl-sheet .tl-notice')).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: test.info().outputPath('link.png') });
 });
 
 test('plans a route over own points and shows the own place on it without internet', async () => {
@@ -331,7 +395,7 @@ test('plans a route over own points and shows the own place on it without intern
   await page.locator('#tour-goal-results button').first().click();
   await expect(panel.locator('.route-points li')).toHaveCount(2);
   await page.locator('#tour-add-btn').click();
-  await expect(panel.locator('.tour-card.selected')).toContainText('Pfeishütte');
+  await expect(panel.locator('[data-tour-id]')).toContainText('Pfeishütte');
 
   await page.locator('#tour-navigate-btn').click();
   await expect(page.locator('#nav-altitude')).toHaveText(/\d+ m/);

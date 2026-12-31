@@ -2,6 +2,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import './styles/tokens.css';
 import './styles/layout.css';
 import './styles/components.css';
+import './styles/tour-list.css';
 
 import {
   ALPS_WEATHER_BBOX,
@@ -50,6 +51,7 @@ import { evaluateSlabsPoint } from './data/slabs';
 import { SLOPE_MAX_ZOOM } from './data/slope-field';
 import {
   addFavorite,
+  DEFAULT_SETTINGS,
   deleteTour,
   isFavorite,
   loadFavorites,
@@ -84,8 +86,14 @@ import { preventPageZoom } from './platform/page-zoom';
 import { searchGoals } from './data/goal-search';
 import { searchHomePlaces } from './data/home-search';
 import { DriveTimes } from './tour/drive-time';
-import { filterToursByAttributes, TourRanker, type RankedTour } from './tour/ranking';
-import { isOutAndBack, isSkiTour, setPace } from './tour/planner';
+import { TourRanker, type RankedTour } from './tour/ranking';
+import { computeTourStats, isOutAndBack, isSkiTour, setPace } from './tour/planner';
+import type { CatalogTour } from './tour/catalog';
+import { loadListState, oneWayKm, saveListState, TourBook, type BookEntry } from './tour/tour-book';
+import { issueUrl, proposalLink, tourFromLink } from './tour/shared-tours';
+import { describeTour, encodeTour } from './tour/tour-code';
+import { DEFAULT_TOUR_LIST_STATE, visibleTours, type TourListItem, type TourListState } from './tour/tour-list';
+import { TourListPanel } from './ui/tour-list-panel';
 import { loadNavigation, RouteNavigator, saveNavigation } from './tour/navigation';
 import { TourBuilder } from './tour/tour-builder';
 import { TrailNetwork } from './tour/trail-network';
@@ -102,7 +110,7 @@ import type {
   PointInspection,
   SavedTour,
   SeasonMode,
-  TourAttribute,
+  TourGroup,
   TourProfilePoint,
   TourGoal,
   TourWaypoint,
@@ -160,7 +168,8 @@ function bootstrap(): void {
 
   const settings: AppSettings = loadSettings();
   setPace(settings.pace);
-  const urlState = readUrlState();
+  const linkedTour = tourFromLink(location.hash);
+  const urlState = linkedTour ? {} : readUrlState();
   if (Object.keys(urlState).length === 0) {
     const { season: lastSeason, layers: lastLayers, ...lastView } = readLastView();
     Object.assign(urlState, lastView);
@@ -168,7 +177,7 @@ function bootstrap(): void {
     if (lastSeason === (settings.seasonOverride ?? getDefaultSeason())) urlState.layers = lastLayers;
   }
   let season: SeasonMode = urlState.season ?? settings.seasonOverride ?? getDefaultSeason();
-  let mode: AppMode = urlState.mode ?? 'location';
+  let mode: AppMode = linkedTour ? 'list' : (urlState.mode ?? 'location');
   let settingsOpen = false;
   let basemap: BasemapId = urlState.basemap ?? 'topo';
   if (urlState.is3D !== undefined) settings.is3D = urlState.is3D;
@@ -239,7 +248,10 @@ function bootstrap(): void {
   let surfacePoint: SurfacePoint | null = null;
   let sunPoint: SunPointReader | null = null;
   let shownClouds: CloudField | null = null;
-  let tourFilters: TourAttribute[] = [];
+  const tourBook = new TourBook();
+  let listState: TourListState = loadListState({ ...DEFAULT_TOUR_LIST_STATE });
+  /** What went wrong in the list. */
+  let listNotice = '';
   let selectedTourId: string | null = null;
   let selectedTourProfile: TourProfilePoint[] = [];
   let ranking: { key: string; tours: RankedTour[] } = { key: '', tours: [] };
@@ -290,8 +302,16 @@ function bootstrap(): void {
   const drives = new DriveTimes();
   drives.setHome(settings.home);
   const driveMinutes = (lng: number, lat: number) => (drives.ready ? drives.minutes(lng, lat) : null);
-  const drivesReady = () =>
-    drives.prepare(selectedDate).catch((err) => console.warn('[drive] no drive times:', err));
+  let munichDrives: DriveTimes | null = null;
+  const isHomeMunich = () => settings.home.lng === DEFAULT_SETTINGS.home.lng && settings.home.lat === DEFAULT_SETTINGS.home.lat;
+  const drivesReady = async () => {
+    try {
+      await drives.prepare(selectedDate);
+      if (!isHomeMunich()) await (munichDrives ??= drives.from(DEFAULT_SETTINGS.home)).prepare(selectedDate);
+    } catch (err) {
+      console.warn('[drive] no drive times:', err);
+    }
+  };
   const tourBuilder = new TourBuilder({
     network: trailNetwork,
     season: () => season,
@@ -840,7 +860,7 @@ function bootstrap(): void {
     if (wasTour) {
       mapController.setTourWaypoints([]);
     }
-    topBar.syncMode(mode, false);
+    syncTabs();
     settingsPanel.hide();
     tourPanel.hide();
     if (wasTour) {
@@ -936,28 +956,31 @@ function bootstrap(): void {
 
   /** Rates all saved tours for the selected day. Results that are still valid come from memory. */
   const rankTours = async () => {
-    if (mode !== 'tour' || videoExporting || rankingPaused) return;
+    if (mode !== 'list' || videoExporting || rankingPaused) return;
     rankingRun?.abort();
+    void drivesReady().then(renderTourList);
+    if (!listState.withWeather) return renderTourList();
     const run = (rankingRun = new AbortController());
     const key = (rankingFor = rankingKey());
     const date = selectedDate;
-    renderTourPanel();
+    const tours = toursToRank();
+    renderTourList();
     // Rated once the bulletins of that day are there. Their loading calls this again.
     const bulletins = layers['avalanche-official'];
-    const needsBulletin = season === 'winter' || savedTours.some((t) => isSkiTour(t, season));
+    const needsBulletin = season === 'winter' || tours.some((t) => isSkiTour(t, season));
     if (needsBulletin && bulletins.status !== 'error') {
       if (bulletins.status !== 'loading' && loadedAvalancheDate !== selectedDate) void ensureAvalancheLoaded();
       if (bulletins.status === 'loading') return;
     }
     await drivesReady();
     if (run.signal.aborted) return;
-    renderTourPanel();
+    renderTourList();
     const show = (tours: RankedTour[]) => {
       if (run.signal.aborted) return;
       ranking = { key, tours };
-      renderTourPanel();
+      renderTourList();
     };
-    const inputs = savedTours.map((tour) => ({ tour, driveMinutes: driveToTour(tour) }));
+    const inputs = tours.map((tour) => ({ tour, driveMinutes: driveToTour(tour) }));
     const forecast = forecastFiles.getCreatedAt();
     const ranked = tourRanker.rank(inputs, date, season, run.signal, (tours) => {
       // An older order is better than one that jumps
@@ -976,18 +999,117 @@ function bootstrap(): void {
 
   const driveToTour = ({ waypoints: [start] }: SavedTour) => (start ? driveMinutes(start.lng, start.lat) : null);
 
+  /** For the list that everybody sees, so that it does not tell where somebody lives. */
+  const driveFromMunich = (tour: SavedTour) => {
+    if (isHomeMunich()) return driveToTour(tour);
+    const [start] = tour.waypoints;
+    return munichDrives?.ready ? munichDrives.minutes(start.lng, start.lat) : null;
+  };
+
+  const listEntries = (): BookEntry[] => tourBook.entries(savedTours, driveFromMunich);
+  const findTour = (id: string | null | undefined): SavedTour | undefined =>
+    savedTours.find((t) => t.id === id) ?? listEntries().find((e) => e.tour.id === id)?.route ?? undefined;
+
+  /** What does not depend on the weather, kept for as long as nothing behind it changes. */
+  const tourFacts = new WeakMap<SavedTour, { key: string; climbM: number; distanceKm: number; durationMin: number }>();
+  const factsOf = (tour: SavedTour) => {
+    const key = `${season}/${Object.values(settings.pace).join()}`;
+    const known = tourFacts.get(tour);
+    if (known?.key === key) return known;
+    const stats = computeTourStats(tour.waypoints, [], { route: tour.route, isSki: isSkiTour(tour, season) });
+    const distanceKm = oneWayKm(stats.totalDistanceKm, isOutAndBack(tour.waypoints, tour.route));
+    const facts = { key, climbM: stats.totalAscentM, distanceKm, durationMin: stats.estimatedMinutes };
+    tourFacts.set(tour, facts);
+    return facts;
+  };
+
+  const formatDayTime = (hour: number) => {
+    const minutes = Math.round(hour * 12) * 5;
+    return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+  };
+  const TOUR_GROUPS: TourGroup[] = ['Rated', 'No bulletin', 'Too long today', 'No forecast'];
+
+  const listItems = (): TourListItem[] => {
+    const rated = new Map((ranking.key === rankingKey() ? ranking.tours : []).map((r) => [r.tour.id, r.evaluation]));
+    const isMunich = isHomeMunich();
+    return listEntries().map(({ tour, route, isPending }) => {
+      const { hut, goal } = tour;
+      const facts = route && factsOf(route);
+      const evaluation = route && rated.get(route.id);
+      const drive = isMunich && hut?.driveH ? hut.driveH * 60 : route ? driveToTour(route) : driveMinutes(goal.lng, goal.lat);
+      const group = evaluation?.group ?? 'Rated';
+      const { window: hours, chips = [] } = evaluation ?? {};
+      return {
+        tour,
+        weather: evaluation && group !== 'No forecast' ? evaluation.score : null,
+        weatherGroup: TOUR_GROUPS.indexOf(group),
+        weatherReason: [
+          ...new Set([
+            group !== 'Rated' && group,
+            hours && `${formatDayTime(hours.startHour)}–${formatDayTime(hours.endHour)}`,
+            ...chips.map((c) => c.text),
+          ]),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        isRating: route !== null && !evaluation,
+        driveMinutes: drive,
+        climbM: hut?.climbM ?? facts?.climbM ?? null,
+        distanceKm: hut?.distanceKm ?? facts?.distanceKm ?? null,
+        durationMin: evaluation?.durationMin || facts?.durationMin || null,
+        isPending,
+      };
+    });
+  };
+
+  /** Those that are shown first, so that the cards on the screen do not wait for hidden ones. */
+  const toursToRank = (): SavedTour[] => {
+    const shown = new Set(visibleTours(listItems(), listState).map((i) => i.tour.id));
+    const routes = listEntries().flatMap(({ route }) => route ?? []);
+    return [...routes.filter((t) => shown.has(t.id)), ...routes.filter((t) => !shown.has(t.id))];
+  };
+
+  const renderTourList = () => {
+    if (mode !== 'list' || settingsOpen) return;
+    const { label, canPrev, canNext } = bottomBar.day;
+    tourListPanel.render({
+      items: listItems(),
+      state: listState,
+      dateLabel: label,
+      canPrev,
+      canNext,
+      homeName: settings.home.name,
+      notice: listNotice,
+    });
+  };
+
+  /** Marks the open tab and shows the list only there. */
+  const syncTabs = () => {
+    topBar.syncMode(mode, settingsOpen);
+    if (mode === 'list' && !settingsOpen) renderTourList();
+    else tourListPanel.hide();
+  };
+
+  const enterList = (tourId?: string) => {
+    inspectSeq++;
+    mode = 'list';
+    settingsOpen = false;
+    listNotice = '';
+    tourBuilder.stop();
+    settingsPanel.hide();
+    inspectorCard.hide();
+    tourPanel.hide();
+    mapController.setTourWaypoints([]);
+    if (!weatherService.getActiveGrid()) void ensureWeatherLoaded();
+    syncTabs();
+    if (tourId) tourListPanel.open(tourId);
+    void rankTours();
+    persistUrl();
+  };
+
   const renderTourPanel = () => {
     if (mode !== 'tour' || settingsOpen) return;
-    const rated = ranking.key === rankingKey() ? ranking.tours : [];
-    const place = new Map(rated.map((r, i) => [r.tour.id, { i, evaluation: r.evaluation }]));
-    const entries = filterToursByAttributes(savedTours, tourFilters)
-      .map((tour) => ({
-        tour,
-        evaluation: place.get(tour.id)?.evaluation ?? null,
-        driveMinutes: driveToTour(tour),
-      }))
-      .sort((a, b) => (place.get(a.tour.id)?.i ?? Infinity) - (place.get(b.tour.id)?.i ?? Infinity) || 0);
-
+    const tour = findTour(selectedTourId);
     tourPanel.render({
       season,
       navigation: navigation && {
@@ -995,9 +1117,14 @@ function bootstrap(): void {
         status: navigation.route.status(),
         hasWayBack: navigation.route.hasWayBack,
       },
-      entries,
-      activeFilters: tourFilters,
-      selectedTourId,
+      entry: tour
+        ? {
+            tour,
+            driveMinutes: driveToTour(tour),
+            canSave: listEntries().some((e) => e.tour.id === tour.id && e.isPending),
+            canDelete: savedTours.includes(tour),
+          }
+        : null,
       selectedProfile: selectedTourProfile,
       builder: tourBuilder,
       offlinePacks,
@@ -1013,7 +1140,7 @@ function bootstrap(): void {
     const { mode: adding, goal, options, taps, waypoints, otherLines } = tourBuilder;
     mapEl.classList.toggle('cursor-plan', adding !== 'off');
     if (adding === 'off') {
-      const tour = mode === 'tour' ? savedTours.find((t) => t.id === selectedTourId) : undefined;
+      const tour = mode === 'tour' ? findTour(selectedTourId) : undefined;
       showTourLine(tour);
       return;
     }
@@ -1111,12 +1238,13 @@ function bootstrap(): void {
     inspectSeq++;
     mode = 'tour';
     settingsOpen = false;
-    topBar.syncMode('tour', false);
+    syncTabs();
     settingsPanel.hide();
     inspectorCard.hide();
     if (!weatherService.getActiveGrid()) void ensureWeatherLoaded();
     showBuiltTour();
-    void rankTours();
+    renderTourPanel();
+    void drivesReady().then(renderTourPanel);
     persistUrl();
   };
 
@@ -1124,7 +1252,7 @@ function bootstrap(): void {
     savedTours = upsertTour(tour, savedTours);
     void selectTour(tour);
     if (!saveTours(savedTours)) tourOfflineStatusMsg = 'Storage is full. This tour is lost after a reload.';
-    void rankTours();
+    renderTourPanel();
   };
 
   const renderSettingsPanel = async () => {
@@ -1329,12 +1457,14 @@ function bootstrap(): void {
       layerCard.collapseOnSmallScreen();
       mode = nextMode;
       settingsOpen = false;
-      topBar.syncMode(mode, false);
       settingsPanel.hide();
 
       if (mode === 'tour') {
         enterTourMode();
+      } else if (mode === 'list') {
+        enterList();
       } else {
+        syncTabs();
         tourBuilder.stop();
         mapController.setTourWaypoints([]);
         tourPanel.hide();
@@ -1345,7 +1475,7 @@ function bootstrap(): void {
     onToggleSettings: () => {
       layerCard.collapseOnSmallScreen();
       settingsOpen = !settingsOpen;
-      topBar.syncMode(mode, settingsOpen);
+      syncTabs();
       if (settingsOpen) {
         inspectSeq++;
         inspectorCard.hide();
@@ -1360,7 +1490,7 @@ function bootstrap(): void {
     onToggleVideo: () => videoPanel.toggle(),
     onSelectSuggestion: (s) => {
       if (s.kind === 'tour' && s.tourId) {
-        const tour = savedTours.find((t) => t.id === s.tourId);
+        const tour = findTour(s.tourId);
         if (tour) {
           tourBuilder.stop();
           enterTourMode();
@@ -1369,7 +1499,7 @@ function bootstrap(): void {
       } else if (s.lat !== undefined && s.lng !== undefined) {
         mode = 'location';
         settingsOpen = false;
-        topBar.syncMode('location', false);
+        syncTabs();
         settingsPanel.hide();
         tourPanel.hide();
         tourBuilder.stop();
@@ -1383,7 +1513,7 @@ function bootstrap(): void {
         );
       }
     },
-    getTours: () => savedTours,
+    getTours: () => listEntries().flatMap(({ route }) => route ?? []),
     getFavorites: () => favorites,
     onLocate: async () => {
       const pos = await userLocation.locate();
@@ -1561,18 +1691,14 @@ function bootstrap(): void {
       mode = 'location';
       tourBuilder.stop();
       mapController.setTourWaypoints([]);
-      topBar.syncMode('location', false);
+      syncTabs();
       tourPanel.hide();
       persistUrl();
     },
-    onToggleFilter: (attr) => {
-      if (tourFilters.includes(attr)) tourFilters = tourFilters.filter((a) => a !== attr);
-      else tourFilters = [...tourFilters, attr];
-      renderTourPanel();
-    },
-    onSelectTour: (tour) => void selectTour(tour),
+    onOpenList: (tourId) => enterList(tourId),
     onDeleteTour: (tourId) => {
       savedTours = deleteTour(tourId, savedTours);
+      tourBook.remove(tourId);
       if (navigation?.tourId === tourId) stopNavigation();
       if (selectedTourId === tourId) {
         selectedTourId = null;
@@ -1686,13 +1812,109 @@ function bootstrap(): void {
     },
   });
 
+  const tourListPanel = new TourListPanel(document.getElementById('tour-list-mount')!, {
+    onChangeState: (state) => {
+      const isBack = state.withWeather && !listState.withWeather;
+      listState = state;
+      listNotice = '';
+      saveListState(state);
+      if (isBack) void rankTours();
+      renderTourList();
+    },
+    onPlan: ({ tour }) => {
+      const route = findTour(tour.id);
+      enterTourMode();
+      if (route) return void selectTour(route);
+      const kind = tour.attributes.includes('hut') ? 'hut' : 'peak';
+      mapController.flyTo(tour.goal.lng, tour.goal.lat, 12);
+      void tourBuilder.setGoalNear({ name: tour.name, kind, ...tour.goal });
+    },
+    onChangeDay: (days) => {
+      bottomBar.stepDay(days);
+      renderTourList();
+    },
+    onAdd: () => {
+      enterTourMode();
+      tourBuilder.start('goal');
+    },
+    onSave: ({ tour }) =>
+      tryInList(() => {
+        const url = issueUrl(tour);
+        if (!tourBook.keep(tour)) throw new Error('No room in this browser. The tour is only safe once it is on GitHub.');
+        window.open(url, '_blank', 'noopener');
+      }),
+    onShareProposal: ({ tour }) =>
+      tryInList(async () => {
+        if (await shareLink(tour.name, proposalLink(tour))) listNotice = 'Link copied. It is saved once the owner of the app opens and saves it.';
+      }),
+    onRateHut: ({ tour }, change) =>
+      tryInList(() => {
+        if (tour.hut && !tourBook.keep({ ...tour, hut: { ...tour.hut, ...change } })) throw new Error('No room in this browser');
+      }),
+    onDelete: ({ tour }) => {
+      tourBook.remove(tour.id);
+      savedTours = deleteTour(tour.id, savedTours);
+      renderTourList();
+    },
+    onClose: () => {
+      mode = 'location';
+      syncTabs();
+      if (lastInspection) inspectorCard.render(lastInspection, season);
+      persistUrl();
+    },
+  });
+  const tryInList = async (run: () => void | Promise<void>) => {
+    listNotice = '';
+    try {
+      await run();
+    } catch (err) {
+      // Closing the share sheet is no failure
+      if (!(err instanceof DOMException && err.name === 'AbortError')) listNotice = err instanceof Error ? err.message : 'Not saved';
+    }
+    renderTourList();
+  };
+
+  let tourBookLoaded: Promise<void> = Promise.resolve();
+  /** A tour that somebody sent as a link. It stays on this device until it is saved. */
+  const openLinkedTour = async (tour: CatalogTour) => {
+    enterList();
+    // To notice what it would replace
+    await tourBookLoaded;
+    let notice = '';
+    const known = tourBook.find(tour.id);
+    if (!known || encodeTour(known) !== encodeTour(tour)) {
+      if (tourBook.isPending(tour.id) || savedTours.some((t) => t.id === tour.id)) {
+        notice = 'The link holds another version of this tour. Delete yours and open the link again to see it.';
+      } else {
+        try {
+          if (!tourBook.keep(tour)) notice = 'No room in this browser for the tour of the link';
+          else if (known) {
+            const before = describeTour(known);
+            const changes = describeTour(tour).filter((fact) => !before.includes(fact));
+            notice = `Changed by the link${changes.length ? `: ${changes.join(' · ')}` : ''}. Delete it to get the saved version back.`;
+          }
+        } catch (err) {
+          notice = err instanceof Error ? err.message : 'The link cannot be opened';
+        }
+      }
+    }
+    enterList(tour.id);
+    listNotice = notice;
+    renderTourList();
+  };
+  window.addEventListener('hashchange', () => {
+    const tour = tourFromLink(location.hash);
+    if (tour) void openLinkedTour(tour);
+  });
+
   let cancelPaceRanking: (() => void) | null = null;
   const settingsPanel = new SettingsPanel(sideDrawerMount, {
     onClose: () => {
       settingsOpen = false;
-      topBar.syncMode(mode, false);
+      syncTabs();
       settingsPanel.hide();
       if (mode === 'tour') renderTourPanel();
+      else if (mode === 'list') void rankTours();
       else if (lastInspection) inspectorCard.render(lastInspection, season);
     },
     onChangeHome: (home) => {
@@ -2021,17 +2243,17 @@ function bootstrap(): void {
     renderTourPanel();
   });
   const walked = loadNavigation();
-  const walkedTour = walked && savedTours.find((t) => t.id === walked.tourId);
-  if (walkedTour) {
-    mode = 'tour';
-    void selectTour(walkedTour);
-    startNavigation(walkedTour, walked.furthestM);
-  } else if (settings.showLocation) {
-    void userLocation.locate().catch(() => undefined);
-  }
+  /** Goes on with the tour that was being walked when the app was closed. False while it is not loaded. */
+  const resumeWalk = () => {
+    const tour = walked && !navigation && !linkedTour ? findTour(walked.tourId) : undefined;
+    if (!walked || !tour) return false;
+    enterTourMode();
+    void selectTour(tour);
+    startNavigation(tour, walked.furthestM);
+    return true;
+  };
 
   // Initial UI Sync
-  topBar.syncMode(mode, settingsOpen);
   topBar.syncConnectivity(isDeviceOnline());
   terrainProtocol.setOnlineStatus(isDeviceOnline());
   setContourOnlineStatus(isDeviceOnline());
@@ -2041,6 +2263,7 @@ function bootstrap(): void {
     selectedDate,
     selectedHour
   );
+  syncTabs();
   syncContinuous();
   layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
@@ -2066,8 +2289,26 @@ function bootstrap(): void {
   if (season === 'winter' && (layers['avalanche-detail'].visible || layers['avalanche-official'].visible)) {
     void ensureAvalancheLoaded();
   }
-  if (mode === 'tour') {
-    void rankTours();
+  let isWaitingForWalk = !resumeWalk() && walked !== null && !linkedTour;
+  if (!navigation && settings.showLocation) void userLocation.locate().catch(() => undefined);
+  tourBookLoaded = tourBook.load(() => {
+    if (isWaitingForWalk) isWaitingForWalk = !resumeWalk();
+    if (mode === 'list') void rankTours();
+    else renderTourPanel();
+  });
+  document.addEventListener('visibilitychange', () => {
+    // Back from GitHub
+    if (document.hidden || !tourBook.hasPending) return;
+    void tourBook.loadShared().then(renderTourList);
+  });
+  if (linkedTour) {
+    void openLinkedTour(linkedTour);
+  } else if (navigation) {
+    // Shown already
+  } else if (mode === 'tour') {
+    enterTourMode();
+  } else if (mode === 'list') {
+    enterList();
   } else if (urlState.pin) {
     void inspectPinLocation(urlState.pin.lng, urlState.pin.lat, urlState.pin.name);
   }

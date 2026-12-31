@@ -70,7 +70,7 @@ export function parseUrlState(rawHash: string): AppUrlState {
   if (season === 'winter' || season === 'summer') out.season = season as SeasonMode;
 
   const mode = params.get('mode');
-  if (mode === 'location' || mode === 'tour') out.mode = mode as AppMode;
+  if (mode === 'location' || mode === 'list' || mode === 'tour') out.mode = mode as AppMode;
 
   const date = params.get('date');
   if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) out.date = date;

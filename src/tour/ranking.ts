@@ -1,5 +1,5 @@
 import type { DemTileCache } from '../data/dem';
-import type { SavedTour, SeasonMode, TourAttribute, TourChip, TourGroup, TourScore } from '../types';
+import type { SavedTour, SeasonMode, TourChip, TourGroup, TourScore } from '../types';
 import { dayLimits, startHours } from './day-window';
 import { Pacer } from './pacer';
 import { isOutAndBack, isSkiTour, scheduleTour, type TourSchedule } from './planner';
@@ -564,18 +564,4 @@ export class TourRanker {
       evaluation: evaluationOf(tour, group, schedule.totalMin, rated || null),
     };
   }
-}
-
-/**
- * Filters tours by required attributes (AND semantics).
- * Returns all tours if `selected` is empty.
- */
-export function filterToursByAttributes(
-  tours: SavedTour[],
-  selected: TourAttribute[]
-): SavedTour[] {
-  if (selected.length === 0) return tours.slice();
-  return tours.filter((tour) =>
-    selected.every((attr) => tour.attributes.includes(attr))
-  );
 }

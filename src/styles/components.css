@@ -1838,7 +1838,7 @@ body.video-mode .wp-marker {
   }
 }
 
-@media (max-width: 339px) {
+@media (max-width: 385px) {
   .top-brand-title {
     display: none;
   }

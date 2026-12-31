@@ -253,6 +253,15 @@ export class BottomBar {
     this.syncControls();
   }
 
+  get day(): { label: string; canPrev: boolean; canNext: boolean } {
+    return { label: this.dateLabelEl.textContent ?? '', canPrev: !this.prevBtn.disabled, canNext: !this.nextBtn.disabled };
+  }
+
+  /** For other places that show the day. */
+  stepDay(days: 1 | -1): void {
+    (days < 0 ? this.prevBtn : this.nextBtn).click();
+  }
+
   private syncControls(): void {
     const cur = this.dates[this.dateIndex] ?? '';
     if (this.shownDateLabel !== cur) {

@@ -17,6 +17,7 @@ export interface TopBarCallbacks {
 
 export class TopBar {
   private readonly locBtn: HTMLButtonElement;
+  private readonly listBtn: HTMLButtonElement;
   private readonly tourBtn: HTMLButtonElement;
   private readonly settingsBtn: HTMLButtonElement;
   private readonly searchBtn: HTMLButtonElement;
@@ -46,13 +47,21 @@ export class TopBar {
           <span>Location</span>
         </button>
 
-        <button type="button" class="top-tool-btn" id="tool-tour-btn" title="Tour" aria-label="Tour">
+        <button type="button" class="top-tool-btn" id="tool-list-btn" title="Tours" aria-label="Tours">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="10" rx="2"/>
+            <path d="m6 14 4-5 3 3 2-2 4 4M3 18h18M3 21.5h11"/>
+          </svg>
+          <span>Tours</span>
+        </button>
+
+        <button type="button" class="top-tool-btn" id="tool-tour-btn" title="Planner" aria-label="Planner">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="5" cy="19" r="2.5"/>
             <circle cx="19" cy="5" r="2.5"/>
             <path d="M7.5 18C12 16 11 8 16.5 6"/>
           </svg>
-          <span>Tour</span>
+          <span>Planner</span>
         </button>
 
         <button type="button" class="top-tool-btn" id="tool-settings-btn" title="Settings" aria-label="Settings">
@@ -97,6 +106,7 @@ export class TopBar {
     `;
 
     this.locBtn = container.querySelector<HTMLButtonElement>('#tool-location-btn')!;
+    this.listBtn = container.querySelector<HTMLButtonElement>('#tool-list-btn')!;
     this.tourBtn = container.querySelector<HTMLButtonElement>('#tool-tour-btn')!;
     this.settingsBtn = container.querySelector<HTMLButtonElement>('#tool-settings-btn')!;
     this.searchBtn = container.querySelector<HTMLButtonElement>('#tool-search-btn')!;
@@ -109,6 +119,10 @@ export class TopBar {
     this.locBtn.addEventListener('click', () => {
       this.closeSearch();
       callbacks.onSelectMode('location');
+    });
+    this.listBtn.addEventListener('click', () => {
+      this.closeSearch();
+      callbacks.onSelectMode('list');
     });
     this.tourBtn.addEventListener('click', () => {
       this.closeSearch();
@@ -162,6 +176,7 @@ export class TopBar {
 
   syncMode(mode: AppMode, settingsOpen: boolean): void {
     this.locBtn.classList.toggle('active', mode === 'location' && !settingsOpen);
+    this.listBtn.classList.toggle('active', mode === 'list' && !settingsOpen);
     this.tourBtn.classList.toggle('active', mode === 'tour' && !settingsOpen);
     this.settingsBtn.classList.toggle('active', settingsOpen);
   }
