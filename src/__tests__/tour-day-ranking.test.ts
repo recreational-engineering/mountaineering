@@ -215,7 +215,7 @@ function tourUp(name: string, ground: Ground, lengthM = 1500, attributes: TourAt
 
 type Weather = Partial<Record<SurfaceField, number | ((hour: number, lat: number) => number)>>;
 const GOOD_WINTER: Weather = {
-  temp: 5, wind: 10, precip: 0, cloud: 10, snow: 0, lightning: 0, 'snow-height': 120, 'snow-quality': 85,
+  temp: 5, wind: 10, precip: 0, cloud: 10, snow: 0, lightning: 0, 'snow-height': 120, 'snow-quality': 85, 'new-snow-24': 0,
 };
 const GOOD_SUMMER: Weather = { ...GOOD_WINTER, temp: 25, 'snow-height': 0, 'snow-quality': 0 };
 
@@ -291,17 +291,14 @@ describe('Ranking of tours for a day', () => {
     expect(evaluation.group).toBe('No forecast');
   });
 
-  it('says so when it snowed before the forecast starts, and rates it like much new snow', async () => {
-    const w = world({ ground: flat, weather: { ...GOOD_WINTER, 'snow-quality': 95 } });
-    const known = (await w.ranker.rank([{ tour: tourUp('flat', flat), driveMinutes: 60 }], DATE, 'winter'))[0].evaluation;
-    expect(known.score).toBeGreaterThan(70);
-    const today = world({ ground: flat, weather: { ...GOOD_WINTER, 'snow-quality': 95 } });
-    const files = { ...today.deps.files, finestLevel: (date: string) => (date < DATE ? null : 7) };
-    const ranker = new TourRanker({ ...today.deps, files });
-    const e = (await ranker.rank([{ tour: tourUp('flat', flat), driveMinutes: 60 }], DATE, 'winter'))[0].evaluation;
+  it('says so when an older saved forecast hides how much it snowed before', async () => {
+    const weather = { ...GOOD_WINTER, 'snow-quality': 95, 'new-snow-24': NaN };
+    const e = await rankOne({ ground: flat, weather }, tourUp('flat', flat));
     expect(e.score).toBeLessThanOrEqual(59);
     expect(texts(e)).toContain('New snow, amount not known');
     expect(e.metrics.newSnow24hCm).toBeUndefined();
+    const old = await rankOne({ ground: flat, weather: { ...weather, 'snow-quality': 60 } }, tourUp('flat', flat));
+    expect(texts(old)).not.toContain('New snow, amount not known');
   });
 
   it('puts a steep tour far below a gentle one at danger level 3', async () => {
@@ -445,11 +442,11 @@ describe('Ranking of tours for a day', () => {
     expect(summer.metrics.dangerLevel).toBeUndefined();
   });
 
-  it('counts new snow of the day before', async () => {
-    const weather: Weather = { ...GOOD_WINTER, snow: 3, precip: 0.1 };
+  it('takes the new snow of the last 24 hours from the forecast', async () => {
+    const weather: Weather = { ...GOOD_WINTER, 'new-snow-24': 50 };
     const e = await rankOne({ ground: flat, weather }, tourUp('t', flat));
-    // 24 hours with 3 mm of water, 0.7 cm each
-    expect(e.metrics.newSnow24hCm).toBeCloseTo(24 * 3 * 0.7, 1);
+    expect(e.metrics.newSnow24hCm).toBe(50);
+    expect(texts(e)).toContain('50 cm new snow');
     expect(e.score).toBeLessThanOrEqual(59);
   });
 
