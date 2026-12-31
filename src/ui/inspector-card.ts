@@ -2,6 +2,7 @@ import { EAWS_DANGER_SCALE, LAYER_LEGENDS, slopeAngleToHex, slopeSteepnessLabel,
 import { formatShortDay } from '../config/alps';
 import { bulletinDay } from '../data/avalanche';
 import { aspectDegToCardinal } from '../data/dem';
+import { STATION_SOURCES, stationTime } from '../data/stations';
 import { ZONE_RULE_TEXT, zonePeriodText, type Hut, type Zone } from '../data/places';
 import { seenSnowPinValue, type PinValue } from '../data/pin-values';
 import type { AvalancheRegionData, LayerId, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
@@ -164,6 +165,37 @@ function renderHut(hut: Hut | null | undefined): string {
         ${phone ? row('Phone', `<a href="tel:${phone}" class="ext-link">${escapeHtml(hut.phone!)}</a>`) : ''}
       </div>
       ${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">Website ↗</a>` : ''}
+    </div>
+  `;
+}
+
+const signed = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : '±'}${Math.abs(value)}`;
+
+/** Measured values, each beside the forecast for the same hour. */
+function renderStation(station: PointInspection['station']): string {
+  if (!station) return '';
+  const { reading: r, forecast: f } = station;
+  const { date, clock } = stationTime(r);
+  const source = STATION_SOURCES[r.source];
+  const windText = (speed: number, dir?: number) =>
+    `${Math.round(speed)} km/h${dir === undefined ? '' : ` ${aspectDegToCardinal(dir)}`}`;
+  const row = (label: string, measured: string | false, forecast?: string | null) =>
+    measured ? `<tr><th scope="row">${label}</th><td>${measured}</td><td>${forecast ?? '–'}</td></tr>` : '';
+  return `
+    <div class="panel-section" id="inspector-station">
+      <p class="section-label">Weather station · ${r.ele} m</p>
+      <table class="station-table">
+        <thead><tr><th></th><th scope="col">Measured</th><th scope="col">Forecast</th></tr></thead>
+        <tbody>
+          ${row('Snow height', r.snow !== undefined && `${r.snow} cm`, f && `${Math.round(f.snowDepthCm)} cm`)}
+          ${row('Change 24 h', r.change24 !== undefined && `${signed(r.change24)} cm`)}
+          ${row('New snow 24 h', r.new24 !== undefined && `${r.new24} cm`, f && `${Math.round(f.freshSnow24hCm)} cm`)}
+          ${row('Wind', r.wind !== undefined && windText(r.wind, r.dir), f && windText(f.windSpeedKmh, f.windDirectionDeg))}
+          ${row('Gusts', r.gust !== undefined && `${r.gust} km/h`, f && `${Math.round(f.windGustsKmh)} km/h`)}
+          ${row('Air', r.temp !== undefined && `${r.temp.toFixed(1)} °C`, f && `${f.temperatureC.toFixed(1)} °C`)}
+        </tbody>
+      </table>
+      <p class="note">${escapeHtml(formatShortDay(date))}, ${clock} · <a href="${source.url}" target="_blank" rel="noopener noreferrer" class="ext-link">${escapeHtml(r.operator ?? source.name)} ↗</a></p>
     </div>
   `;
 }
@@ -359,6 +391,7 @@ export function buildExpandedInspectorHtml(
             </div>
           </div>
 
+          ${renderStation(data.station)}
           ${renderHut(data.hut)}
           ${renderZones(data.zones ?? [])}
           <div class="panel-section">

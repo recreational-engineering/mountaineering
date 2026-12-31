@@ -22,6 +22,7 @@ This repository uses a strict separation between human requirements and agent im
 - **Snow Height Layer**: Live & 48h forecasted snow depth (`cm`) from the prepared 1–2 km forecast with numeric callouts.
 - **New Snow Layers**: Forecast snow of the 24 and 72 hours before the selected time (`cm`, 0.7 cm per mm of water, without settling), from the same files.
 - **Satellite Snow Layer**: Snow or bare ground at every spot in the newest Sentinel-2 image without clouds from the last 30 days (40 m), also in the shadow of mountains. A pin shows the day of its image. Clouds, water and ground too dark to tell are left out, and trees can hide the snow below them.
+- **Weather Stations** (off until switched on in the settings): Measured snow height, its change in 24 hours, wind and air temperature of about 800 stations in Switzerland, Tirol and the rest of Austria. A tap shows them beside the forecast for the same hour.
 - **Closed Areas & Huts**: Areas from OpenStreetMap that are closed, that ask to keep out, or where the paths must not be left, on the selected day, and huts with opening times and winter room. They are bundled in `public/places/`. OpenStreetMap does not have every area, so local signs count.
 - **Avalanche Risk Layer**: Live CAAMLv6 bulletins across the Alps mapped onto official `CC0-1.0` EAWS micro-region polygons with elevation bands, avalanche problems, and aspect rose. The selected day's bulletin is used. Until it is published, the newest one is shown with its day, and areas without a bulletin are hatched.
 - **Cloud Cover Layer**: Live & 48h forecasted cloud cover (`Total`, `Low`, `Mid`, `High`).
@@ -60,6 +61,8 @@ The deployment prepares new files. It publishes them only if all overlay checks 
 
 ### Snow Map
 `python scripts/build-snow-map.py <folder>/snow <state> <check.json>` prepares the satellite snow map that the app reads from `snow/` next to `index.html` (packages: `scripts/requirements-snow-map.txt`). It takes ESA's Sentinel-2 images from the public archive `sentinel-cogs` and tells snow by its reflection in green and short infrared light. The deployment makes a new one about twice a day and keeps the images it has read.
+
+`node scripts/build-stations.mjs stations.json` collects the station measurements that the app reads from `stations.json` next to `index.html`. The SLF asks that apps do not send their visitors to its service, so the deployment does this every three hours.
 
 GitHub pauses scheduled runs after 60 days without a commit. After 30 quiet days, `scripts/refresh-test-data.sh` therefore commits the latest checked forecast to `main` as new test data.
 
@@ -126,6 +129,7 @@ In Xcode, select your Apple ID / Signing Team under **App → Signing & Capabili
 ## Open Data Attributions
 
 - **DEM / Terrain**: [Mapterhorn](https://mapterhorn.com/) (Terrarium WebP) with [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) fallback.
+- **Weather Stations** (`CC BY 4.0`): [WSL Institute for Snow and Avalanche Research SLF](https://www.slf.ch/), [GeoSphere Austria](https://data.hub.geosphere.at/), and [avalanche.report](https://avalanche.report/weather/stations) with LWD Tirol, HD Tirol and others.
 - **Satellite Snow**: contains modified [Copernicus](https://www.copernicus.eu/) Sentinel data, from the [Sentinel-2 archive on AWS](https://registry.opendata.aws/sentinel-2-l2a-cogs/).
 - **Basemaps, Pistes, Lifts, Huts, Closed Areas, Trails & Roads**: [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (`ODbL`), [OpenFreeMap](https://openfreemap.org/) / [OpenMapTiles](https://www.openmaptiles.org/), [swisstopo](https://www.swisstopo.admin.ch/) SWISSIMAGE, and Esri World Imagery.
 - **Avalanche Bulletins & Regions**: [EAWS](https://www.avalanches.org/), [avalanche.report / Euregio](https://avalanche.report/more/open-data) (`CC BY 4.0`), [SLF](https://www.slf.ch/), and [eaws/eaws-regions](https://gitlab.com/eaws/eaws-regions) (`CC0-1.0`).

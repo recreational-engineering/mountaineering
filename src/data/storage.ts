@@ -20,6 +20,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   windArrows: true,
   showScale: false,
   showLocation: false,
+  showStations: false,
   home: { name: 'Munich', lng: 11.5755, lat: 48.1374 },
 };
 

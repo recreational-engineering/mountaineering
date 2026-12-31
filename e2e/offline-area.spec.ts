@@ -178,6 +178,14 @@ function changed(a: PNG, b: PNG): number {
   return n / (a.data.length / 4);
 }
 
+/** A slow computer draws the places some seconds after the map, and only then a tap can find them. */
+async function tapUntil(x: number, y: number, name: string): Promise<void> {
+  await expect(async () => {
+    await page.mouse.click(x, y);
+    await expect(page.locator('#point-inspector')).toContainText(name, { timeout: 1500 });
+  }).toPass({ timeout: 30_000 });
+}
+
 async function toggle(id: string): Promise<void> {
   await page.locator('#layer-card-toggle').click();
   const box = page.locator(`#layer-toggle-${id}`);
@@ -263,15 +271,35 @@ test('shows the day at the pin, and keeps the pin and the view when opened again
 test('shows a hut and the closed area around it without internet', async () => {
   await open(14, 'zones');
   const { width, height } = page.viewportSize()!;
-  await page.waitForTimeout(2500);
-  await page.mouse.click(width / 2, height / 2);
   const card = page.locator('#point-inspector');
-  await expect(card).toContainText('Testhütte');
+  await tapUntil(width / 2, height / 2, 'Testhütte');
   await expect(page.locator('#inspector-zone-badge')).toHaveText('Closed');
   await page.locator('#inspector-expand-btn').click();
   await expect(page.locator('#inspector-hut')).toContainText(/Jun-Oct.*8 beds/s);
   await expect(page.locator('#inspector-zones')).toContainText('Ruhezone');
   await expect(card).toContainText('Seen by satellite');
+});
+
+test('shows a weather station beside the forecast without internet, only when switched on', async () => {
+  await open(14);
+  const { width, height } = page.viewportSize()!;
+  const atStation = { x: width / 2 + (0.005 / 360) * 512 * 2 ** 14, y: height / 2 };
+  await page.waitForTimeout(2500);
+  await page.mouse.click(atStation.x, atStation.y);
+  await page.locator('#inspector-expand-btn').click();
+  await expect(page.locator('#inspector-station')).toHaveCount(0);
+  await page.locator('#inspector-close-btn').click();
+
+  const setStations = async (on: boolean) => {
+    await page.locator('#tool-settings-btn').click();
+    await page.locator('#settings-stations-cb').setChecked(on);
+    await page.locator('#settings-close-btn').click();
+  };
+  await setStations(true);
+  await tapUntil(atStation.x, atStation.y, 'Teststation');
+  await page.locator('#inspector-expand-btn').click();
+  await expect(page.locator('#inspector-station')).toContainText(/123 cm\s*\d+ cm.*\+7 cm.*31 km\/h W\s*\d+ km\/h/s);
+  await setStations(false);
 });
 
 test('names the day of the saved avalanche bulletin when another day is selected', async () => {

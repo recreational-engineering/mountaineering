@@ -10,3 +10,4 @@ __pycache__/
 /forecast/
 /forecast-new/
 /snow/
+/stations.json

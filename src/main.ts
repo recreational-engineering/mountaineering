@@ -44,6 +44,7 @@ import {
 } from './data/pin-values';
 import { isZoneActive, PlaceStore } from './data/places';
 import { snowMap } from './data/snow-map';
+import { forecastAtReading, stationStore } from './data/stations';
 import { evaluateSlabsPoint } from './data/slabs';
 import { SLOPE_MAX_ZOOM } from './data/slope-field';
 import {
@@ -734,6 +735,7 @@ function bootstrap(): void {
     inspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, elevation);
     inspection.day = weatherService.pointDayAt(lng, lat, selectedDate, elevation);
     inspection.zoneNow = inspection.zones?.find((zone) => isZoneActive(zone, selectedDate));
+    setPinStation(inspection);
     inspection.sunMinutes = sunPoint?.minutesOfDay(selectedDate) ?? undefined;
   };
 
@@ -781,6 +783,34 @@ function bootstrap(): void {
     inspection.hut = places.hutNear(lng, lat, inspection.category === 'hut' ? 150 : 30);
     inspection.zoneNow = inspection.zones.find((zone) => isZoneActive(zone, selectedDate));
     return inspection.zones.length > 0 || inspection.hut !== null;
+  };
+
+  /** The measurement of a station at the pin, beside the forecast for the same hour. */
+  const setPinStation = (inspection: PointInspection) => {
+    const { lng, lat, elevation } = inspection.dem;
+    const reading = settings.showStations ? stationStore.near(lng, lat, 60) : null;
+    inspection.station = reading && {
+      reading,
+      forecast: forecastAtReading(reading, weatherService.pointDayAt(lng, lat, '', elevation)),
+    };
+  };
+
+  /** Shows or hides the weather stations. Without their file the switch only says so. */
+  const syncStations = async (isNew = false) => {
+    mapController.setStationsVisible(settings.showStations);
+    if (settings.showStations) {
+      try {
+        await (isNew ? stationStore.reload() : stationStore.load());
+        mapController.setStations(stationStore.features());
+        settingsPanel.showStationsNote('');
+      } catch (err) {
+        console.warn('Weather stations:', err);
+        settingsPanel.showStationsNote(stationStore.stations.length ? '' : 'Not available right now');
+      }
+    }
+    if (!lastInspection) return;
+    setPinStation(lastInspection);
+    if (mode === 'location' && !settingsOpen) inspectorCard.render(lastInspection, season);
   };
 
   const inspectPinLocation = async (
@@ -1194,12 +1224,12 @@ function bootstrap(): void {
       hillshade: settings.hillshade,
     },
     {
-      onMapClick: (lng, lat, hutName) => {
+      onMapClick: (lng, lat, place) => {
         if (document.body.classList.contains('video-mode')) return;
         if (mode === 'tour' && tourBuilder.mode !== 'off') {
           void tourBuilder.tapMap(lng, lat);
         } else {
-          void inspectPinLocation(lng, lat, hutName, hutName ? 'hut' : 'point');
+          void inspectPinLocation(lng, lat, place?.name, place?.kind);
         }
       },
       onViewChange: () => {
@@ -1582,6 +1612,11 @@ function bootstrap(): void {
       saveSettings(settings);
       if (layers.wind.visible) mapController.setWindArrowsVisibility(enabled);
     },
+    onToggleStations: (enabled) => {
+      settings.showStations = enabled;
+      saveSettings(settings);
+      void syncStations();
+    },
     onDownloadViewportOffline: async (includeBothBasemaps) => {
       const c = mapController.map.getCenter();
       const areaName = `Area ${c.lat.toFixed(2)}°N ${c.lng.toFixed(2)}°E`;
@@ -1646,6 +1681,7 @@ function bootstrap(): void {
   const refreshLiveData = () => {
     void ensureWeatherLoaded(undefined, true);
     weatherService.forgetPoints();
+    if (settings.showStations) void syncStations(true);
     if (lastInspection) void loadPinWeather(lastInspection);
     if (season === 'winter') {
       void ensureAvalancheLoaded(true);
@@ -1874,6 +1910,7 @@ function bootstrap(): void {
 
   // Trigger initial background data loads
   placesReady = loadPlaces();
+  if (settings.showStations) void syncStations();
   void ensureWeatherLoaded();
   if (season === 'winter' && (layers['avalanche-detail'].visible || layers['avalanche-official'].visible)) {
     void ensureAvalancheLoaded();

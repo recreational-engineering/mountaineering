@@ -1,4 +1,11 @@
-import type { ExpressionSpecification, FillLayerSpecification, LayerSpecification, LineLayerSpecification } from 'maplibre-gl';
+import type {
+  CircleLayerSpecification,
+  ExpressionSpecification,
+  FillLayerSpecification,
+  LayerSpecification,
+  LineLayerSpecification,
+  SymbolLayerSpecification,
+} from 'maplibre-gl';
 import { ZONE_COLORS } from '../config/scales';
 
 const COLOR: ExpressionSpecification = [
@@ -51,3 +58,42 @@ export const HUT_LAYER: LayerSpecification = {
   },
   paint: { 'text-color': '#ffd27a', 'text-halo-color': 'rgba(0, 0, 0, 0.85)', 'text-halo-width': 1.8 },
 };
+
+const HAS_SNOW: ExpressionSpecification = ['in', 'cm', ['get', 'label']];
+
+/** Weather stations: a dot, and above it the measured snow height and wind. Only on request. */
+export const STATION_LAYERS: [CircleLayerSpecification, SymbolLayerSpecification] = [
+  {
+    id: 'stations',
+    type: 'circle',
+    source: 'stations',
+    layout: { visibility: 'none' },
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 2, 12, 5],
+      'circle-color': ['case', HAS_SNOW, '#7dd3fc', '#c4b5fd'],
+      'circle-stroke-color': '#0b0c0d',
+      'circle-stroke-width': 1.5,
+    },
+  },
+  {
+    id: 'stations-labels',
+    type: 'symbol',
+    source: 'stations',
+    minzoom: 9,
+    layout: {
+      visibility: 'none',
+      'text-field': ['get', 'label'],
+      'text-font': ['Noto Sans Bold'],
+      'text-size': 11,
+      'text-offset': [0, -0.7],
+      'text-anchor': 'bottom',
+      // High stations win where labels would overlap
+      'symbol-sort-key': ['-', 0, ['get', 'ele']],
+    },
+    paint: {
+      'text-color': ['case', HAS_SNOW, '#bae6fd', '#ddd6fe'],
+      'text-halo-color': 'rgba(0, 0, 0, 0.85)',
+      'text-halo-width': 1.6,
+    },
+  },
+];

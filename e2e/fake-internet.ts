@@ -45,6 +45,7 @@ export class FakeInternet {
       case 'localhost': {
         const place = url.pathname.split('/places/')[1];
         if (place) return send('application/json', JSON.stringify(place === 'huts.json' ? HUTS : ZONES));
+        if (url.pathname.endsWith('/stations.json')) return send('application/json', JSON.stringify(stations()));
         const snow = url.pathname.split('/snow/')[1];
         if (snow) return send('application/octet-stream', snowFile(snow));
         const file = url.pathname.split('/forecast/')[1];
@@ -96,6 +97,12 @@ function plainTile([r, g, b]: [number, number, number]): Buffer {
 const HUTS = [
   { lng: 11.4, lat: 47.3, name: 'Testhütte', kind: 'hut', beds: 40, winterRoom: 'yes', winterBeds: 8, hours: 'Jun-Oct', phone: '+43 1 234' },
 ];
+/** 380 m east of the hut. */
+const stations = () => ({
+  v: 1,
+  createdAt,
+  stations: [{ id: 'slf-T', source: 'slf', name: 'Teststation', lng: 11.405, lat: 47.3, ele: 2100, at: createdAt, snow: 123, change24: 7, wind: 31, gust: 55, dir: 270, temp: -4.2 }],
+});
 /** Closed around the test's place on every day of the year. */
 const ZONES = [
   { name: 'Ruhezone', rule: 'closed', periods: [[701, 630]], polygons: [[[[11, 47], [11.8, 47], [11.8, 47.6], [11, 47.6], [11, 47]]]] },
