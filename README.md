@@ -23,7 +23,7 @@ This repository uses a strict separation between human requirements and agent im
 - **New Snow Layers** (listed once switched on in the settings): Forecast snow of the 24 and 72 hours before the selected time (`cm`, 0.7 cm per mm of water, without settling), from the same files.
 - **Satellite Snow Layer**: Snow or bare ground at every spot in the newest Sentinel-2 image without clouds from the last 30 days (40 m), also in the shadow of mountains. A pin shows the day of its image. Clouds, water and ground too dark to tell are left out, and trees can hide the snow below them.
 - **Weather Stations** (off until switched on in the settings): Measured snow height, its change in 24 hours, wind and air temperature of about 800 stations in Switzerland, Tirol and the rest of Austria. A tap shows them beside the forecast for the same hour.
-- **Nature Protection & Huts**: Areas that are closed, that ask to keep out, or where the paths must not be left, on the selected day, the federal wildlife areas of Switzerland with the winter routes that may be used, and all nature reserves and national parks in green. Huts show opening times and winter room. All of it is bundled in `public/places/`. OpenStreetMap does not have every area, so local signs count.
+- **Restricted Areas & Huts**: Red areas are closed on the selected day ("No access"). Orange areas are "Restricted": nature reserves, national parks and other areas with rules, such as staying on the paths. They include the official reserves of Bavaria and the federal wildlife areas of Switzerland with the winter routes that may be used. Huts show opening times and winter room. All of it is bundled in `public/places/`. OpenStreetMap does not have every area, so local signs count.
 - **Avalanche Risk Layer**: Live CAAMLv6 bulletins across the Alps mapped onto official `CC0-1.0` EAWS micro-region polygons with elevation bands, avalanche problems, and aspect rose. The selected day's bulletin is used. Until it is published, the newest one is shown with its day, and areas without a bulletin are hatched.
 - **Cloud Cover Layer**: Live & 48h forecasted cloud cover (`Total`, `Low`, `Mid`, `High`).
 - **Wind, Ground Temperature & Precipitation Layers**: One forecast for every zoom level, with points about 1 km apart for the first 33 hours and 2 km after that. Coarser views show averages of the same data, and from zoom 8 on the points do not change at all. The legend shows the lowest and highest value in view.
@@ -85,7 +85,7 @@ npm run data:hiking -- <hiking.opl>
 ### Refreshing Protected Areas and Huts
 
 ```bash
-node scripts/build-places.mjs <places.geojsonseq> <swiss-zones.geojsonseq>   # the commands that prepare the input are at its top
+node scripts/build-places.mjs <bavaria.geojsonseq> <places.geojsonseq> <swiss-zones.geojsonseq>   # the commands that prepare the input are at its top
 ```
 
 ### Refreshing the Trail Network and the Road Graph
@@ -130,6 +130,7 @@ In Xcode, select your Apple ID / Signing Team under **App → Signing & Capabili
 
 - **DEM / Terrain**: [Mapterhorn](https://mapterhorn.com/) (Terrarium WebP) with [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) fallback.
 - **Swiss Wildlife Areas**: [BAFU](https://www.bafu.admin.ch/jagdbanngebiete), from [data.geo.admin.ch](https://data.geo.admin.ch/).
+- **Bavarian Reserves**: Datenquelle: Bayerisches Landesamt für Umwelt, [www.lfu.bayern.de](https://www.lfu.bayern.de) (`CC BY 4.0`), outlines simplified.
 - **Weather Stations** (`CC BY 4.0`): [WSL Institute for Snow and Avalanche Research SLF](https://www.slf.ch/), [GeoSphere Austria](https://data.hub.geosphere.at/), and [avalanche.report](https://avalanche.report/weather/stations) with LWD Tirol, HD Tirol and others.
 - **Satellite Snow**: contains modified [Copernicus](https://www.copernicus.eu/) Sentinel data, from the [Sentinel-2 archive on AWS](https://registry.opendata.aws/sentinel-2-l2a-cogs/).
 - **Basemaps, Pistes, Lifts, Huts, Closed Areas, Trails & Roads**: [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (`ODbL`), [OpenFreeMap](https://openfreemap.org/) / [OpenMapTiles](https://www.openmaptiles.org/), [swisstopo](https://www.swisstopo.admin.ch/) SWISSIMAGE, and Esri World Imagery.

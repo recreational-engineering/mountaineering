@@ -7,12 +7,17 @@ export interface Zone {
   website?: string;
   /** What the map says about the area, in its own language. */
   note?: string;
-  /** Closed, or a request to keep out, or a duty to stay on the paths. "reserve" has no such rule on the map. */
+  /**
+   * Closed, or a request to keep out, or a duty to stay on the paths. "reserve" has no such rule on
+   * the map. The app shows all but "closed" as restricted, see `categoryOf`.
+   */
   rule: 'closed' | 'avoid' | 'paths' | 'reserve';
   /** Yearly periods from and to, both month × 100 + day. */
   periods?: Array<[from: number, to: number]>;
   /** Valid in winter without exact days on the map. */
   season?: 'winter';
+  /** Lies within another restricted area, so drawing it too would only darken the map. */
+  inside?: true;
   polygons: number[][][][];
 }
 
@@ -52,8 +57,13 @@ export function zonePeriodText(zone: Zone): string {
   return zone.season === 'winter' ? 'Winter' : 'All year';
 }
 
+export type ZoneCategory = 'closed' | 'restricted';
+export const categoryOf = (zone: Zone): ZoneCategory => (zone.rule === 'closed' ? 'closed' : 'restricted');
+export const ZONE_CATEGORY_TEXT: Record<ZoneCategory, string> = { closed: 'No access', restricted: 'Restricted' };
+
+/** What a restriction asks for, in the details of a place. */
 export const ZONE_RULE_TEXT: Record<Zone['rule'], string> = {
-  closed: 'Closed',
+  closed: '',
   avoid: 'Please keep out',
   paths: 'Stay on paths',
   reserve: 'Nature reserve',
@@ -166,11 +176,11 @@ export class PlaceStore {
     return {
       type: 'FeatureCollection' as const,
       features: this.zones
-        .filter((zone) => isZoneActive(zone, date))
+        .filter((zone) => !zone.inside && isZoneActive(zone, date))
         .sort((a, b) => STRICTEST.indexOf(b.rule) - STRICTEST.indexOf(a.rule))
         .map((zone) => ({
           type: 'Feature' as const,
-          properties: { rule: zone.rule },
+          properties: { category: categoryOf(zone) },
           geometry: { type: 'MultiPolygon' as const, coordinates: zone.polygons },
         })),
     };

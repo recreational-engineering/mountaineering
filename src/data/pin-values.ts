@@ -44,7 +44,7 @@ import {
   type TerrainWindow,
 } from './surface-tile';
 import { sunShareToRgba } from './sun-shadow';
-import { isZoneActive, ZONE_RULE_TEXT, type Zone } from './places';
+import { categoryOf, isZoneActive, ZONE_CATEGORY_TEXT, type Zone } from './places';
 import type { SurfaceLayerId, SurfaceWeatherStore } from './surface-weather';
 
 /** What an overlay shows at the pin. */
@@ -148,8 +148,8 @@ export function zonesPinValue(zones: Zone[], date: string): PinValue {
   const zone = zones.find((z) => isZoneActive(z, date));
   return {
     id: 'zones',
-    text: zone ? ZONE_RULE_TEXT[zone.rule] : 'None known',
-    color: zone ? ZONE_COLORS[zone.rule] : null,
+    text: zone ? ZONE_CATEGORY_TEXT[categoryOf(zone)] : 'None known',
+    color: zone ? ZONE_COLORS[categoryOf(zone)] : null,
     isKnown: true,
   };
 }

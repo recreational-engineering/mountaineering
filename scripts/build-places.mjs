@@ -1,20 +1,21 @@
 /**
- * Bundles the closed areas, the nature reserves and the huts of the Alps from OpenStreetMap, and the
- * Swiss wildlife areas with their winter routes (scripts/read-swiss-zones.py):
+ * Bundles the closed areas, the nature reserves and the huts of the Alps from OpenStreetMap, the Swiss
+ * wildlife areas with their winter routes (scripts/read-swiss-zones.py) and the official reserves of
+ * Bavaria (scripts/read-bavarian-reserves.py):
  * public/places/zones.json, reserves.json, zone-routes.json and huts.json.
  *
  *   osmium tags-filter alps.osm.pbf wr/boundary=protected_area,national_park wr/leisure=nature_reserve \
  *     wr/protection_title nwr/tourism=alpine_hut,wilderness_hut -o places.osm.pbf
  *   echo '{"attributes":{"type":true,"id":true},"linear_tags":false,"area_tags":true}' > export.json
  *   osmium export places.osm.pbf -c export.json --geometry-types=point,polygon -f geojsonseq -o places.geojsonseq
- *   node scripts/build-places.mjs places.geojsonseq swiss-zones.geojsonseq
+ *   node scripts/build-places.mjs bavaria.geojsonseq places.geojsonseq swiss-zones.geojsonseq
  */
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { readHut, readZones, simplifyLine, simplifyRing } from './places-tags.mjs';
+import { markInside, matchOfficial, readHut, readZones, simplifyLine, simplifyRing } from './places-tags.mjs';
 import { inAlps } from './vector-tiles.mjs';
 
 const OUT = resolve(dirname(fileURLToPath(import.meta.url)), '../public/places');
@@ -26,6 +27,8 @@ const zones = [];
 const reserves = [];
 const huts = [];
 const routes = [];
+/** Official reserves, which come first in the input. */
+const official = [];
 
 async function* linesOf(paths) {
   for (const path of paths) yield* createInterface({ input: createReadStream(path) });
@@ -39,25 +42,37 @@ for await (const raw of linesOf(files)) {
     routes.push(...lines.map(simplifyLine));
     continue;
   }
+  if (tags.lfu_id) {
+    official.push({ tags, geometry });
+    continue;
+  }
+  // The outline of the authority, with the rules from OpenStreetMap
+  const match = matchOfficial(official, tags, geometry);
+  if (match) Object.assign(match.tags, tags, { name: match.tags.name });
+  else add(geometry, tags);
+}
+for (const { tags, geometry } of official) add(geometry, tags);
+
+function add(geometry, tags) {
   const polygons =
     geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.type === 'MultiPolygon' ? geometry.coordinates : null;
   const start = polygons ? polygons[0][0][0] : geometry.coordinates;
-  if (!inAlps(start)) continue;
+  if (!tags.lfu_id && !inAlps(start)) return;
 
   const hut = readHut(tags);
   if (hut) {
     const ring = polygons?.[0][0];
     const at = ring ? [0, 1].map((axis) => (Math.min(...ring.map((p) => p[axis])) + Math.max(...ring.map((p) => p[axis]))) / 2) : start;
     huts.push({ lng: +at[0].toFixed(5), lat: +at[1].toFixed(5), ...hut });
-    continue;
+    return;
   }
   const found = polygons ? readZones(tags) : [];
-  if (found.length === 0) continue;
+  if (found.length === 0) return;
   for (const zone of found) {
     const isReserve = zone.rule === 'reserve';
     // Without the outer ring, nothing is left of the area
     const outlines = polygons
-      .map((p) => p.map((ring) => simplifyRing(ring, isReserve ? 15 : undefined)))
+      .map((p) => p.map((ring) => simplifyRing(ring, isReserve && !tags.lfu_id ? 15 : undefined)))
       .flatMap(([outer, ...holes]) => (outer ? [[outer, ...holes.filter(Boolean)]] : []));
     if (outlines.length > 0) (isReserve ? reserves : zones).push({ ...zone, polygons: outlines });
   }
@@ -87,6 +102,7 @@ for (const hut of huts.sort((a, b) => details(b) - details(a) || a.lng - b.lng))
   cells.set(key, [...(cells.get(key) ?? []), hut]);
 }
 kept.sort((a, b) => a.lng - b.lng || a.lat - b.lat);
+markInside([...zones, ...reserves]);
 for (const list of [zones, reserves]) list.sort((a, b) => a.polygons[0][0][0][0] - b.polygons[0][0][0][0]);
 
 await mkdir(OUT, { recursive: true });

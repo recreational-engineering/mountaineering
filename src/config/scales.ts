@@ -389,8 +389,7 @@ export const SUN_RGBA: Rgba = [255, 196, 40, 80];
 export const SEEN_SNOW_RGBA: Rgba = [214, 240, 255, 255];
 export const BARE_GROUND_RGBA: Rgba = [168, 98, 46, 255];
 
-/** Closed areas by their rule: closed, please keep out, stay on the paths. */
-export const ZONE_COLORS = { closed: '#ff3b3b', avoid: '#ff9d2e', paths: '#ffe05c', reserve: '#4ade80' } as const;
+export const ZONE_COLORS = { closed: '#ff3b3b', restricted: '#ff9d2e' } as const;
 
 export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
   'satellite-snow': {
@@ -403,12 +402,11 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
   },
   zones: {
     id: 'zones',
-    title: 'Nature Protection',
+    title: 'Restricted',
     unit: '',
-    gradientCss: `linear-gradient(90deg, ${ZONE_COLORS.closed} 0% 25%, ${ZONE_COLORS.avoid} 25% 50%, ${ZONE_COLORS.paths} 50% 75%, ${ZONE_COLORS.reserve} 75% 100%)`,
-    lowLabel: 'Closed',
-    midLabel: 'Keep out · On paths',
-    highLabel: 'Reserve',
+    gradientCss: `linear-gradient(90deg, ${ZONE_COLORS.closed} 0% 50%, ${ZONE_COLORS.restricted} 50% 100%)`,
+    lowLabel: 'No access',
+    highLabel: 'Restricted',
   },
   sun: {
     id: 'sun',

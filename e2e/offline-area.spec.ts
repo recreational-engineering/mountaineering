@@ -22,7 +22,7 @@ const LAYERS = {
   'snow-quality': /\d/,
   'new-snow-24': /cm/,
   'new-snow-72': /cm/,
-  zones: /Closed/,
+  zones: /No access/,
   'satellite-snow': /Snow, Mon 28 Dec/,
 };
 
@@ -347,10 +347,10 @@ test('shows a hut and the closed area around it without internet', async () => {
   const { width, height } = page.viewportSize()!;
   const card = page.locator('#point-inspector');
   await tapUntil(width / 2, height / 2, 'Testhütte');
-  await expect(page.locator('#pin-value-zones strong')).toHaveText('Closed');
+  await expect(page.locator('#pin-value-zones strong')).toHaveText('No access');
   await page.locator('#inspector-expand-btn').click();
   await expect(page.locator('#inspector-hut')).toContainText(/Jun-Oct.*8 beds/s);
-  await expect(page.locator('#inspector-zones')).toContainText(/Ruhezone.*Naturschutzgebiet Test\s*Nature reserve/s);
+  await expect(page.locator('#inspector-zones')).toContainText(/Ruhezone.*Naturschutzgebiet Test\s*Restricted · Nature reserve/s);
   await expect(card).toContainText('Seen by satellite');
 });
 

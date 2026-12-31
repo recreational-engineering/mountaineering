@@ -9,7 +9,7 @@ import {
 import { cloudPinValue } from '../data/pin-values';
 import { lngLatToTilePixel, metersPerPixelAtLat } from '../data/dem';
 import { computeSlabs1LR } from '../data/slabs';
-import { isZoneActive } from '../data/places';
+import { isZoneActive, PlaceStore } from '../data/places';
 import { deriveSnowQualitySeries } from '../data/snow-quality';
 import { loadTerrainWindow, renderSurfaceTile, windTerrainFactor } from '../data/surface-tile';
 import type { SurfaceLayerId } from '../data/surface-weather';
@@ -17,6 +17,7 @@ import type { LayerId } from '../types';
 import { forecastCheck, mean, PLACES, spotsAround, terrainAt, type Place, type RawCell } from './overlay-fixtures';
 import { recordedSnowMap, snowCheck, type RawImage } from './snow-fixtures';
 import { bulletins, moveTo, OVERLAYS, readOverlay, startSession, zoneStore, type Session } from './overlay-readings';
+import bavarianReserves from './fixtures/bavarian-reserves.json';
 import rawZoneData from './fixtures/zones-raw.json';
 
 const rawZones = rawZoneData as unknown as Array<{ tags: Record<string, string | undefined>; polygons: number[][][][] }>;
@@ -391,6 +392,20 @@ describe.each(PLACES)('Raw data at $name', (place) => {
       await CHECKS[id](place, place.checks.find((c) => c.hour === hour)!.cells, hour);
     }
   }, 20_000);
+});
+
+describe('Reserves of Bavaria compared with the official list', () => {
+  it('shows every one of them', () => {
+    expect(bavarianReserves.length).toBeGreaterThan(300);
+    const missing = bavarianReserves.filter(([, name, lng, lat]) => !zoneStore.zonesAt(lng as number, lat as number).some((z) => z.name === name));
+    expect(missing).toEqual([]);
+  });
+
+  it('draws each on the map all year', () => {
+    const drawn = new PlaceStore('/');
+    drawn.zones = zoneStore.zones.filter((zone) => !zone.inside && isZoneActive(zone, '2027-07-15'));
+    expect(bavarianReserves.filter(([, , lng, lat]) => drawn.zonesAt(lng as number, lat as number).length === 0)).toEqual([]);
+  });
 });
 
 describe('Protected areas compared with untouched areas of OpenStreetMap and BAFU', () => {

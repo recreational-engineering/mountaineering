@@ -20,7 +20,7 @@ export const LAYER_INFO: Record<LayerId, string> = {
   'new-snow-24': 'Forecast fresh snow of the 24 hours before the selected time, without settling.',
   'new-snow-72': 'Forecast fresh snow of the 72 hours before the selected time, without settling.',
   zones:
-    'Closed areas, areas to keep out of and areas where you must stay on the paths, on the selected day, and all nature reserves. From OpenStreetMap and the Swiss federal wildlife areas. Areas can be missing, so signs on site count.',
+    'No access: closed on the selected day. Restricted: nature reserves and other areas with rules, such as staying on the paths. Tap an area for its rules. From OpenStreetMap, the Bavarian environment agency (LfU) and the Swiss federal wildlife areas. Areas can be missing, so signs on site count.',
   'satellite-snow':
     'Snow or bare ground in the newest cloud-free Sentinel-2 image of the last 30 days. Trees can hide the snow below them.',
 };
