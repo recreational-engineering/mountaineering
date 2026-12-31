@@ -1,0 +1,101 @@
+name: Save a tour from the app
+
+# The app opens a filled in issue. The owner's own is saved at once, anybody else's when the owner
+# adds the label "approved". The tours are in tours.json on the branch tour-data.
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  save:
+    if: >-
+      contains(github.event.issue.body, '<!-- tour-data') &&
+      (github.event.action == 'opened' ||
+      (github.event.label.name == 'approved' && github.event.sender.id == github.event.repository.owner.id))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One run at a time for each issue. GitHub drops waiting runs of a shared group, and with them
+    # tours, so runs of different issues instead start over when another one was faster.
+    concurrency:
+      group: save-tour-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    # Anybody can write the issue. Its text is only read by the script, from the event file.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.issue.number }}
+    steps:
+      - name: Checkout the script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /scripts/save-tour.mjs
+            /src/config/
+            /src/tour/
+            /public/huts/catalog.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Save the tour
+        id: save
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          tours="$RUNNER_TEMP/tours.json"
+          gh api "repos/$GH_REPO/issues/$NUMBER/comments?per_page=100" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body' > "$RUNNER_TEMP/comments.txt"
+          for try in 1 2 3 4 5; do
+            rm -f "$tours"
+            parent=''
+            if git fetch --depth 1 origin tour-data; then
+              parent=$(git rev-parse FETCH_HEAD)
+              git show "$parent:tours.json" > "$tours"
+            fi
+            result=$(node scripts/save-tour.mjs "$GITHUB_EVENT_PATH" "$tours" public/huts/catalog.json \
+              "$RUNNER_TEMP/comments.txt" "$RUNNER_TEMP/comment.md")
+            echo "$result"
+            if ! grep -qx 'action=save' <<< "$result"; then exit 0; fi
+            # Writes the commit without a checkout. A first commit has no parent
+            blob=$(git hash-object -w "$tours")
+            tree=$({
+              if [ -n "$parent" ]; then git ls-tree "$parent" | grep -v $'\ttours.json$' || true; fi
+              printf '100644 blob %s\ttours.json\n' "$blob"
+            } | git mktree)
+            commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Save $(sed -n 's/^id=//p' <<< "$result") from issue $NUMBER")
+            # Refused when another run was faster, or when the branch could not be read above
+            if git push origin "$commit:refs/heads/tour-data"; then exit 0; fi
+            sleep $((try * 3))
+          done
+          exit 1
+
+      - name: Answer on the issue
+        shell: bash
+        env:
+          ACTION: ${{ steps.save.outputs.action }}
+        run: |
+          case "$ACTION" in
+            propose | ask-again)
+              gh label create tour-proposal --color D9A441 --description 'A hut or tour from the app' --force
+              gh label create approved --color 2EA043 --description 'The owner adds this to save the tour' --force
+              gh issue edit "$NUMBER" --add-label tour-proposal
+              ;;
+          esac
+          if [ "$ACTION" = ignore ]; then exit 0; fi
+          gh issue comment "$NUMBER" --body-file "$RUNNER_TEMP/comment.md"
+          if [ "$ACTION" = ask-again ]; then gh issue edit "$NUMBER" --remove-label approved; fi
+          if [ "$ACTION" = save ]; then gh issue close "$NUMBER" --reason completed; fi
+
+      - name: Say that it failed
+        if: failure()
+        run: gh issue comment "$NUMBER" --body 'This could not be saved because of an error. The owner of the app can add the label `approved` (again) to retry.'

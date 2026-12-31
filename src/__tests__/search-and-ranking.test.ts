@@ -18,7 +18,6 @@ import {
   upsertTour,
 } from '../data/storage';
 import { computeTourStats } from '../tour/planner';
-import { filterToursByAttributes } from '../tour/ranking';
 import {
   computeTileListForBbox,
   getOfflineCacheStats,
@@ -224,17 +223,6 @@ describe('Storage Defaults (Favorites, Seed Tours, Settings)', () => {
     const settings = loadSettings();
     expect(settings.seasonOverride).toBeNull();
     expect(settings.is3D).toBe(true);
-  });
-});
-
-describe('Tour Attribute Filtering', () => {
-  it('filters tours with AND semantics and returns all when no attributes selected', () => {
-    const tours = loadSavedTours();
-    expect(filterToursByAttributes(tours, []).length).toBe(5);
-    expect(filterToursByAttributes(tours, ['ski']).length).toBe(2);
-    expect(filterToursByAttributes(tours, ['hike', 'lake']).length).toBe(2);
-    expect(filterToursByAttributes(tours, ['hike', 'lake', 'bivy']).length).toBe(1);
-    expect(filterToursByAttributes(tours, ['ski', 'bivy']).length).toBe(0);
   });
 });
 

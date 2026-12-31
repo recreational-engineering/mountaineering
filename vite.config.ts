@@ -14,7 +14,7 @@ function listAppFilesInServiceWorker(): Plugin {
       outDir = join(config.root, config.build.outDir);
     },
     closeBundle() {
-      const files = ['index.html', 'manifest.webmanifest', 'assets', 'fonts', 'icons', 'places'].flatMap((name) => {
+      const files = ['index.html', 'manifest.webmanifest', 'assets', 'fonts', 'icons', 'places', 'huts/catalog.json'].flatMap((name) => {
         const path = join(outDir, name);
         if (/\.\w+$/.test(name)) return [path];
         return readdirSync(path, { recursive: true, withFileTypes: true })

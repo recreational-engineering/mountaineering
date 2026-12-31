@@ -339,6 +339,14 @@ export class DriveTimes {
     return this.seconds !== null;
   }
 
+  /** Drive times from another place with the same road data. */
+  from(home: HomeLocation): DriveTimes {
+    const other = new DriveTimes(this.load);
+    other.loading = this.loading;
+    other.setHome(home);
+    return other;
+  }
+
   /** Call `prepare` afterwards. */
   setHome(home: HomeLocation): void {
     if (this.home?.lng === home.lng && this.home.lat === home.lat) return;

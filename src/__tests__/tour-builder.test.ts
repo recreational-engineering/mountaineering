@@ -71,6 +71,26 @@ describe('Adding a tour without a GPX file', () => {
     expect(b.options[0].plan.distanceM).toBeLessThan(b.options[1].plan.distanceM);
   });
 
+  it('leads over a start, waypoints and a goal, in any order', async () => {
+    const b = builder('summer');
+    const [hut] = await searchGoals('Watzmannhaus');
+    await b.setGoal(hut);
+    const { line } = b.options[0].plan;
+    const at = (share: number) => line[Math.floor((line.length - 1) * share)];
+    b.start('tap');
+    await b.addPoint({ lng: at(0)[0], lat: at(0)[1], name: 'My location' });
+    await b.addPoint({ lng: hut.lng, lat: hut.lat, name: hut.name });
+    await b.tapMap(at(0.4)[0], at(0.4)[1]);
+    const detour = b.line.length;
+    await b.movePointUp(2);
+    expect(b.taps.map((p) => p.name)).toEqual(['My location', expect.any(String), 'Watzmannhaus']);
+    expect(b.isConnecting).toBe(false);
+    expect(b.line.length, 'no way back to the waypoint any more').toBeLessThan(detour);
+    await b.removePoint(1);
+    expect(b.taps).toHaveLength(2);
+    expect(b.build('Hut', ['hike'])!.waypoints.at(-1)!.elevation).toBeGreaterThan(1850);
+  });
+
   it('follows the trails between quick taps, takes one back and closes a loop', async () => {
     const b = builder('summer');
     const [hut] = await searchGoals('Watzmannhaus');

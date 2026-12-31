@@ -6,6 +6,7 @@ import type {
   TourAttribute,
   TourRoute,
 } from '../types';
+import { DEFAULT_PACE } from '../tour/planner';
 import exampleTours from './example-tours.json';
 
 export const FAVORITES_STORAGE_KEY = 'mt_favorites_v1';
@@ -23,6 +24,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showStations: false,
   showNewSnow: false,
   home: { name: 'Munich', lng: 11.5755, lat: 48.1374 },
+  pace: DEFAULT_PACE,
 };
 
 function safeGetItem(key: string): string | null {
@@ -196,6 +198,7 @@ export function loadSettings(): AppSettings {
         return {
           ...DEFAULT_SETTINGS,
           ...(parsed as Partial<AppSettings>),
+          pace: { ...DEFAULT_PACE, ...(parsed as Partial<AppSettings>).pace },
         };
       }
     } catch {
