@@ -44,7 +44,7 @@ export class FakeInternet {
     switch (url.hostname) {
       case 'localhost': {
         const place = url.pathname.split('/places/')[1];
-        if (place) return send('application/json', JSON.stringify({ 'huts.json': HUTS, 'zones.json': ZONES, 'reserves.json': RESERVES, 'zone-routes.json': [] }[place] ?? []));
+        if (place && place !== 'hut-views.json') return send('application/json', JSON.stringify({ 'huts.json': HUTS, 'zones.json': ZONES, 'reserves.json': RESERVES, 'zone-routes.json': [] }[place] ?? []));
         if (url.pathname.endsWith('/stations.json')) return send('application/json', JSON.stringify(stations()));
         const snow = url.pathname.split('/snow/')[1];
         if (snow) return send('application/octet-stream', snowFile(snow));

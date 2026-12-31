@@ -12,6 +12,7 @@ import {
 } from '../tour/tour-list';
 import type { TourAttribute } from '../types';
 import { escapeHtml, sanitizeHttpUrl } from '../utils/html';
+import { similarMarkup, type AddState, type ShownSuggestion, type SimilarHuts } from './similar-huts';
 import { attachTouchSlider } from './touch-slider';
 
 export interface TourListView {
@@ -36,6 +37,10 @@ export interface TourListCallbacks {
   /** Ratings of a hut that is only on this device. */
   onRateHut: (item: TourListItem, change: Pick<Partial<HutFacts>, 'food' | 'pano' | 'perks'>) => void;
   onDelete: (item: TourListItem) => void;
+  /** Rejects with a readable reason. */
+  onFindSimilar: (item: TourListItem) => Promise<ShownSuggestion[]>;
+  /** The id under which the hut now stands in the list, or null when it could not be added. */
+  onAddSimilar: (hut: ShownSuggestion) => Promise<string | null>;
   onClose: () => void;
 }
 
@@ -272,7 +277,7 @@ export function detailMarkup(item: TourListItem, withWeather: boolean, homeName:
     more: `${tour.way && wayFacts(tour.way).length > 0 ? `<p class="tl-way">Route: ${wayFacts(tour.way).join(' · ')}</p>` : ''}${website ? `<a class="tl-link" href="${escapeHtml(website)}" target="_blank" rel="noopener noreferrer">${escapeHtml(hostOf(website))}${LINK_SVG}</a>` : ''}${
       credit ? `<p class="tl-credit">Photo: ${escapeHtml(credit)}</p>` : ''
     }`,
-    foot: '<button type="button" class="tl-primary" data-act="plan">Plan tour</button>',
+    foot: `${tour.attributes.includes('hut') ? '<button type="button" class="tl-secondary" data-act="similar">Similar huts</button>' : ''}<button type="button" class="tl-primary" data-act="plan">Plan tour</button>`,
   };
 }
 
@@ -347,7 +352,10 @@ const pageMarkup = `
 
 const DETAIL_PARTS = ['hero', 'scores', 'facts', 'worth', 'pending', 'more', 'foot'] as const;
 
-type Sheet = { kind: 'detail'; id: string } | { kind: 'compare'; ids: string[] };
+type Sheet =
+  | { kind: 'detail'; id: string }
+  | { kind: 'compare'; ids: string[] }
+  | { kind: 'similar'; id: string; found: SimilarHuts; added: Map<number, AddState> };
 
 /** The markup each element was last filled with. */
 const filled = new WeakMap<Element, string>();
@@ -569,24 +577,69 @@ export class TourListPanel {
     }
     const item = this.itemOf(this.sheet.id);
     if (!item) return this.closeSheet();
+    if (this.sheet.kind === 'similar') {
+      const { found, added } = this.sheet;
+      return fill(this.sheetScroller.querySelector('.tl-similar-list')!, similarMarkup(found, added));
+    }
     const markup = detailMarkup(item, state.withWeather, homeName, this.isDeleting);
     for (const part of DETAIL_PARTS) fill(this.sheetScroller.querySelector(`.tl-${part}`)!, markup[part]);
   }
 
   private openSheet(sheet: Sheet): void {
-    this.sheet = sheet;
-    this.isDeleting = false;
-    const name = sheet.kind === 'detail' ? this.itemOf(sheet.id)?.tour.name : 'Compare';
-    this.dialog.setAttribute('aria-label', name ?? '');
-    this.dialog.classList.toggle('wide', sheet.kind === 'compare');
-    this.sheetScroller.innerHTML = `
-      <button type="button" class="tl-round tl-close" data-act="close" aria-label="Close">${CLOSE_SVG}</button>
-      ${sheet.kind === 'detail' ? DETAIL_PARTS.map((part) => `<div class="tl-part tl-${part}"></div>`).join('') : '<div class="tl-compare-body"></div>'}`;
-    this.updateSheet();
+    this.showInSheet(sheet);
     this.dialog.showModal();
     this.sheetScroller.scrollTop = 0;
     history.pushState(null, '', location.href);
     this.hasHistoryEntry = true;
+  }
+
+  /** Also turns the open sheet into another one. */
+  private showInSheet(sheet: Sheet): void {
+    this.sheet = sheet;
+    this.isDeleting = false;
+    const tourName = sheet.kind === 'compare' ? '' : (this.itemOf(sheet.id)?.tour.name ?? '');
+    const label = { detail: tourName, compare: 'Compare', similar: `Similar to ${tourName}` }[sheet.kind];
+    this.dialog.setAttribute('aria-label', label);
+    this.dialog.classList.toggle('wide', sheet.kind === 'compare');
+    this.sheetScroller.innerHTML = `
+      <button type="button" class="tl-round tl-close" data-act="close" aria-label="Close">${CLOSE_SVG}</button>
+      ${
+        {
+          detail: () => DETAIL_PARTS.map((part) => `<div class="tl-part tl-${part}"></div>`).join(''),
+          compare: () => '<div class="tl-compare-body"></div>',
+          similar: () => `<header class="tl-similar-title">
+              <button type="button" class="tl-icon-btn" data-act="back" aria-label="Back to ${escapeHtml(tourName)}">${PREV_SVG}</button>
+              <h2>${escapeHtml(label)}</h2>
+            </header>
+            <div class="tl-similar-list"></div>`,
+        }[sheet.kind]()
+      }`;
+    this.updateSheet();
+    this.sheetScroller.scrollTop = 0;
+  }
+
+  private async showSimilar(item: TourListItem): Promise<void> {
+    const sheet: Sheet = { kind: 'similar', id: item.tour.id, found: 'searching', added: new Map() };
+    this.showInSheet(sheet);
+    this.sheetScroller.querySelector<HTMLElement>('[data-act="back"]')?.focus({ preventScroll: true });
+    try {
+      const huts = await this.callbacks.onFindSimilar(item);
+      sheet.found = huts.length > 0 ? { huts } : { problem: 'No similar hut that is not in the list yet' };
+    } catch (err) {
+      sheet.found = { problem: err instanceof Error ? err.message : 'Not found' };
+    }
+    if (this.sheet === sheet) this.updateSheet();
+  }
+
+  private async addSimilar(index: number): Promise<void> {
+    const { sheet } = this;
+    if (sheet?.kind !== 'similar' || typeof sheet.found !== 'object' || !('huts' in sheet.found) || sheet.added.has(index)) return;
+    sheet.added.set(index, 'adding');
+    this.updateSheet();
+    const tourId = await this.callbacks.onAddSimilar(sheet.found.huts[index]);
+    if (tourId === null) sheet.added.delete(index);
+    else sheet.added.set(index, { tourId });
+    if (this.sheet === sheet) this.updateSheet();
   }
 
   /** `then` runs once the history is back at the list, so that it can change the address itself. */
@@ -626,7 +679,7 @@ export class TourListPanel {
   private act(act: string, el: HTMLElement): void {
     if (!this.view) return;
     const { state } = this.view;
-    const id = el.closest<HTMLElement>('[data-id]')?.dataset.id ?? (this.sheet?.kind === 'detail' ? this.sheet.id : undefined);
+    const id = el.closest<HTMLElement>('[data-id]')?.dataset.id ?? (this.sheet && this.sheet.kind !== 'compare' ? this.sheet.id : undefined);
     const item = this.itemOf(id);
     switch (act) {
       case 'add':
@@ -649,6 +702,13 @@ export class TourListPanel {
         return this.openSheet({ kind: 'compare', ids: [...this.picked] });
       case 'close':
         return this.closeSheet();
+      case 'add-similar':
+        return void this.addSimilar(Number(el.dataset.index));
+      case 'open-added': {
+        const added = this.sheet?.kind === 'similar' ? this.sheet.added.get(Number(el.dataset.index)) : undefined;
+        if (typeof added === 'object' && this.itemOf(added.tourId)) this.showInSheet({ kind: 'detail', id: added.tourId });
+        return;
+      }
       case 'unpick':
         this.picked = this.picked.filter((p) => p !== el.dataset.unpick);
         return this.update();
@@ -665,6 +725,10 @@ export class TourListPanel {
     switch (act) {
       case 'open':
         return this.openSheet({ kind: 'detail', id: item.tour.id });
+      case 'similar':
+        return void this.showSimilar(item);
+      case 'back':
+        return this.showInSheet({ kind: 'detail', id: item.tour.id });
       case 'pick':
         this.picked = this.picked.includes(item.tour.id)
           ? this.picked.filter((p) => p !== item.tour.id)
