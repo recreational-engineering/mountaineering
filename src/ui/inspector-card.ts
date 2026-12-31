@@ -1,4 +1,6 @@
 import { EAWS_DANGER_SCALE, LAYER_LEGENDS, slopeAngleToHex, slopeSteepnessLabel } from '../config/scales';
+import { formatShortDay } from '../config/alps';
+import { bulletinDay } from '../data/avalanche';
 import { aspectDegToCardinal } from '../data/dem';
 import type { PinValue } from '../data/pin-values';
 import type { AvalancheRegionData, LayerId, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
@@ -96,7 +98,7 @@ function renderSlabsSection(slabs: SlabsBreakdown | null): string {
         <div class="kv-grid">
           <div class="kv-row"><span>MSA40</span><span>${slabs.msa40Deg.toFixed(1)}°</span></div>
           <div class="kv-row"><span>Local slope</span><span>${slabs.localSlopeDeg.toFixed(1)}°</span></div>
-          <div class="kv-row"><span>Danger level</span><span>${slabs.dangerLevel}${dlSub} (eff ${slabs.effectiveDL.toFixed(1)})</span></div>
+          <div class="kv-row"><span>Danger level</span><span>${Number(slabs.dangerLevel.toFixed(1))}${dlSub} (eff ${slabs.effectiveDL.toFixed(1)})</span></div>
           <div class="kv-row"><span>Critical elevation</span><span>${escapeHtml(ceLabel)}</span></div>
           <div class="kv-row"><span>Elevation offset (DCE)</span><span>${dceSign}${Math.round(slabs.dceM)} m</span></div>
           <div class="kv-row"><span>Aspect overlap (AOF)</span><span>${Math.round(slabs.aof * 100)}%</span></div>
@@ -161,7 +163,7 @@ function renderOfficialBulletin(avy: AvalancheRegionData | null): string {
         ${avy.maxLevel >= 1 ? buildAspectRoseSvg(avy.criticalAspects, scale.color) : ''}
         <div style="flex:1;min-width:0">
           ${ratingsHtml || ''}
-          ${avy.bulletinDate ? `<div class="note">Issued ${escapeHtml(avy.bulletinDate)}</div>` : ''}
+          ${avy.bulletinDate ? `<div class="note${avy.isForOtherDay ? ' warn' : ''}">For ${escapeHtml(formatShortDay(bulletinDay(avy) ?? avy.bulletinDate))}</div>` : ''}
         </div>
       </div>
       ${problemsHtml}

@@ -193,6 +193,8 @@ export interface AvalancheRegionData {
   providerName: string;
   providerUrl: string;
   bulletinDate?: string;
+  /** The selected day has no bulletin yet, this is the newest one before or the saved one. */
+  isForOtherDay?: boolean;
   centroid?: [number, number];
   bbox?: [number, number, number, number];
 }

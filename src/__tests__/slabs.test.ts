@@ -10,6 +10,7 @@ import {
   computeSnowlineMask,
   evaluateSlabsPoint,
 } from '../data/slabs';
+import { drawSlabsTile, SLABS_HALO, SLABS_TILE_SIZE, slabsMeshForTile } from '../data/slabs-tile';
 import type { DemSample, SlabsRegionSummary, WeatherPointSample } from '../types';
 
 function makeDem(overrides: Partial<DemSample> = {}): DemSample {
@@ -273,6 +274,44 @@ describe('SLABS / SLABS-1LR Avalanche Risk Detail model', () => {
     // Respects PM period
     const deepAPm = blendRegionsAtPoint(regions, 10.5, 46.5, 'pm');
     expect(deepAPm?.dangerLevel).toBeCloseTo(2.5, 2);
+  });
+
+  it('never softens danger level 5 inside its region, on the map either', () => {
+    const box = (id: string, west: number, east: number, numericDL: number): SlabsRegionSummary => ({
+      id,
+      regionName: id,
+      bbox: [west, 46, east, 47],
+      centroid: [(west + east) / 2, 46.5],
+      rings: [[[west, 46], [east, 46], [east, 47], [west, 47], [west, 46]]],
+      numericDL,
+      criticalElevationM: 2000,
+      elevationDirection: 'above',
+      criticalAspectsMask: 255,
+    });
+    const regions = [box('A', 10, 11, 2), box('B', 11, 12, 5)];
+    const at = (lng: number) => blendRegionsAtPoint(regions, lng, 46.5, 'am')!.dangerLevel;
+    for (const lng of [11, 11.001, 11.01, 11.5]) expect(at(lng)).toBe(5);
+    // Fades without a jump
+    for (let lng = 10.96; lng < 11; lng += 0.0005) expect(Math.abs(at(lng + 0.0005) - at(lng))).toBeLessThan(0.15);
+    expect(at(10.965)).toBeCloseTo(2, 5);
+
+    // A 35° slope below the critical elevation, drawn at several zooms
+    for (const z of [8, 10, 11, 13]) {
+      const n = 2 ** z;
+      const x = Math.floor(((11.0001 + 180) / 360) * n);
+      const rad = (46.5 * Math.PI) / 180;
+      const y = Math.floor(((1 - Math.asinh(Math.tan(rad)) / Math.PI) / 2) * n);
+      const mesh = slabsMeshForTile(regions, 'am', z, x, y)!;
+      const mpp = (156543.03 * Math.cos(rad)) / n;
+      const size = SLABS_TILE_SIZE + 2 * SLABS_HALO;
+      const slope = Float32Array.from({ length: size * size }, (_, i) => (i % size) * mpp * 0.7);
+      const tile = drawSlabsTile(mesh, slope, z, x, y, null);
+      const lngOf = (px: number) => ((x + (px + 0.5) / SLABS_TILE_SIZE) / n) * 360 - 180;
+      const row = 128 * SLABS_TILE_SIZE;
+      for (let px = 0; px < SLABS_TILE_SIZE; px++) {
+        if (lngOf(px) > 11 && lngOf(px) < 12) expect(tile.scores[row + px]).toBe(1);
+      }
+    }
   });
 
   it('evaluates full white-box SlabsBreakdown for available and unavailable bulletins', () => {

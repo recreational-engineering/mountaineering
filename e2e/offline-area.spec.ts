@@ -201,6 +201,17 @@ test('changes hour and day, searches and shows tours without internet', async ()
   await expect(page.locator('#tour-panel [data-tour-id]').first()).toBeVisible();
 });
 
+test('names the day of the saved avalanche bulletin when another day is selected', async () => {
+  await open(12, 'avalanche-official');
+  await expect(page.locator('#layer-card-toggle')).toBeVisible();
+  const notice = page.locator('#bulletin-notice');
+  await page.locator('#date-next-btn').click();
+  await expect(notice).toBeInViewport();
+  await expect(notice).toContainText(/bulletin for \w+ \d+ \w+/);
+  await page.locator('#date-prev-btn').click();
+  await expect(notice).toBeHidden();
+});
+
 test('says so when a download is not possible, and stays usable', async () => {
   await open(13);
   await page.locator('#tool-settings-btn').click();

@@ -1,4 +1,4 @@
-import { AVALANCHE_PROVIDERS, EAWS_REGION_GROUPS } from '../config/alps';
+import { AVALANCHE_PROVIDERS, EAWS_REGION_GROUPS, formatLocalDate } from '../config/alps';
 import {
   AVALANCHE_PROBLEM_LABELS,
   dangerStringToLevel,
@@ -412,22 +412,40 @@ function computeRingsBboxAndCentroid(
   return { bbox, centroid };
 }
 
-function formatUtcDate(date: Date): string {
-  return date.toISOString().slice(0, 10);
+function addDays(date: Date, days: number): string {
+  return formatLocalDate(new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 12));
 }
 
-function buildFetchDates(requestedDate?: string): string[] {
-  const now = new Date();
-  const today = formatUtcDate(now);
-  const yesterday = formatUtcDate(new Date(now.getTime() - 86400_000));
-  const dates: string[] = [];
+/** Days whose files are asked for, the best first. Bulletins appear at most one day ahead. */
+export function buildFetchDates(requestedDate?: string, now = new Date()): string[] {
+  const [yesterday, today, tomorrow] = [-1, 0, 1].map((d) => addDays(now, d));
+  if (!requestedDate || requestedDate === today) return [today, yesterday];
+  if (requestedDate < today) return [requestedDate];
+  return [tomorrow, today, yesterday];
+}
 
-  if (requestedDate && (requestedDate === today || requestedDate === yesterday)) {
-    dates.push(requestedDate);
+/** Around noon in the Alps. Bulletins change in the evening or in the morning. */
+const noonOf = (day: string) => Date.parse(`${day}T11:00:00Z`);
+
+/** The day whose noon a bulletin is valid at. */
+export function bulletinDay(b: AvalancheRegionData): string | undefined {
+  const from = Date.parse(b.validFrom ?? '');
+  const until = Date.parse(b.validUntil ?? '');
+  if (Number.isFinite(from) && Number.isFinite(until)) {
+    for (const ms of [until, until - 86400_000]) {
+      const day = new Date(ms).toISOString().slice(0, 10);
+      if (noonOf(day) >= from && noonOf(day) < until) return day;
+    }
   }
-  if (!dates.includes(today)) dates.push(today);
-  if (!dates.includes(yesterday)) dates.push(yesterday);
-  return dates;
+  return b.bulletinDate;
+}
+
+/** A bulletin that is valid for several days covers each of them. */
+export function isBulletinForDay(b: AvalancheRegionData, day: string): boolean {
+  const from = Date.parse(b.validFrom ?? '');
+  const until = Date.parse(b.validUntil ?? '');
+  if (Number.isFinite(from) && Number.isFinite(until)) return noonOf(day) >= from && noonOf(day) < until;
+  return b.bulletinDate === day;
 }
 
 function createTimeoutSignal(ms: number): { signal: AbortSignal; cleanup: () => void } {
@@ -465,7 +483,8 @@ async function fetchRegionGroupBulletin(
     }
   }
 
-  const fallbackDate = dates[0];
+  // These addresses always hold the newest bulletin, whatever day is selected
+  const fallbackDate = formatLocalDate(new Date());
 
   // Fallback for Switzerland via official SLF GeoJSON API
   if (code === 'CH') {
@@ -505,6 +524,20 @@ async function fetchRegionGroupBulletin(
   }
 
   return new Map();
+}
+
+const CACHE_KEEP_DAYS = 7;
+
+/** Regions that did not load keep the bulletin saved before, for the use without internet. */
+async function withSavedBulletins(
+  fresh: Map<string, AvalancheRegionData>
+): Promise<Map<string, AvalancheRegionData>> {
+  const oldest = addDays(new Date(), -CACHE_KEEP_DAYS);
+  const merged = new Map(fresh);
+  for (const [id, saved] of await loadBulletinsFromCacheAsync()) {
+    if (!merged.has(id) && (bulletinDay(saved) ?? '') >= oldest) merged.set(id, saved);
+  }
+  return merged;
 }
 
 interface CachedBulletinsPayload {
@@ -577,6 +610,8 @@ export class AvalancheService {
   >();
   private lastRequestedDate: string | undefined;
   private loadedFromCache = false;
+  private loadSeq = 0;
+  private loadingDate: string | undefined;
   private loadPromise: Promise<{
     geojson: GeoJsonFeatureCollection<GeoJsonGeometry, EawsRegionProperties>;
     loadedRegions: number;
@@ -605,9 +640,10 @@ export class AvalancheService {
         fromCache: this.loadedFromCache,
       };
     }
-    if (!forceRefresh && this.loadPromise) return this.loadPromise;
+    if (!forceRefresh && this.loadPromise && this.loadingDate === dateStr) return this.loadPromise;
 
-    this.lastRequestedDate = dateStr;
+    this.loadingDate = dateStr;
+    const seq = ++this.loadSeq;
 
     const promise = (async () => {
       const mod = await import('./eaws-alps-regions.json');
@@ -616,7 +652,6 @@ export class AvalancheService {
         EawsRegionProperties
       >;
 
-      this.regionMeta.clear();
       for (const feature of fc.features) {
         const rings = extractOuterRings(feature.geometry);
         const { bbox, centroid } = computeRingsBboxAndCentroid(rings, feature.properties.bbox);
@@ -638,23 +673,34 @@ export class AvalancheService {
         }
       }
 
+      let bulletins = freshBulletins;
       let fromCache = false;
       if (freshBulletins.size > 0) {
-        this.bulletins = freshBulletins;
-        this.loadedFromCache = false;
-        saveBulletinsToCache(this.bulletins);
+        const saved = await withSavedBulletins(freshBulletins);
+        // A bulletin that did not load now but is as new as a loaded one could be is still shown
+        const oldestShown = buildFetchDates(dateStr).at(-1)!;
+        bulletins = new Map([...saved].filter(([id, b]) => freshBulletins.has(id) || (bulletinDay(b) ?? '') >= oldestShown));
+        if (seq === this.loadSeq) saveBulletinsToCache(saved);
       } else {
-        const cached = await loadBulletinsFromCacheAsync();
-        this.bulletins = cached;
-        fromCache = cached.size > 0;
+        bulletins = await loadBulletinsFromCacheAsync();
+        fromCache = bulletins.size > 0;
+      }
+      for (const b of bulletins.values()) {
+        b.isForOtherDay = dateStr !== undefined && !isBulletinForDay(b, dateStr);
+      }
+      // An answer for a day that is no longer selected must not replace the current one
+      const isCurrent = seq === this.loadSeq;
+      if (isCurrent) {
+        this.bulletins = bulletins;
         this.loadedFromCache = fromCache;
+        this.lastRequestedDate = dateStr;
       }
 
       let matched = 0;
       for (const feature of fc.features) {
         const id = feature.properties.id;
         const meta = this.regionMeta.get(id);
-        const bulletin = this.bulletins.get(id);
+        const bulletin = bulletins.get(id);
         if (bulletin) {
           if (meta) {
             bulletin.bbox = meta.bbox;
@@ -675,7 +721,7 @@ export class AvalancheService {
         }
       }
 
-      this.geojson = fc;
+      if (isCurrent) this.geojson = fc;
       return {
         geojson: fc,
         loadedRegions: matched,
@@ -754,6 +800,18 @@ export class AvalancheService {
       });
     }
     return summaries;
+  }
+
+  /** Days other than the selected one whose bulletins are shown inside the view, oldest first. */
+  getOtherDaysInView(bbox: [number, number, number, number]): string[] {
+    const days = new Set<string>();
+    for (const [id, b] of this.bulletins) {
+      const regBbox = b.bbox ?? this.regionMeta.get(id)?.bbox;
+      if (!b.isForOtherDay || b.maxLevel <= 0 || !regBbox || !bboxesIntersect(regBbox, bbox)) continue;
+      const day = bulletinDay(b);
+      if (day) days.add(day);
+    }
+    return [...days].sort();
   }
 
   getAllBulletins(): AvalancheRegionData[] {
