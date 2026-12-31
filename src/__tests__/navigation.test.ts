@@ -78,6 +78,63 @@ describe('Own place on a tour', () => {
     expect(end.totalM - end.doneM).toBeCloseTo(0, -1);
   });
 
+  describe('time left at the real pace', () => {
+    /** Walks from one place to another, with a position each minute. Returns the end time. */
+    const walk = (nav: RouteNavigator, fromM: number, toM: number, minutes: number, startMin = 0) => {
+      for (let i = 0; i <= minutes; i++) nav.update(at(fromM + ((toM - fromM) * i) / minutes), (startMin + i) * 60_000);
+      return startMin + minutes;
+    };
+    const planned = (meters: number) => new RouteNavigator(LINE, true, false).update(at(meters), 0).leftMin;
+    /** By the plan, for each km of the way there: 15 min for the distance and half of 15 min for the climb. */
+    const KM_MIN = 22.5;
+
+    it('keeps to the plan when walked as planned', () => {
+      const nav = new RouteNavigator(LINE, true, false);
+      walk(nav, 0, 3000, 3 * KM_MIN);
+      expect(nav.status()!.leftMin / planned(3000)).toBeCloseTo(1, 1);
+    });
+
+    it('grows when slower and shrinks when faster', () => {
+      const slow = new RouteNavigator(LINE, true, false);
+      walk(slow, 0, 3000, 3 * KM_MIN * 1.5);
+      // 67.5 min took 101, and the plan counts like 30 min more
+      expect(slow.status()!.leftMin / planned(3000)).toBeCloseTo(1.35, 1);
+      const fast = new RouteNavigator(LINE, true, false);
+      walk(fast, 0, 3000, 3 * KM_MIN * 0.6);
+      expect(fast.status()!.leftMin / planned(3000)).toBeCloseTo(0.72, 1);
+    });
+
+    it('does not take a long rest or a lift for the pace', () => {
+      const nav = new RouteNavigator(LINE, true, false);
+      const rest = walk(nav, 0, 2000, 2 * KM_MIN);
+      const on = walk(nav, 2000, 2000, 90, rest);
+      walk(nav, 2000, 3000, KM_MIN, on);
+      expect(nav.status()!.leftMin / planned(3000)).toBeCloseTo(1, 1);
+      const lift = new RouteNavigator(LINE, true, false);
+      walk(lift, 0, 4000, 6);
+      expect(lift.status()!.leftMin / planned(4000)).toBeCloseTo(1, 1);
+    });
+
+    it('goes on after the app was closed, also with positions far apart', () => {
+      const nav = new RouteNavigator(LINE, true, false);
+      nav.update(at(0), 0);
+      const { furthestM, walk: log } = JSON.parse(JSON.stringify(nav)) as RouteNavigator;
+      const again = new RouteNavigator(LINE, true, false, furthestM, log);
+      expect(again.update(at(3000), 3 * KM_MIN * 1.5 * 60_000).leftMin / planned(3000)).toBeCloseTo(1.35, 1);
+    });
+
+    it('follows new speeds in the settings', () => {
+      const nav = new RouteNavigator(LINE, true, false);
+      walk(nav, 0, 3000, 3 * KM_MIN * 0.5);
+      const before = nav.status()!.leftMin;
+      setPace({ ...DEFAULT_PACE, hikeUp: 800, flat: 8000 });
+      nav.updateTimes();
+      // The own pace is the same, only less has to be made up for
+      expect(nav.status()!.leftMin).toBeLessThan(before);
+      expect(nav.status()!.leftMin / planned(3000)).toBeCloseTo(1, 1);
+    });
+  });
+
   it('estimates less time with a faster pace', () => {
     const before = legMinutes(1000, 400, false);
     const slow = new RouteNavigator(LINE, true, false).update(at(0)).leftMin;

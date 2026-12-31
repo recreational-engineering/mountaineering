@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { computeTourStats, formatDuration, isSkiTour, legMinutes, scheduleTour } from '../tour/planner';
+import { afterEach, describe, expect, it } from 'vitest';
+import { computeTourStats, DEFAULT_PACE, formatDuration, isSkiTour, legMinutes, scheduleTour, setPace } from '../tour/planner';
 import type { TourAttribute, TourProfilePoint, TourWaypoint } from '../types';
 
 describe('Tour planner calculations', () => {
+  afterEach(() => setPace(DEFAULT_PACE));
+
   it('handles empty waypoint list gracefully', () => {
     const stats = computeTourStats([], []);
     expect(stats.distanceKm).toBe(0);
@@ -70,6 +72,17 @@ describe('Tour planner calculations', () => {
     expect(legMinutes(4000, -600, false)).toBeCloseTo(60 * 1.5);
     expect(legMinutes(2000, 800, true)).toBeCloseTo(60 * 2.25);
     expect(legMinutes(2000, -800, true)).toBeCloseTo(20 * 2.25);
+  });
+
+  it('uses the own speed for a ski descent and the own break at the top', () => {
+    const [waypoints, profile] = line([1000, 1600, 1100], 7.74);
+    const minutes = () => computeTourStats(waypoints, profile, { route: { isOutAndBack: false }, isSki: true }).estimatedMinutes;
+    const before = minutes();
+    setPace({ ...DEFAULT_PACE, topBreakMin: 60 });
+    expect(minutes()).toBe(before + 30);
+    setPace({ ...DEFAULT_PACE, skiDown: 600 });
+    expect(minutes()).toBe(before + 25);
+    expect(legMinutes(2000, 800, true)).toBeCloseTo(60 * 2.25);
   });
 
   it('plans breaks and passes each point again on the way back', () => {
