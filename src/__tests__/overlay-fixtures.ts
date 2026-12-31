@@ -55,7 +55,7 @@ async function pipe(data: Uint8Array, through: CompressionStream | Decompression
 
 /** Files far from the five places are not recorded and count as empty. */
 export function recordedFiles(): ForecastFiles {
-  const empty = pipe(new Uint8Array(2 + 9 * 25 * 32 * 32), new CompressionStream('gzip'));
+  const empty = pipe(new Uint8Array(2 + 11 * 25 * 32 * 32), new CompressionStream('gzip'));
   return new ForecastFiles(async (path) => {
     const [key] = path.split('?');
     if (key === 'index.json') return new TextEncoder().encode(JSON.stringify(forecastCheck.index)).buffer;
@@ -84,7 +84,7 @@ export function terrainAt(name: string) {
             code += steps[j * crop.size + i];
             const px = crop.gx + i - x * 512;
             const py = crop.gy + j - y * 512;
-            if (px >= 0 && py >= 0 && px < 512 && py < 512) elevations[py * 512 + px] = code * recordedTerrain.stepM;
+            if (px >= 0 && py >= 0 && px < 512 && py < 512) elevations[py * 512 + px] = code * crop.stepM;
           }
         }
         return { z, x, y, size: 512, elevations };

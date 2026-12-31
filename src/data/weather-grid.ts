@@ -3,6 +3,7 @@ import {
   groundTempToRgba,
   snowHeightToRgba,
   snowQualityToRgba,
+  newSnowToRgba,
   windSpeedToRgba,
   type Rgba,
 } from '../config/scales';
@@ -727,6 +728,12 @@ export function computeGridViewportRange(
         case 'snow-quality':
           val = sampleField(grid, (p) => p.snowQuality, hourIdx, lng, lat);
           break;
+        case 'new-snow-24':
+          val = sampleField(grid, (p) => p.freshSnow24hCm, hourIdx, lng, lat);
+          break;
+        case 'new-snow-72':
+          val = sampleField(grid, (p) => p.freshSnow72hCm, hourIdx, lng, lat);
+          break;
       }
 
       if (val !== null && Number.isFinite(val)) {
@@ -1339,6 +1346,12 @@ export class WeatherService {
         break;
       case 'snow-quality':
         dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.snowQuality, snowQualityToRgba);
+        break;
+      case 'new-snow-24':
+        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.freshSnow24hCm, newSnowToRgba);
+        break;
+      case 'new-snow-72':
+        dataUrl = renderGridToDataUrl(grid, hourIdx, (p) => p.freshSnow72hCm, newSnowToRgba);
         break;
     }
 

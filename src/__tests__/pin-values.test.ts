@@ -61,7 +61,7 @@ function makeStore(shift = 0) {
     };
     store.putNode(p.x, p.y, parseSurfaceNode(raw, Date.now())!);
   }
-  const point = { snowDepthCm: Float32Array.of(40 + shift, 90 + shift), snowQuality: Float32Array.of(30, 70) };
+  const point = { snowDepthCm: Float32Array.of(40 + shift, 90 + shift), snowQuality: Float32Array.of(30, 70), freshSnow24hCm: Float32Array.of(5, 9), freshSnow72hCm: Float32Array.of(20, 31) };
   store.setGrid({
     bbox: ALPS_WEATHER_BBOX, cols: 2, rows: 2, times: [`${DATE}T11:00`, `${DATE}T12:00`],
     points: Array.from({ length: 4 }, () => point as WeatherGridPoint),

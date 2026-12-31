@@ -3,6 +3,7 @@ import {
   SNOW_HEIGHT_STOPS,
   snowHeightToRgba,
   snowQualityToRgba,
+  newSnowToRgba,
   precipSkyToRgba,
   RAIN_STOPS,
   SKY_STOPS,
@@ -209,12 +210,15 @@ function buildTable(min: number, max: number, colorFn: (v: number) => Rgba): Col
 export const SNOW_TABLE = buildTable(0, 20, (v) => stopsToRgba(v, SNOW_STOPS));
 export const SKY_TABLE = buildTable(0, 100, (v) => stopsToRgba(v, SKY_STOPS));
 
+const NEW_SNOW_TABLE = buildTable(0, 100, newSnowToRgba);
 export const COLOR_TABLES: Record<SurfaceLayerId, ColorTable> = {
   temp: buildTable(TEMP_STOPS[0].value, TEMP_STOPS[TEMP_STOPS.length - 1].value, groundTempToRgba),
   wind: buildTable(0, 100, windSpeedToRgba),
   precip: buildTable(0, 20, (v) => stopsToRgba(v, RAIN_STOPS)),
   'snow-height': buildTable(0, SNOW_HEIGHT_STOPS[SNOW_HEIGHT_STOPS.length - 1].value, snowHeightToRgba),
   'snow-quality': buildTable(0, 100, snowQualityToRgba),
+  'new-snow-24': NEW_SNOW_TABLE,
+  'new-snow-72': NEW_SNOW_TABLE,
 };
 
 /**

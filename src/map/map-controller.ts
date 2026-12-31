@@ -49,6 +49,8 @@ import { CloudGroundLayer } from './cloud-ground-layer';
 import { HIKING_LABEL_LAYERS, HIKING_LAYER_IDS, HIKING_LINE_LAYERS } from './hiking-layers';
 import { PEAK_LABEL_LAYER, TOWN_LABEL_LAYER } from './place-labels';
 import { SKI_LABEL_LAYERS, SKI_LAYER_IDS, SKI_LINE_LAYERS } from './ski-layers';
+import { SunGroundLayer } from './sun-ground-layer';
+import { ShadowTerrainLoader } from '../data/sun-shadow';
 import { SurfaceGroundLayer, type SurfaceSources } from './surface-ground-layer';
 import {
   TOPO_GROUND_LAYERS,
@@ -193,6 +195,10 @@ export class MapController {
   private isDrapeSplit = false;
   private overlaysStopTimer: number | null = null;
   private readonly cloudGroundLayer: CloudGroundLayer;
+  /** Also for the shadows at the pin. */
+  readonly shadowTerrain: ShadowTerrainLoader;
+  private readonly sunLayer: SunGroundLayer;
+  private sunVisible = false;
   private readonly surfaceLayers: Record<SurfaceLayerId, SurfaceGroundLayer>;
   private readonly surfaceVisible = new Set<SurfaceLayerId>();
   private readonly avalancheVisible = new Set<LayerId>();
@@ -226,12 +232,16 @@ export class MapController {
     this.is3D = initial.is3D;
     this.season = initial.season;
     this.cloudGroundLayer = new CloudGroundLayer(surface.loadDem);
+    this.shadowTerrain = new ShadowTerrainLoader(surface.loadDem);
+    this.sunLayer = new SunGroundLayer(this.shadowTerrain);
     this.surfaceLayers = {
       temp: new SurfaceGroundLayer('temp', surface),
       precip: new SurfaceGroundLayer('precip', surface),
       wind: new SurfaceGroundLayer('wind', surface),
       'snow-height': new SurfaceGroundLayer('snow-height', surface),
       'snow-quality': new SurfaceGroundLayer('snow-quality', surface),
+      'new-snow-24': new SurfaceGroundLayer('new-snow-24', surface),
+      'new-snow-72': new SurfaceGroundLayer('new-snow-72', surface),
     };
     this.slabsVersion = terrainProtocol.getSlabsVersion();
     this.appliedSlabsVersion = this.slabsVersion;
@@ -591,9 +601,12 @@ export class MapController {
       [DRAPE_SPLIT, 'layer-slope'],
       [this.surfaceLayers['snow-height'], 'layer-slope'],
       [this.surfaceLayers['snow-quality'], 'layer-slope'],
+      [this.surfaceLayers['new-snow-72'], 'layer-slope'],
+      [this.surfaceLayers['new-snow-24'], 'layer-slope'],
       [this.surfaceLayers.temp, 'layer-slope'],
       [this.surfaceLayers.precip, 'layer-slope'],
       [this.surfaceLayers.wind, 'layer-slope'],
+      [this.sunLayer, 'layer-slope'],
       [this.cloudGroundLayer, 'layer-slope'],
       [this.cloud3DLayer, 'alps-peak-labels'],
     ] as const) {
@@ -602,6 +615,12 @@ export class MapController {
     this.map.setLayoutProperty(DRAPE_SPLIT.id, 'visibility', this.isDrapeSplit ? 'visible' : 'none');
     for (const id of SURFACE_LAYERS) this.syncSurface(id);
     this.syncCloudGround();
+    this.syncSun();
+  }
+
+  private syncSun(): void {
+    this.sunLayer.setVisible(this.sunVisible);
+    this.map.setLayoutProperty(this.sunLayer.id, 'visibility', this.sunVisible ? 'visible' : 'none');
   }
 
   private syncSurface(id: SurfaceLayerId): void {
@@ -727,6 +746,7 @@ export class MapController {
       if (visible) this.surfaceVisible.add(id);
       else this.surfaceVisible.delete(id);
     }
+    if (id === 'sun') this.sunVisible = visible;
     if (id === 'avalanche-official' || id === 'avalanche-detail') {
       if (visible) this.avalancheVisible.add(id);
       else this.avalancheVisible.delete(id);
@@ -757,12 +777,17 @@ export class MapController {
           this.map.setLayoutProperty('layer-snow-labels', 'visibility', vis);
           break;
         case 'snow-quality':
+        case 'new-snow-24':
+        case 'new-snow-72':
         case 'temp':
         case 'precip':
           this.syncSurface(id);
           break;
         case 'cloud':
           this.syncCloudGround();
+          break;
+        case 'sun':
+          this.syncSun();
           break;
         case 'wind':
           this.syncSurface(id);
@@ -787,6 +812,10 @@ export class MapController {
     if (id === 'cloud') {
       this.cloud3DLayer.setOpacity(clamped);
       this.cloudGroundLayer.setOpacity(clamped);
+      return;
+    }
+    if (id === 'sun') {
+      this.sunLayer.setOpacity(clamped);
       return;
     }
     if (isSurfaceLayer(id)) {
@@ -825,6 +854,11 @@ export class MapController {
     for (const id of SURFACE_LAYERS) this.surfaceLayers[id].setTime(date, hour);
   }
 
+  /** Shows the shadows at a moment of a day. */
+  setSunTime(date: string, hour: number): void {
+    this.sunLayer.setTime(date, hour);
+  }
+
   /** Lowest and highest value of an overlay inside the view. */
   getSurfaceRange(id: SurfaceLayerId): { min: number; max: number } | null {
     return this.surfaceLayers[id].getRange(this.getViewportBbox());
@@ -832,7 +866,7 @@ export class MapController {
 
   /** Null when the overlays that are drawn on the GPU have all they need for this view. */
   private whenOverlaysLoaded(): Promise<void> | null {
-    const loading = [this.cloudGroundLayer, ...SURFACE_LAYERS.map((id) => this.surfaceLayers[id])].flatMap(
+    const loading = [this.cloudGroundLayer, this.sunLayer, ...SURFACE_LAYERS.map((id) => this.surfaceLayers[id])].flatMap(
       (layer) => layer.whenLoaded() ?? []
     );
     return loading.length > 0 ? Promise.all(loading).then(() => undefined) : null;

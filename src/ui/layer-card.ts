@@ -16,6 +16,7 @@ export interface LayerCardCallbacks {
 }
 
 const LAYER_LABELS: Record<LayerId, string> = {
+  sun: 'Sun & Shadow',
   cloud: 'Cloud Cover',
   wind: 'Wind Strength',
   temp: 'Ground Temp',
@@ -25,6 +26,8 @@ const LAYER_LABELS: Record<LayerId, string> = {
   slope: 'Slope Angle',
   'snow-height': 'Snow Height',
   'snow-quality': 'Snow Quality',
+  'new-snow-24': 'New Snow 24 h',
+  'new-snow-72': 'New Snow 72 h',
 };
 
 function statusTextOf(st: LayerState): string {

@@ -314,7 +314,7 @@ export function buildExpandedInspectorHtml(
 
           <div class="panel-section">
             <p class="section-label">Conditions</p>
-            ${data.day ? buildDayChartHtml(data.day, weather ? Number(weather.time.slice(11, 13)) : -1) : ''}
+            ${data.day || data.sunMinutes ? buildDayChartHtml(data.day ?? [], weather ? Number(weather.time.slice(11, 13)) : -1, data.sunMinutes) : ''}
             ${
               weather
                 ? `
@@ -330,7 +330,8 @@ export function buildExpandedInspectorHtml(
                     ? `
                   ${forecastRow('snow-height', 'Snow height', `${Math.round(weather.snowDepthCm)} cm`)}
                   ${forecastRow('snow-quality', 'Snow quality', `${Math.round(weather.snowQuality)}/100 ${escapeHtml(weather.snowQualityLabel)}`)}
-                  <div class="kv-row"><span>Fresh snow 24 h</span><span>${weather.freshSnow24hCm.toFixed(0)} cm</span></div>
+                  ${forecastRow('new-snow-24', 'New snow 24 h', `${weather.freshSnow24hCm.toFixed(0)} cm`)}
+                  ${forecastRow('new-snow-72', 'New snow 72 h', `${weather.freshSnow72hCm.toFixed(0)} cm`)}
                   <div class="kv-row"><span>Snow age</span><span>${Math.round(weather.snowAgeHours)} h</span></div>
                 `
                     : ''

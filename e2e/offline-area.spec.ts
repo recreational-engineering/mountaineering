@@ -10,6 +10,7 @@ test.describe.configure({ mode: 'serial' });
 
 const SPOT = { lat: 47.3, lng: 11.4 };
 const LAYERS = {
+  sun: /Sun|Shadow/,
   cloud: /Cloud/i,
   wind: /km\/h/,
   temp: /°C/,
@@ -19,12 +20,15 @@ const LAYERS = {
   slope: /°/,
   'snow-height': /cm/,
   'snow-quality': /\d/,
+  'new-snow-24': /cm/,
+  'new-snow-72': /cm/,
 };
 
 let context: BrowserContext;
 let profile: string;
 let internet: FakeInternet;
 let page: Page;
+const errors: string[] = [];
 
 const view = (zoom: number, extra = '') =>
   `./#z=${zoom}&lat=${SPOT.lat}&lng=${SPOT.lng}&p=0&d3=0&season=winter&layers=${extra}`;
@@ -71,6 +75,11 @@ test.beforeAll(async ({ contextOptions, baseURL }, info) => {
   context = await chromium.launchPersistentContext(profile, { ...contextOptions, ...info.project.use, baseURL });
   internet = new FakeInternet(context, info.project.name === 'phone' ? 'files' : 'points');
   await internet.start();
+  context.on('weberror', (e) => errors.push(e.error().message));
+});
+
+test.afterEach(() => {
+  expect(errors.splice(0), 'errors on the page').toEqual([]);
 });
 
 test.afterAll(async () => {
@@ -208,6 +217,8 @@ test('shows the day at the pin, and keeps the pin and the view when opened again
   await page.mouse.click(width / 2, height * 0.6);
   await page.locator('#inspector-expand-btn').click();
   await expect(page.locator('.day-hour')).toHaveCount(24);
+  await expect(page.locator('.day-chart')).toContainText(/Sun\s*up to \d+\.\d h/);
+  await expect(page.locator('#point-inspector')).toContainText('SLABS');
   await page.locator('.day-hour[data-hour="8"]').click();
   await expect(page.locator('#time-hour-display')).toHaveText('08:00');
   await expect(page.locator('.day-hour[data-hour="8"]')).toHaveAttribute('aria-pressed', 'true');

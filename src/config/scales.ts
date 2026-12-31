@@ -269,6 +269,21 @@ export function snowQualityToRgba(score: number): Rgba {
   return stopsToRgba(Math.max(0, Math.min(100, score)), SNOW_QUALITY_STOPS);
 }
 
+// New snow, blue -> violet -> magenta. Less than a centimetre stays clear.
+export const NEW_SNOW_STOPS: ColorStop[] = [
+  { value: 0, color: [125, 211, 252, 0] },
+  { value: 1, color: [125, 211, 252, 60] },
+  { value: 5, color: [125, 211, 252, 165] },
+  { value: 15, color: [59, 130, 246, 205] },
+  { value: 30, color: [55, 48, 190, 225] },
+  { value: 60, color: [168, 40, 220, 235] },
+  { value: 100, color: [255, 60, 172, 245] },
+];
+
+export function newSnowToRgba(cm: number): Rgba {
+  return stopsToRgba(Math.max(0, cm), NEW_SNOW_STOPS);
+}
+
 // 8. SLABS-1LR Avalanche Risk Detail — fuzzy green (lower exposure) -> yellow/orange -> red (high exposure)
 const SLABS_STOPS: ColorStop[] = [
   { value: 0.0, color: [34, 197, 94, 155] },
@@ -356,7 +371,29 @@ const PRECIP_SEGMENTS: LegendSegment[] = [
   { label: 'Lightning', stops: [{ value: 0, color: LIGHTNING_RGBA }], weight: 1.4 },
 ];
 
+const newSnowLegend = (id: 'new-snow-24' | 'new-snow-72', hours: number): LayerLegendSpec => ({
+  id,
+  title: `New Snow ${hours} h`,
+  unit: 'cm',
+  gradientCss: stopsToGradientCss(NEW_SNOW_STOPS.slice(1), 'even'),
+  lowLabel: '1 cm',
+  midLabel: '20 cm',
+  highLabel: '100+ cm',
+});
+
+// Sunlit ground and the shadows of the mountains, for a clear sky
+export const SHADOW_RGBA: Rgba = [10, 18, 52, 185];
+export const SUN_RGBA: Rgba = [255, 196, 40, 80];
+
 export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
+  sun: {
+    id: 'sun',
+    title: 'Sun & Shadow',
+    unit: '',
+    gradientCss: `linear-gradient(90deg, ${toHex(SHADOW_RGBA)} 0% 50%, ${toHex(SUN_RGBA)} 50% 100%)`,
+    lowLabel: 'Shadow',
+    highLabel: 'Sun',
+  },
   cloud: {
     id: 'cloud',
     title: 'Cloud Cover',
@@ -443,4 +480,6 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
     midLabel: '50',
     highLabel: '100 Fresh',
   },
+  'new-snow-24': newSnowLegend('new-snow-24', 24),
+  'new-snow-72': newSnowLegend('new-snow-72', 72),
 };

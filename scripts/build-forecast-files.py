@@ -53,7 +53,7 @@ LEVELS = (2, 3, 4, 5, 6, 7)
 TILE = 32
 
 # Must match src/data/forecast-files.ts. Code 0 means "no value" everywhere.
-VERSION = 2
+VERSION = 3
 TEMP_STEP = 0.2
 HEIGHT_STEP = 10
 CLOUD_LEVEL = 5
@@ -251,10 +251,15 @@ class SnowQuality:
         self.rain.append(zero(water - snow))
         self.temp.append(zero(temp))
         fresh = [*self.fresh]
-        last6, last24 = sum(fresh[-6:]), sum(fresh[-24:])
+        last6, last24, last72 = sum(fresh[-6:]), sum(fresh[-24:]), sum(fresh)
+        unknown = np.isnan(snow)
+        self.new = {
+            'fresh24': np.where(unknown, np.nan, last24).astype(np.float32),
+            'fresh72': np.where(unknown, np.nan, last72).astype(np.float32),
+        }
         snows = (fresh[-1] >= 0.5) | ((fresh[-1] > 0.005) & (last6 >= 2))
         self.age = np.where(snows, 0, np.minimum(240, self.age + 1)).astype(np.float32)
-        base = 100 * np.exp(-self.age / 72) + np.minimum(30, last24 * 1.2) + np.minimum(15, sum(fresh) * 0.3)
+        base = 100 * np.exp(-self.age / 72) + np.minimum(30, last24 * 1.2) + np.minimum(15, last72 * 0.3)
         score = np.minimum(100, base * np.where(depth < 15, 0.65 + 0.35 * depth / 15, 1))
         score = score - np.minimum(55, sum(self.rain) * 12)
         score = score - np.clip(np.max(np.stack([*self.temp]), axis=0) * 5.5, 0, 45)
@@ -306,6 +311,8 @@ def surface_codes(day):
         codes_of(day['lightning']),
         codes_of(np.sqrt(np.maximum(day['depth'], 0)) * 10),
         codes_of(day['quality'] * 2),
+        codes_of(np.sqrt(np.maximum(day['fresh24'], 0)) * 10),
+        codes_of(np.sqrt(np.maximum(day['fresh72'], 0)) * 10),
     ])
 
 
@@ -515,7 +522,7 @@ class Forecast:
             nothing = {k: np.full_like(v, np.nan) for k, v in results[0][1].items()}
             for valid, result in zip(hours, results):
                 if result is None:
-                    nothing['quality'] = np.full_like(quality, np.nan)
+                    nothing.update({k: np.full_like(quality, np.nan) for k in ('quality', 'fresh24', 'fresh72')})
                     continue
                 used, planes = result
                 for name, run in used.items():
@@ -524,7 +531,7 @@ class Forecast:
                     ground_temp = planes['sea_level'] - LAPSE_C_PER_M * self.ground
                     quality = snow.advance(ground_temp, planes['water'], planes['snow'], planes['depth'])
                     done = valid
-                planes['quality'] = quality
+                planes.update(quality=quality, **snow.new)
             hourly = [r[1] if r else nothing for r in results]
             day = {k: np.stack([p[k] for p in hourly]) for k in hourly[0]}
             has_fine = any(r and self.fine.name in r[0] for r in results)

@@ -1,6 +1,6 @@
 import { ALPS_WEATHER_BBOX } from '../config/alps';
 import { isDeviceOnline } from '../platform/ios';
-import type { GeoJsonFeature, GeoJsonFeatureCollection, WeatherGrid, WeatherGridPoint, WorkerSnowGrid } from '../types';
+import type { GeoJsonFeature, GeoJsonFeatureCollection, LayerId, WeatherGrid, WeatherGridPoint, WorkerSnowGrid } from '../types';
 import { COARSEST_FILE_LEVEL, fileTilesForView, ForecastFiles, type FileValue } from './forecast-files';
 import { BASE_ROWS, FINEST_LEVEL, LATTICE_COLS, LATTICE_ROWS } from './lattice';
 import { getKvRecord, listKvByPrefix, putKvRecord } from './offline-store';
@@ -24,8 +24,10 @@ import { sampleField } from './weather-grid';
  * in only ever adds points between existing ones: a value that is already on the
  * map never moves or gets re-interpolated from a different grid.
  */
-export type SurfaceLayerId = 'wind' | 'temp' | 'precip' | 'snow-height' | 'snow-quality';
-export const SURFACE_LAYERS: readonly SurfaceLayerId[] = ['wind', 'temp', 'precip', 'snow-height', 'snow-quality'];
+export const SURFACE_LAYERS = [
+  'wind', 'temp', 'precip', 'snow-height', 'snow-quality', 'new-snow-24', 'new-snow-72',
+] as const satisfies readonly LayerId[];
+export type SurfaceLayerId = (typeof SURFACE_LAYERS)[number];
 
 export function isSurfaceLayer(id: string): id is SurfaceLayerId {
   return (SURFACE_LAYERS as readonly string[]).includes(id);
@@ -187,12 +189,16 @@ const FILE_VALUES: Record<SurfaceField, FileValue> = {
   lightning: 'lightning',
   'snow-height': 'depth',
   'snow-quality': 'quality',
+  'new-snow-24': 'fresh24',
+  'new-snow-72': 'fresh72',
 };
 
 /** Snow comes from the grid of the whole Alps where the files have none. */
 const GRID_VALUES: Partial<Record<SurfaceField, (p: WeatherGridPoint) => Float32Array>> = {
   'snow-height': (p) => p.snowDepthCm,
   'snow-quality': (p) => p.snowQuality,
+  'new-snow-24': (p) => p.freshSnow24hCm,
+  'new-snow-72': (p) => p.freshSnow72hCm,
 };
 
 const nodeKey = (x: number, y: number) => y * (LATTICE_COLS + 1) + x;

@@ -33,6 +33,8 @@ export const DEFAULT_PACK_MAX_TILES = 2000;
 
 /** The map can be zoomed out to 6.2. */
 const MIN_PACK_ZOOM = 6;
+/** Terrain tiles about 50 km wide. The ones around an area hold all mountains that can shade it. */
+const FAR_TERRAIN_ZOOM = 9;
 /** The finest level that exists of the map data and of the terrain. */
 const MAX_MAP_ZOOM = 14;
 const MAX_TERRAIN_ZOOM = 14;
@@ -293,7 +295,8 @@ export function computeTourOfflinePlan(opts: {
     const ys = core.map((c) => c.y);
     const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
     return getTileRangeWithOptionalHalo(bbox, z, 1)
-      .filter((c) => (c.x >= x0 && c.x <= x1) || (c.y >= y0 && c.y <= y1))
+      // Mountains far away also cast shadows, so there the corners count too
+      .filter((c) => z === FAR_TERRAIN_ZOOM || (c.x >= x0 && c.x <= x1) || (c.y >= y0 && c.y <= y1))
       .map((c) => ({
         url: formatTileUrl(DEM_PRIMARY_TILES[0], c),
         fallbackUrl: formatTileUrl(DEM_FALLBACK_TILES[0], c),

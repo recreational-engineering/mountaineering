@@ -61,7 +61,7 @@ beforeEach(() => {
   addPoints(store, ALPS_WEATHER_BBOX, OVERVIEW_LEVEL);
   addPoints(store, around(0.2), 5);
   const snow = (base: number) => Float32Array.from(TIMES, (_, h) => base + 25 * Math.sin(h * 0.7));
-  const point = { snowDepthCm: snow(120), snowQuality: snow(50) } as WeatherGridPoint;
+  const point = { snowDepthCm: snow(120), snowQuality: snow(50), freshSnow24hCm: snow(30), freshSnow72hCm: snow(60) } as WeatherGridPoint;
   store.setGrid({ bbox: ALPS_WEATHER_BBOX, cols: 2, rows: 2, times: TIMES, points: [point, point, point, point] } as WeatherGrid);
 });
 

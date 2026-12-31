@@ -28,6 +28,15 @@ describe('the day at the pin', () => {
     expect(html).not.toMatch(/NaN|undefined/);
   });
 
+  it('adds the hours with sun, also without a forecast', () => {
+    const sun = Array.from({ length: 24 }, (_, h) => (h >= 10 && h < 14 ? 60 : h === 14 ? 30 : 0));
+    const html = buildDayChartHtml([], 12, sun);
+    expect(html).toContain('up to 4.5 h');
+    expect(html).toContain('14:00 · sun 30 min');
+    expect(html.match(/data-hour=/g)).toHaveLength(24);
+    expect(buildDayChartHtml(day, 12, sun)).toContain('cloud 0% · sun 60 min');
+  });
+
   it('shows nothing without a forecast', () => {
     expect(buildDayChartHtml([], 12)).toBe('');
   });

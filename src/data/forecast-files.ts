@@ -14,11 +14,14 @@ type Bbox = [number, number, number, number];
 
 /** Every full hour of a day and the first one of the next, so that all of the day lies between two. */
 export const FILE_STEPS = 25;
-const FILE_VERSION = 2;
+const FILE_VERSION = 3;
+/** Version 2 has no new snow. Areas downloaded with it keep the rest. */
+const OLDEST_STORED_VERSION = 2;
 const TILE = 32;
 export const COARSEST_FILE_LEVEL = 2;
-const PLANES = 9;
-const TILE_BYTES = 2 + PLANES * FILE_STEPS * TILE * TILE;
+const PLANES = 11;
+const PLANES_V2 = 9;
+const tileBytes = (planes: number) => 2 + planes * FILE_STEPS * TILE * TILE;
 
 /** Order of the values in a tile, with the number that a stored code stands for. */
 const water = (c: number) => (c <= 100 ? c / 10 : 10 + (c - 100) / 2);
@@ -34,6 +37,9 @@ const DECODE = {
   /** Snow height in cm. */
   depth: { plane: 7, value: (c: number) => (c / 10) ** 2 },
   quality: { plane: 8, value: (c: number) => c / 2 },
+  /** Snow that fell in the 24 and 72 hours before, in cm. */
+  fresh24: { plane: 9, value: (c: number) => (c / 10) ** 2 },
+  fresh72: { plane: 10, value: (c: number) => (c / 10) ** 2 },
 } as const;
 const TABLES = Object.fromEntries(
   Object.entries(DECODE).map(([name, { value }]) => [
@@ -246,9 +252,9 @@ export class ForecastFiles {
   /** Loads tiles that are missing or older than the index. True once all of them are there. */
   async loadTiles(ids: FileTileId[]): Promise<boolean> {
     return this.loadAll(ids.map(keyOf), async (key, createdAt) => {
-      const { packed, bytes } = await this.open(key, createdAt, TILE_BYTES);
+      const { packed, bytes } = await this.open(key, createdAt, [tileBytes(PLANES), tileBytes(PLANES_V2)]);
       const base = new DataView(bytes.buffer, bytes.byteOffset).getInt16(0, true) / 10;
-      undoDifferences(bytes, 2, PLANES, TILE * TILE);
+      undoDifferences(bytes, 2, bytes.length === tileBytes(PLANES) ? PLANES : PLANES_V2, TILE * TILE);
       this.tiles.delete(key);
       this.tiles.set(key, { createdAt, packed, bytes, base });
       this.version += 1;
@@ -267,7 +273,7 @@ export class ForecastFiles {
   async loadClouds(date: string): Promise<boolean> {
     if (this.finestLevel(date) === null) return false;
     const ok = await this.loadAll([cloudKey(date)], async (key, createdAt) => {
-      const { packed, bytes } = await this.open(key, createdAt, CLOUD_BYTES);
+      const { packed, bytes } = await this.open(key, createdAt, [CLOUD_BYTES]);
       const points = CLOUD_FILE_COLS * CLOUD_FILE_ROWS;
       undoDifferences(bytes, points, 3, points);
       undoDifferences(bytes, points * (1 + 3 * FILE_STEPS), 2 * ALTITUDES_M.length, ALT_COLS * ALT_ROWS);
@@ -313,7 +319,7 @@ export class ForecastFiles {
     return (await Promise.all(jobs)).every(Boolean);
   }
 
-  private async open(key: string, createdAt: string, length: number): Promise<{ packed: Uint8Array; bytes: Uint8Array }> {
+  private async open(key: string, createdAt: string, lengths: number[]): Promise<{ packed: Uint8Array; bytes: Uint8Array }> {
     let packed: Uint8Array | undefined;
     try {
       // The address changes with every forecast, so no cache can mix two of them
@@ -324,7 +330,7 @@ export class ForecastFiles {
     packed ??= this.stored.get(key);
     if (!packed) throw new Error('Not available offline');
     const bytes = await unzip(packed);
-    if (bytes.length !== length) throw new Error(`Unexpected size ${bytes.length}`);
+    if (!lengths.includes(bytes.length)) throw new Error(`Unexpected size ${bytes.length}`);
     return { packed, bytes };
   }
 
@@ -364,7 +370,7 @@ export class ForecastFiles {
     const plane = value === 'seaLevelTemp' ? 0 : DECODE[value].plane;
     const table = value === 'seaLevelTemp' ? null : TABLES[value];
     for (let h = 0; h < FILE_STEPS; h++) {
-      const code = tile.bytes[at + (plane * FILE_STEPS + h) * TILE * TILE];
+      const code = tile.bytes[at + (plane * FILE_STEPS + h) * TILE * TILE] ?? 0;
       out[h] = table ? table[code] : code === 0 ? NaN : tile.base + (code - 1) * 0.2;
     }
     return out;
@@ -463,7 +469,7 @@ export class ForecastFiles {
 
   /** The newest copy wins where two overlap. */
   private useStored(copy: StoredForecastFiles): void {
-    if (copy.index?.v !== FILE_VERSION) return;
+    if (!(copy.index?.v >= OLDEST_STORED_VERSION && copy.index.v <= FILE_VERSION)) return;
     const isNewer = !this.storedIndex || copy.index.createdAt >= this.storedIndex.createdAt;
     if (isNewer) this.storedIndex = copy.index;
     for (const [key, bytes] of copy.files) if (isNewer || !this.stored.has(key)) this.stored.set(key, bytes);
