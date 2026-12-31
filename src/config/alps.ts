@@ -102,6 +102,20 @@ export function formatLocalDate(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Days that the forecast covers, for the date bar until the forecast itself is there. */
+export function getForecastDays(now = new Date(), count = 5): string[] {
+  return Array.from({ length: count }, (_, d) =>
+    formatLocalDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + d, 12))
+  );
+}
+
+/** For example "Thu 31 Dec". */
+export function formatShortDay(day: string): string {
+  const date = new Date(`${day}T12:00:00`);
+  const part = (options: Intl.DateTimeFormatOptions) => date.toLocaleDateString('en-GB', options);
+  return `${part({ weekday: 'short' })} ${date.getDate()} ${part({ month: 'short' })}`;
+}
+
 export function getDefaultTomorrowNoon(now = new Date()): { dateStr: string; hour: number } {
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0);
   return {

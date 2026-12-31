@@ -1026,6 +1026,9 @@ function gridCoversViewportAtResolution(
   return true;
 }
 
+/** ~10 m: rounding further would reuse a valley forecast for the summit above it. */
+const pointKey = (lng: number, lat: number) => `${lat.toFixed(4)},${lng.toFixed(4)}`;
+
 export class WeatherService {
   private baseGrid: WeatherGrid | null = null;
   private refinedGrid: WeatherGrid | null = null;
@@ -1404,22 +1407,42 @@ export class WeatherService {
     };
   }
 
-  async fetchPointWeather(
+  /**
+   * The forecast at a pin for an hour: its own one once `loadPointWeather` is done, before that or
+   * without it the grid of the area. The grid of the whole Alps has points 110 km apart and is no
+   * forecast for a mountain, so it is not used. Null when the hour is not covered.
+   */
+  pointWeatherAt(
     lng: number,
     lat: number,
-    hourIdx: number,
+    dateStr: string,
+    hour: number,
     pinGroundAltM: number | null = null
-  ): Promise<WeatherPointSample> {
-    // ~10 m: rounding further would reuse a valley forecast for the summit above it
-    const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  ): WeatherPointSample | null {
+    const prefix = `${dateStr}T${String(hour).padStart(2, '0')}`;
+    const series = this.pointCache.get(pointKey(lng, lat));
+    if (series) {
+      const own = series.find((s) => s.time.startsWith(prefix));
+      if (!own) return null;
+      return {
+        ...own,
+        cloudOffsetFromPinM:
+          own.cloudAltitudeM !== null && pinGroundAltM !== null ? own.cloudAltitudeM - pinGroundAltM : null,
+      };
+    }
+    const grid = this.refinedGrid;
+    if (!grid || grid.id === 'alps-base' || !bboxContains(grid.bbox, lng, lat)) return null;
+    const idx = grid.times.findIndex((t) => t.startsWith(prefix));
+    return idx < 0 ? null : this.sampleFromGrid(lng, lat, idx, pinGroundAltM);
+  }
+
+  /** Loads the forecast of a pin for all hours. */
+  async loadPointWeather(lng: number, lat: number): Promise<void> {
+    const key = pointKey(lng, lat);
     let series = this.pointCache.get(key);
 
     if (!series) {
-      if (!isDeviceOnline()) {
-        const fallback = this.sampleFromGrid(lng, lat, hourIdx, pinGroundAltM);
-        if (fallback) return fallback;
-        throw new Error('Offline and no cached point weather available');
-      }
+      if (!isDeviceOnline()) throw new Error('Offline and no cached point weather available');
       const timeout = createTimeoutSignal(9000);
       try {
         const url = `${OPEN_METEO_URL}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&hourly=${HOURLY_VARS}&past_days=3&forecast_days=5&timezone=auto`;
@@ -1458,23 +1481,9 @@ export class WeatherService {
           };
         });
         this.pointCache.set(key, series);
-      } catch (err) {
-        const fallback = this.sampleFromGrid(lng, lat, hourIdx, pinGroundAltM);
-        if (fallback) return fallback;
-        throw err;
       } finally {
         timeout.cleanup();
       }
     }
-
-    const idx = clampIdx(hourIdx, series.length);
-    const base = series[idx];
-    return {
-      ...base,
-      cloudOffsetFromPinM:
-        base.cloudAltitudeM !== null && pinGroundAltM !== null
-          ? base.cloudAltitudeM - pinGroundAltM
-          : null,
-    };
   }
 }

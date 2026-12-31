@@ -113,6 +113,29 @@
   display: none;
 }
 
+/* The avalanche layers show the bulletin of another day than the selected one */
+.bulletin-notice {
+  position: absolute;
+  top: 8px;
+  left: calc(var(--dock-l) + 56px);
+  right: calc(var(--dock-r) + 56px);
+  z-index: var(--z-overlay);
+  width: fit-content;
+  margin: 0 auto;
+  padding: 3px 8px;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+
+.bulletin-notice[hidden] {
+  display: none;
+}
+
 /* Bottom date and time bar */
 .bottom-bar {
   height: calc(var(--bot-h) + env(safe-area-inset-bottom, 0px));
@@ -167,6 +190,18 @@
     inset: auto;
     width: 100%;
     flex-shrink: 0;
+  }
+
+  /* Below the buttons of the layer card */
+  .bulletin-notice {
+    top: 52px;
+    left: 8px;
+    right: 8px;
+    margin: 0;
+  }
+
+  .map-stage:has(.layer-card-expanded) .bulletin-notice {
+    display: none;
   }
 
   .side-drawer-mount {
