@@ -87,7 +87,8 @@ npm run data:hiking -- <hiking.opl>
 ### Refreshing Protected Areas and Huts
 
 ```bash
-node scripts/build-places.mjs <bavaria.geojsonseq> <places.geojsonseq> <swiss-zones.geojsonseq>   # the commands that prepare the input are at its top
+(cd scripts/osm-extract && go run . -dir <folder> bounds areas)
+node scripts/build-places.mjs <bavaria.geojsonseq> <folder>/out/areas.geojsonseq <swiss-zones.geojsonseq>   # the commands for the other input are in read-bavarian-reserves.py and read-swiss-zones.py
 ```
 
 The huts come from the same step as the trail network, see below:

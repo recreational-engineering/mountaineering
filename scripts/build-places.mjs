@@ -4,11 +4,8 @@
  * Bavaria (scripts/read-bavarian-reserves.py):
  * public/places/zones.json, reserves.json and zone-routes.json. The huts come from scripts/build-huts.mjs.
  *
- *   osmium tags-filter alps.osm.pbf wr/boundary=protected_area,national_park wr/leisure=nature_reserve \
- *     wr/protection_title -o places.osm.pbf
- *   echo '{"attributes":{"type":true,"id":true},"linear_tags":false,"area_tags":true}' > export.json
- *   osmium export places.osm.pbf -c export.json --geometry-types=polygon -f geojsonseq -o places.geojsonseq
- *   node scripts/build-places.mjs bavaria.geojsonseq places.geojsonseq swiss-zones.geojsonseq
+ *   cd scripts/osm-extract && go run . -dir <folder> bounds areas
+ *   node scripts/build-places.mjs bavaria.geojsonseq <folder>/out/areas.geojsonseq swiss-zones.geojsonseq
  */
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
