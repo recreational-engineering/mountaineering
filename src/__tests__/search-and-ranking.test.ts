@@ -11,11 +11,13 @@ import {
   deleteTour,
   isFavorite,
   loadFavorites,
+  createSeedTours,
   loadSavedTours,
   loadSettings,
   removeFavorite,
   upsertTour,
 } from '../data/storage';
+import { computeTourStats } from '../tour/planner';
 import { filterToursByAttributes } from '../tour/ranking';
 import {
   computeTileListForBbox,
@@ -176,9 +178,11 @@ describe('Storage Defaults (Favorites, Seed Tours, Settings)', () => {
     }
 
     for (const tour of tours) {
-      expect(tour.waypoints.length).toBeGreaterThanOrEqual(4);
-      expect(tour.gpxXml).toContain('<gpx version="1.1"');
-      expect(tour.gpxXml).toContain('<trkpt');
+      // Along the trails, not straight from one place to the next
+      expect(tour.waypoints.length).toBeGreaterThan(50);
+      const { distanceKm } = computeTourStats(tour.waypoints, []);
+      expect((distanceKm * 1000) / tour.waypoints.length).toBeLessThan(80);
+      expect(tour.route!.offTrailM).toBeLessThan(300);
     }
 
     const updated = upsertTour(
@@ -196,10 +200,24 @@ describe('Storage Defaults (Favorites, Seed Tours, Settings)', () => {
       tours
     );
     expect(updated.length).toBe(6);
-    expect(updated[0].gpxXml).toContain('<gpx version="1.1"');
+    expect(updated[0].id).toBe('custom-tour-1');
 
     const afterDelete = deleteTour('custom-tour-1', updated);
     expect(afterDelete.length).toBe(5);
+  });
+
+  it('gives examples that were saved with straight lines their trails, and leaves other tours alone', () => {
+    const [example] = createSeedTours();
+    const old = { ...example, route: undefined, waypoints: example.waypoints.slice(0, 5) };
+    const own = { ...old, id: 'own', isSeed: undefined };
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify([own, old]) });
+    try {
+      const [first, second] = loadSavedTours();
+      expect(first.waypoints).toHaveLength(5);
+      expect(second.waypoints).toEqual(example.waypoints);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('returns default settings safely when localStorage is unavailable', () => {

@@ -18,7 +18,7 @@ import { mixCloudFields, type CloudField } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
 import { SunPointReader } from './data/sun-shadow';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
-import { exportTourToGpx, parseGpxWaypoints } from './data/gpx';
+import { exportTourToGpx, parseGpxTrack, thinTrack } from './data/gpx';
 import {
   clearAllOfflineStorage,
   clearPassiveTileCache,
@@ -240,6 +240,8 @@ function bootstrap(): void {
   let selectedTourProfile: TourProfilePoint[] = [];
   let ranking: { key: string; tours: RankedTour[] } = { key: '', tours: [] };
   let tourOfflineStatusMsg = '';
+  /** About the last import. */
+  let tourNotice = '';
   let settingsOfflineStatusMsg = '';
   let offlinePacks: OfflineMapPack[] = [];
   let offlineProgress: OfflineDownloadProgress | null = null;
@@ -744,7 +746,24 @@ function bootstrap(): void {
 
   const places = new PlaceStore();
   const syncZones = () => {
-    if (layers.zones.visible) mapController.setZones(places.zoneFeatures(selectedDate));
+    if (!layers.zones.visible) return;
+    mapController.setZones(places.zoneFeatures(selectedDate));
+    if (places.hasReserves) return;
+    void places
+      .loadReserves()
+      .then(() => {
+        mapController.setZones(places.zoneFeatures(selectedDate));
+        if (!lastInspection) return;
+        setPinPlaces(lastInspection);
+        syncPinValues();
+        if (mode === 'location' && !settingsOpen) inspectorCard.render(lastInspection, season);
+      })
+      .catch((err: unknown) => {
+        console.warn('Nature reserves:', err);
+        layers.zones.status = 'error';
+        layers.zones.detail = 'Reserves not available';
+        layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      });
   };
   /** Never fails: without the file the layer says so, and the rest of the app works. */
   const loadPlaces = () =>
@@ -753,6 +772,7 @@ function bootstrap(): void {
       .then(() => {
         layers.zones.status = 'live';
         mapController.setHuts(places.hutFeatures());
+        mapController.setZoneRoutes(places.routeFeatures());
         syncZones();
       })
       .catch((err: unknown) => {
@@ -976,6 +996,7 @@ function bootstrap(): void {
       offlinePacks,
       offlineProgress,
       offlineStatus: tourOfflineStatusMsg,
+      notice: tourNotice,
     });
   };
 
@@ -1002,7 +1023,7 @@ function bootstrap(): void {
   const showTourLine = (tour?: SavedTour) => {
     if (!tour) mapController.setTourWaypoints([]);
     // Lines along trails have too many points to mark each of them
-    else mapController.setTourWaypoints(tour.waypoints, tour.waypoints.length > 40 || tour.route ? tourEnds(tour.waypoints) : tour.waypoints);
+    else mapController.setTourWaypoints(tour.waypoints, tour.waypoints.length > 10 || tour.route ? tourEnds(tour.waypoints) : tour.waypoints);
   };
 
   const selectTour = async (tour: SavedTour) => {
@@ -1010,6 +1031,7 @@ function bootstrap(): void {
     selectedTourId = tour.id;
     selectedTourProfile = [];
     tourOfflineStatusMsg = '';
+    tourNotice = '';
     showTourLine(tour);
     mapController.fitTour(tour.waypoints);
     renderTourPanel();
@@ -1488,12 +1510,14 @@ function bootstrap(): void {
       renderTourPanel();
     },
     onImportGpxFile: async (xml, filename) => {
-      const pts = parseGpxWaypoints(xml);
-      if (pts.length < 2) return;
-      const stride = Math.ceil(pts.length / 300);
-      const picked = pts.filter((_, i) => i === pts.length - 1 || i % stride === 0);
+      const { points, leftOut } = parseGpxTrack(xml);
+      if (points.length < 2) {
+        tourNotice = `${filename} has no track.`;
+        renderTourPanel();
+        return;
+      }
       const waypoints = await Promise.all(
-        picked.map(async (p, i) => ({
+        thinTrack(points).map(async (p, i) => ({
           id: String(i),
           lng: p.lng,
           lat: p.lat,
@@ -1506,9 +1530,12 @@ function bootstrap(): void {
         name: filename.replace(/\.gpx$/i, '').slice(0, 60) || 'Imported tour',
         attributes: [season === 'winter' ? 'ski' : 'hike'],
         waypoints,
-        gpxXml: xml,
         createdAt: Date.now(),
       });
+      if (leftOut > 0) {
+        tourNotice = `Only the longest track was added, ${leftOut} more in ${filename}.`;
+        renderTourPanel();
+      }
     },
     onExportTourGpx: (tour) => {
       const xml = tour.gpxXml ?? exportTourToGpx(tour.waypoints, tour.name);

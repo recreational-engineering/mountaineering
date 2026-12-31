@@ -236,7 +236,9 @@ const CHECKS: Record<LayerId, Check> = {
     if (clear) expect(spots.filter((i) => dayOf(i) < clear.day).length / spots.length, 'spots from an older image').toBeLessThan(0.5);
   },
   // OpenStreetMap has no closed area at these places. Real ones are compared below
-  zones: async (place) => expect(Math.max(...(await readOverlay('zones', session, place, 14)))).toBe(0),
+  // Only Kitzsteinhorn lies at a reserve: 56% of the raw spots are in the national park Hohe Tauern
+  zones: async (place) =>
+    expect(mean(await readOverlay('zones', session, place, 14))).toBeCloseTo(place.name === 'Kitzsteinhorn' ? 0.56 : 0, 1),
   'avalanche-official': (place) => {
     const { level, region } = rawBulletin(place);
     const shown = session.avalanche.lookupAtPoint(place.lng, place.lat)!;
@@ -391,13 +393,16 @@ describe.each(PLACES)('Raw data at $name', (place) => {
   }, 20_000);
 });
 
-describe('Closed areas compared with untouched OpenStreetMap areas', () => {
+describe('Protected areas compared with untouched areas of OpenStreetMap and BAFU', () => {
   /** What the tags of each area say, read by a person. */
   const RULES: Record<string, Array<[date: string, rule: string | undefined]>> = {
     'Gebietsverbot und Wegegebot': [['2026-12-01', 'closed'], ['2027-05-31', 'closed'], ['2027-06-01', 'paths']],
     'Krün-West': [['2026-12-14', undefined], ['2026-12-15', 'closed'], ['2027-04-15', 'closed'], ['2027-04-16', undefined]],
     'Wald-Wild-Schongebiet': [['2027-01-15', 'avoid'], ['2027-07-15', undefined]],
     'Schutzzone Gams/Steinbock': [['2026-11-30', undefined], ['2026-12-31', 'avoid'], ['2027-04-15', 'avoid'], ['2027-04-16', undefined]],
+    'Naturschutzgebiet Vilsalpsee': [['2027-01-15', 'reserve'], ['2027-07-15', 'reserve']],
+    Kaisergebirge: [['2027-01-15', 'reserve'], ['2027-07-15', 'reserve']],
+    Augstmatthorn: [['2027-01-15', 'paths'], ['2027-07-15', undefined]],
   };
   const isInside = ([outer]: number[][][], lng: number, lat: number) => {
     // Angles that the outline covers around the spot: a full turn inside, none outside
@@ -419,7 +424,7 @@ describe('Closed areas compared with untouched OpenStreetMap areas', () => {
     const own = new Set(all.filter((z) => z.polygons[0][0].some(([x, y]) => x >= w - 1e-4 && x <= e + 1e-4 && y >= s - 1e-4 && y <= n + 1e-4)));
     const drawn = spots.map(([lng, lat]) => zoneStore.zonesAt(lng, lat).filter((z) => own.has(z)));
     expect(inside.filter((v, i) => v === drawn[i].length > 0).length / spots.length).toBeGreaterThan(0.98);
-    const zones = drawn[inside.indexOf(true)];
+    const zones = drawn[inside.findIndex((v, i) => v && drawn[i].length > 0)];
     for (const [day, rule] of RULES[name!]) expect(zones.find((zone) => isZoneActive(zone, day))?.rule, day).toBe(rule);
   });
 });

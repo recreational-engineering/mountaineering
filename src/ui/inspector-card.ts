@@ -133,14 +133,14 @@ function renderZones(zones: Zone[]): string {
   if (zones.length === 0) return '';
   return `
     <div class="panel-section" id="inspector-zones">
-      <p class="section-label">Closed areas</p>
+      <p class="section-label">Nature protection</p>
       ${zones
         .map((zone) => {
           const url = sanitizeHttpUrl(zone.website);
           return `
         <div class="kv-row zone-row" style="border-color:${ZONE_COLORS[zone.rule]}">
           <span>${escapeHtml(zone.name ?? 'Protected area')}</span>
-          <span>${ZONE_RULE_TEXT[zone.rule]} · ${zonePeriodText(zone)}${url ? ` · <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">Rules ↗</a>` : ''}</span>
+          <span>${ZONE_RULE_TEXT[zone.rule]}${zone.rule === 'reserve' ? '' : ` · ${zonePeriodText(zone)}`}${url ? ` · <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">Rules ↗</a>` : ''}</span>
           ${zone.note ? `<p class="note">${escapeHtml(zone.note)}</p>` : ''}
         </div>`;
         })

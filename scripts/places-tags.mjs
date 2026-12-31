@@ -76,13 +76,49 @@ export function readZone(tags) {
     : null;
 }
 
+const IS_RESERVE = /natur(schutz|wald|reserv)|réserve|riserva|biotop|rezervat|parc national|parco nazionale|nationalpark|bannwald|sonderschutz|(flach|hoch)moor|\boasi\b/i;
+const IS_NO_RESERVE = new RegExp(
+  [
+    'landschafts(schutz|teil)|natur(denkmal|gebilde)|monument|geomorph|spomenik|wasserschutz|local|örtliches',
+    "adhésion|parc naturel|parco (?!(nazionale|naturale))|parco locale|\\bplis\\b|park prirode|national forest|landscape",
+    'biosphären(?!.*kernzone)',
+  ].join('|'),
+  'i'
+);
+
+/** Nature reserves and national parks, not the wide landscape protection areas and nature parks. */
+export function isReserve(tags) {
+  const isNatureReserve = tags.leisure === 'nature_reserve';
+  if (!isNatureReserve && !/^(protected_area|national_park)$/.test(tags.boundary ?? '')) return false;
+  const title = [tags.name, tags.protection_title, tags.designation].filter(Boolean).join(' ');
+  // Tirol calls some of its large reserves "Ruhegebiet"
+  if (/naturschutzgebiet|ruhegebiet|réserve naturelle|riserva naturale/i.test(title)) return true;
+  if (IS_NO_RESERVE.test(title) || Object.keys(tags).some((k) => IS_WATER.test(k))) return false;
+  const isStrict = /^(1[ab]?|2|3|4)$/.test(tags.protect_class ?? '');
+  // The nature park Karwendel is a reserve for the most part, and says so with its class. Most others are not
+  if (/natur-?park/i.test(title)) return isStrict;
+  return isNatureReserve || tags.boundary === 'national_park' || isStrict || IS_RESERVE.test(title);
+}
+
 /** The same area can be closed for a time and have a duty to stay on the paths for the rest of the year. */
 export function readZones(tags) {
+  // Snow sports are forbidden away from marked pistes and routes
+  if (tags.bafu_rule === 'R170') {
+    const note = 'Snow sports only on marked pistes and routes. Dogs on a leash.';
+    return [{ name: tags.name, website: tags.website, note, rule: 'paths', season: 'winter' }];
+  }
   const zone = readZone(tags);
-  const onPaths = zone?.rule === 'paths' && readConditional(tags['access:onroad:conditional']);
-  if (!onPaths) return zone ? [zone] : [];
+  const website = /^https?:/.test(tags.website ?? '') ? { website: tags.website } : {};
+  const reserve = isReserve(tags) ? [{ name: tags.name ?? tags.protection_title, ...website, rule: 'reserve' }] : [];
+  if (!zone) return reserve;
+  // A rule for a part of the year does not end the reserve
+  const isSeasonal = zone.periods || zone.season;
+  const isOnlyForGame = WINTER_TITLE.test([tags.name, tags.protection_title].join(' ')) || /empfehlung/i.test(tags.protection_title ?? '');
+  const rest = isSeasonal && !isOnlyForGame ? reserve : [];
+  const onPaths = zone.rule === 'paths' && readConditional(tags['access:onroad:conditional']);
+  if (!onPaths) return [zone, ...rest];
   const { season, periods, ...base } = zone;
-  return [{ ...base, ...onPaths }, zone];
+  return [{ ...base, ...onPaths }, zone, ...rest];
 }
 
 export function readHut(tags) {
@@ -109,21 +145,30 @@ export function readHut(tags) {
 
 const TOLERANCE_M = 8;
 
-/** Douglas-Peucker in metres, rounded to about a metre. Null when nothing is left of the area. */
-export function simplifyRing(ring) {
+/** Null when nothing is left of the area. */
+export function simplifyRing(ring, toleranceM = TOLERANCE_M) {
   const mLng = 111_320 * Math.cos((ring[0][1] * Math.PI) / 180);
-  const keep = new Uint8Array(ring.length);
   const far = ring.reduce((best, p, i) => {
     const d = Math.hypot((p[0] - ring[0][0]) * mLng, (p[1] - ring[0][1]) * 111_320);
     return d > best[0] ? [d, i] : best;
   }, [0, 0])[1];
-  keep[0] = keep[far] = keep[ring.length - 1] = 1;
-  const stack = [[0, far], [far, ring.length - 1]];
+  const out = simplify(ring, [0, far, ring.length - 1], toleranceM);
+  return out.length >= 4 ? out : null;
+}
+
+export const simplifyLine = (line) => simplify(line, [0, line.length - 1], TOLERANCE_M);
+
+/** Douglas-Peucker in metres between points that stay, rounded to about a metre. */
+function simplify(ring, fixed, toleranceM) {
+  const mLng = 111_320 * Math.cos((ring[0][1] * Math.PI) / 180);
+  const keep = new Uint8Array(ring.length);
+  for (const i of fixed) keep[i] = 1;
+  const stack = fixed.slice(1).map((to, i) => [fixed[i], to]);
   while (stack.length) {
     const [a, b] = stack.pop();
     const [dx, dy] = [(ring[b][0] - ring[a][0]) * mLng, (ring[b][1] - ring[a][1]) * 111_320];
     const len2 = dx * dx + dy * dy;
-    let worst = TOLERANCE_M;
+    let worst = toleranceM;
     let at = -1;
     for (let i = a + 1; i < b; i++) {
       const [px, py] = [(ring[i][0] - ring[a][0]) * mLng, (ring[i][1] - ring[a][1]) * 111_320];
@@ -135,6 +180,5 @@ export function simplifyRing(ring) {
     keep[at] = 1;
     stack.push([a, at], [at, b]);
   }
-  const out = ring.filter((_, i) => keep[i]).map(([lng, lat]) => [+lng.toFixed(5), +lat.toFixed(5)]);
-  return out.length >= 4 ? out : null;
+  return ring.filter((_, i) => keep[i]).map(([lng, lat]) => [+lng.toFixed(5), +lat.toFixed(5)]);
 }

@@ -1,5 +1,5 @@
 /**
- * Closed areas and huts of the Alps from OpenStreetMap, bundled with the app
+ * Closed areas, nature reserves and huts of the Alps from OpenStreetMap, bundled with the app
  * (`scripts/build-places.mjs`), so both also work without internet.
  */
 export interface Zone {
@@ -7,8 +7,8 @@ export interface Zone {
   website?: string;
   /** What the map says about the area, in its own language. */
   note?: string;
-  /** Closed, or a request to keep out, or a duty to stay on the paths. */
-  rule: 'closed' | 'avoid' | 'paths';
+  /** Closed, or a request to keep out, or a duty to stay on the paths. "reserve" has no such rule on the map. */
+  rule: 'closed' | 'avoid' | 'paths' | 'reserve';
   /** Yearly periods from and to, both month × 100 + day. */
   periods?: Array<[from: number, to: number]>;
   /** Valid in winter without exact days on the map. */
@@ -56,6 +56,7 @@ export const ZONE_RULE_TEXT: Record<Zone['rule'], string> = {
   closed: 'Closed',
   avoid: 'Please keep out',
   paths: 'Stay on paths',
+  reserve: 'Nature reserve',
 };
 
 function isInRing(ring: number[][], lng: number, lat: number): boolean {
@@ -68,25 +69,49 @@ function isInRing(ring: number[][], lng: number, lat: number): boolean {
   return inside;
 }
 
+/** West, south, east and north end of a zone, because most of the thousands are far away. */
+const boxes = new WeakMap<Zone, number[]>();
+function boxOf(zone: Zone): number[] {
+  let box = boxes.get(zone);
+  if (!box) {
+    box = [180, 90, -180, -90];
+    for (const [outer] of zone.polygons) {
+      for (const [lng, lat] of outer) {
+        box = [Math.min(box[0], lng), Math.min(box[1], lat), Math.max(box[2], lng), Math.max(box[3], lat)];
+      }
+    }
+    boxes.set(zone, box);
+  }
+  return box;
+}
+
+const isInBox = ([w, s, e, n]: number[], lng: number, lat: number) => lng >= w && lng <= e && lat >= s && lat <= n;
+
 const isInZone = (zone: Zone, lng: number, lat: number) =>
+  isInBox(boxOf(zone), lng, lat) &&
   zone.polygons.some(([outer, ...holes]) => isInRing(outer, lng, lat) && !holes.some((h) => isInRing(h, lng, lat)));
 
-const STRICTEST: Zone['rule'][] = ['closed', 'avoid', 'paths'];
+const STRICTEST: Zone['rule'][] = ['closed', 'avoid', 'paths', 'reserve'];
 
 export class PlaceStore {
   zones: Zone[] = [];
   huts: Hut[] = [];
+  /** Winter routes on which the Swiss wildlife areas may be crossed. */
+  routes: number[][][] = [];
   /** Null until the zones are there, so that an area without zones is not confused with missing data. */
   status: 'loading' | 'ready' | 'failed' = 'loading';
   private loading: Promise<void> | null = null;
+  hasReserves = false;
+  private loadingReserves: Promise<void> | null = null;
 
   constructor(private readonly base: string = import.meta.env.BASE_URL) {}
 
   /** Asks again after a failure. */
   load(): Promise<void> {
-    this.loading ??= Promise.all([this.read<Zone>('zones'), this.read<Hut>('huts')])
-      .then(([zones, huts]) => {
+    this.loading ??= Promise.all([this.read<Zone>('zones'), this.read<Hut>('huts'), this.read<number[][]>('zone-routes')])
+      .then(([zones, huts, routes]) => {
         this.zones = zones;
+        this.routes = routes;
         this.huts = huts;
         this.status = 'ready';
       })
@@ -96,6 +121,20 @@ export class PlaceStore {
         throw err;
       });
     return this.loading;
+  }
+
+  /** Nature reserves are many, so they come only when their layer is switched on. */
+  loadReserves(): Promise<void> {
+    this.loadingReserves ??= Promise.all([this.load(), this.read<Zone>('reserves')])
+      .then(([, reserves]) => {
+        this.zones = [...this.zones, ...reserves];
+        this.hasReserves = true;
+      })
+      .catch((err: unknown) => {
+        this.loadingReserves = null;
+        throw err;
+      });
+    return this.loadingReserves;
   }
 
   private async read<T>(name: string): Promise<T[]> {
@@ -122,17 +161,27 @@ export class PlaceStore {
     return best;
   }
 
-  /** The zones that hold on a day, for the map. */
+  /** The zones that hold on a day, for the map. The strictest are drawn last, on top. */
   zoneFeatures(date: string) {
     return {
       type: 'FeatureCollection' as const,
       features: this.zones
         .filter((zone) => isZoneActive(zone, date))
+        .sort((a, b) => STRICTEST.indexOf(b.rule) - STRICTEST.indexOf(a.rule))
         .map((zone) => ({
           type: 'Feature' as const,
           properties: { rule: zone.rule },
           geometry: { type: 'MultiPolygon' as const, coordinates: zone.polygons },
         })),
+    };
+  }
+
+  routeFeatures() {
+    return {
+      type: 'FeatureCollection' as const,
+      features: [
+        { type: 'Feature' as const, properties: {}, geometry: { type: 'MultiLineString' as const, coordinates: this.routes } },
+      ],
     };
   }
 

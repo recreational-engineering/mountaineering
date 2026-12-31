@@ -302,7 +302,7 @@ test('shows a hut and the closed area around it without internet', async () => {
   await expect(page.locator('#inspector-zone-badge')).toHaveText('Closed');
   await page.locator('#inspector-expand-btn').click();
   await expect(page.locator('#inspector-hut')).toContainText(/Jun-Oct.*8 beds/s);
-  await expect(page.locator('#inspector-zones')).toContainText('Ruhezone');
+  await expect(page.locator('#inspector-zones')).toContainText(/Ruhezone.*Naturschutzgebiet Test\s*Nature reserve/s);
   await expect(card).toContainText('Seen by satellite');
 });
 
