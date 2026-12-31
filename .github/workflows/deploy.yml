@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   # New forecast. The 1 km model runs every 3 hours and takes about 2.5 hours to appear.
   schedule:
-    - cron: '50 2-23/3 * * *'
+    - cron: '43 2,5,8,11,14,17,20,23 * * *'
 
 permissions:
   contents: read
