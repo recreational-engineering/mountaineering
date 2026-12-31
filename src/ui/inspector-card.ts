@@ -288,45 +288,23 @@ const pinValuesMount = (values: PinValue[]) =>
 /** Layers whose value at the pin is known. The point forecast does not repeat them. */
 const knownIds = (values: PinValue[]) => values.filter((v) => v.isKnown).map((v) => v.id);
 
+/** Only the name, the altitude and the active overlay. Everything else is in the expanded card. */
 export function buildCompactInspectorHtml(
   data: PointInspection,
-  season: SeasonMode,
   alreadyFav: boolean,
   values: PinValue[] = []
 ): string {
-  const { dem, weather, avalanche, weatherLoading, placeName } = data;
-  const title = placeName ?? 'Pinned location';
-  const slopeColor = slopeAngleToHex(dem.slopeDeg);
-
-  const avyBadgeHtml =
-    season === 'winter' && avalanche && avalanche.maxLevel > 0
-      ? (() => {
-          const scale = EAWS_DANGER_SCALE[avalanche.maxLevel] ?? EAWS_DANGER_SCALE[0];
-          return `<span class="inspector-compact-badge" style="background:${scale.color};color:${scale.text}">DL ${avalanche.maxLevel}</span>`;
-        })()
-      : '';
-
-  const tempPart = knownIds(values).includes('temp')
-    ? ''
-    : weather
-    ? ` · ${weather.temperatureC.toFixed(0)}°C`
-    : weatherLoading
-      ? ' · …'
-      : '';
+  const title = data.placeName ?? 'Pinned location';
 
   return `
       <aside class="glass-card inspector-compact" id="point-inspector" data-expanded="false" aria-label="Pinned location summary">
         <button type="button" class="inspector-compact-trigger" id="inspector-expand-btn" aria-expanded="false" aria-label="Expand details for ${escapeHtml(title)}">
           <div class="inspector-compact-title-row">
             <span class="inspector-compact-title">${escapeHtml(title)}</span>
-            ${data.zoneNow ? `<span class="inspector-compact-badge" id="inspector-zone-badge" style="background:${ZONE_COLORS[data.zoneNow.rule]};color:#0b0c0d">${ZONE_RULE_TEXT[data.zoneNow.rule]}</span>` : ''}
-            ${avyBadgeHtml}
             <span class="inspector-compact-hint">${CHEVRON_DOWN_SVG}</span>
           </div>
+          <div class="inspector-compact-meta mono">${Math.round(data.dem.elevation)} m</div>
           ${pinValuesMount(values)}
-          <div class="inspector-compact-meta mono">
-            ${Math.round(dem.elevation)} m · <span style="color:${slopeColor}">${dem.slopeDeg.toFixed(0)}°</span> ${escapeHtml(dem.aspectCardinal)}${tempPart}
-          </div>
         </button>
         <div class="inspector-compact-actions">
           ${TOUR_BUTTON}
@@ -441,7 +419,7 @@ export function buildInspectorMarkup(
 ): string {
   return expanded
     ? buildExpandedInspectorHtml(data, season, alreadyFav, values)
-    : buildCompactInspectorHtml(data, season, alreadyFav, values);
+    : buildCompactInspectorHtml(data, alreadyFav, values);
 }
 
 export class InspectorCard {

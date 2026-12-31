@@ -128,15 +128,20 @@ describe('InspectorCard markup builders', () => {
     expect(html).toContain('id="inspector-fav-btn"');
     expect(html).toContain('id="inspector-close-btn"');
     expect(html).toContain('Zugspitze');
-    expect(html).toContain('DL 3');
     expect(html).toContain('2962 m');
-    expect(html).toContain('36°');
-    expect(html).toContain('N');
-    expect(html).toContain('-8°C');
     expect(html).not.toContain('id="inspector-collapse-btn"');
     expect(html).not.toContain('SLABS-1LR Exposure Aid');
     expect(html).not.toContain('metrics-grid');
     expect(html).not.toContain('Official Bulletin');
+  });
+
+  it('shows only name, altitude and the active overlay while collapsed', () => {
+    const wind = { id: 'wind' as const, text: '34 km/h W', color: 'rgb(1, 2, 3)', isKnown: true };
+    const text = buildInspectorMarkup(createSampleInspection(), 'winter', false, false, [wind])
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    expect(text).toBe('Zugspitze 2962 m Wind 34 km/h W');
   });
 
   it('renders full expanded drawer with collapse button, SLABS breakdown, safety notice, and official bulletin link', () => {
@@ -160,10 +165,9 @@ describe('InspectorCard markup builders', () => {
 
   it('omits winter-only avalanche badges and sections in summer mode', () => {
     const data = createSampleInspection();
-    const compact = buildCompactInspectorHtml(data, 'summer', true);
+    const compact = buildCompactInspectorHtml(data, true);
     const expanded = buildExpandedInspectorHtml(data, 'summer', true);
 
-    expect(compact).not.toContain('DL 3');
     expect(compact).toContain('disabled');
     expect(compact).toContain('aria-label="Saved in favorites"');
 
@@ -186,7 +190,7 @@ describe('InspectorCard markup builders', () => {
       },
     });
 
-    const compact = buildCompactInspectorHtml(xssData, 'winter', false);
+    const compact = buildCompactInspectorHtml(xssData, false);
     const expanded = buildExpandedInspectorHtml(xssData, 'winter', false);
 
     expect(compact).not.toContain('<img src=x');
