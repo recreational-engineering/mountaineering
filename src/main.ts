@@ -91,6 +91,7 @@ import { computeTourStats, isOutAndBack, isSkiTour, setPace } from './tour/plann
 import type { CatalogTour } from './tour/catalog';
 import { loadListState, oneWayKm, saveListState, TourBook, type BookEntry } from './tour/tour-book';
 import { issueUrl, proposalLink, tourFromLink } from './tour/shared-tours';
+import { describeTour, encodeTour } from './tour/tour-code';
 import { DEFAULT_TOUR_LIST_STATE, visibleTours, type TourListItem, type TourListState } from './tour/tour-list';
 import { TourListPanel } from './ui/tour-list-panel';
 import { loadNavigation, RouteNavigator, saveNavigation } from './tour/navigation';
@@ -301,8 +302,16 @@ function bootstrap(): void {
   const drives = new DriveTimes();
   drives.setHome(settings.home);
   const driveMinutes = (lng: number, lat: number) => (drives.ready ? drives.minutes(lng, lat) : null);
-  const drivesReady = () =>
-    drives.prepare(selectedDate).catch((err) => console.warn('[drive] no drive times:', err));
+  let munichDrives: DriveTimes | null = null;
+  const isHomeMunich = () => settings.home.lng === DEFAULT_SETTINGS.home.lng && settings.home.lat === DEFAULT_SETTINGS.home.lat;
+  const drivesReady = async () => {
+    try {
+      await drives.prepare(selectedDate);
+      if (!isHomeMunich()) await (munichDrives ??= drives.from(DEFAULT_SETTINGS.home)).prepare(selectedDate);
+    } catch (err) {
+      console.warn('[drive] no drive times:', err);
+    }
+  };
   const tourBuilder = new TourBuilder({
     network: trailNetwork,
     season: () => season,
@@ -990,7 +999,14 @@ function bootstrap(): void {
 
   const driveToTour = ({ waypoints: [start] }: SavedTour) => (start ? driveMinutes(start.lng, start.lat) : null);
 
-  const listEntries = (): BookEntry[] => tourBook.entries(savedTours, driveToTour);
+  /** For the list that everybody sees, so that it does not tell where somebody lives. */
+  const driveFromMunich = (tour: SavedTour) => {
+    if (isHomeMunich()) return driveToTour(tour);
+    const [start] = tour.waypoints;
+    return munichDrives?.ready ? munichDrives.minutes(start.lng, start.lat) : null;
+  };
+
+  const listEntries = (): BookEntry[] => tourBook.entries(savedTours, driveFromMunich);
   const findTour = (id: string | null | undefined): SavedTour | undefined =>
     savedTours.find((t) => t.id === id) ?? listEntries().find((e) => e.tour.id === id)?.route ?? undefined;
 
@@ -1015,7 +1031,7 @@ function bootstrap(): void {
 
   const listItems = (): TourListItem[] => {
     const rated = new Map((ranking.key === rankingKey() ? ranking.tours : []).map((r) => [r.tour.id, r.evaluation]));
-    const isMunich = settings.home.name === DEFAULT_SETTINGS.home.name;
+    const isMunich = isHomeMunich();
     return listEntries().map(({ tour, route, isPending }) => {
       const { hut, goal } = tour;
       const facts = route && factsOf(route);
@@ -1858,18 +1874,37 @@ function bootstrap(): void {
     renderTourList();
   };
 
+  let tourBookLoaded: Promise<void> = Promise.resolve();
   /** A tour that somebody sent as a link. It stays on this device until it is saved. */
-  const openLinkedTour = (tour: CatalogTour) => {
-    try {
-      if (!tourBook.isKnown(tour.id)) tourBook.keep(tour);
-    } catch (err) {
-      console.warn('[tours] link not kept:', err);
+  const openLinkedTour = async (tour: CatalogTour) => {
+    enterList();
+    // To notice what it would replace
+    await tourBookLoaded;
+    let notice = '';
+    const known = tourBook.find(tour.id);
+    if (!known || encodeTour(known) !== encodeTour(tour)) {
+      if (tourBook.isPending(tour.id) || savedTours.some((t) => t.id === tour.id)) {
+        notice = 'The link holds another version of this tour. Delete yours and open the link again to see it.';
+      } else {
+        try {
+          if (!tourBook.keep(tour)) notice = 'No room in this browser for the tour of the link';
+          else if (known) {
+            const before = describeTour(known);
+            const changes = describeTour(tour).filter((fact) => !before.includes(fact));
+            notice = `Changed by the link${changes.length ? `: ${changes.join(' · ')}` : ''}. Delete it to get the saved version back.`;
+          }
+        } catch (err) {
+          notice = err instanceof Error ? err.message : 'The link cannot be opened';
+        }
+      }
     }
     enterList(tour.id);
+    listNotice = notice;
+    renderTourList();
   };
   window.addEventListener('hashchange', () => {
     const tour = tourFromLink(location.hash);
-    if (tour) openLinkedTour(tour);
+    if (tour) void openLinkedTour(tour);
   });
 
   let cancelPaceRanking: (() => void) | null = null;
@@ -2256,7 +2291,7 @@ function bootstrap(): void {
   }
   let isWaitingForWalk = !resumeWalk() && walked !== null && !linkedTour;
   if (!navigation && settings.showLocation) void userLocation.locate().catch(() => undefined);
-  void tourBook.load(() => {
+  tourBookLoaded = tourBook.load(() => {
     if (isWaitingForWalk) isWaitingForWalk = !resumeWalk();
     if (mode === 'list') void rankTours();
     else renderTourPanel();
@@ -2267,7 +2302,7 @@ function bootstrap(): void {
     void tourBook.loadShared().then(renderTourList);
   });
   if (linkedTour) {
-    openLinkedTour(linkedTour);
+    void openLinkedTour(linkedTour);
   } else if (navigation) {
     // Shown already
   } else if (mode === 'tour') {

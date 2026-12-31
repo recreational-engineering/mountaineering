@@ -1134,6 +1134,13 @@
   font-size: 13px;
 }
 
+/* Over the lower button, where the eye is after a tap */
+.tl-sheet > .tl-notice {
+  position: absolute;
+  inset: auto 0 calc(68px + env(safe-area-inset-bottom, 0px));
+  border-bottom: 1px solid var(--border);
+}
+
 .tl-rate {
   display: flex;
   gap: 6px;

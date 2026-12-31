@@ -1,3 +1,6 @@
+import catalog from '../public/huts/catalog.json' with { type: 'json' };
+import type { CatalogTour } from '../src/tour/catalog';
+import { encodeTour } from '../src/tour/tour-code';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -368,6 +371,13 @@ test('lists the huts, filters and compares them, and plans one without internet'
   await expect(page.locator('#tour-panel [data-tour-id]')).toContainText('Olpererhütte');
   await expect(page.locator('#tour-navigate-btn')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('planner.png') });
+
+  const known = (catalog.tours as unknown as CatalogTour[]).find((t) => t.id === 'olpererhuette')!;
+  const changed = { ...known, line: undefined, hut: { ...known.hut!, food: 3 } };
+  await page.evaluate((hash) => (location.hash = hash), `tour=${encodeTour(JSON.parse(JSON.stringify(changed)))}`);
+  await expect(page.locator('.tl-sheet .tl-notice')).toContainText('Changed by the link: Food: 3 of 3');
+  await expect(page.locator('.tl-sheet .tl-notice')).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: test.info().outputPath('link.png') });
 });
 
 test('plans a route over own points and shows the own place on it without internet', async () => {

@@ -60,9 +60,19 @@ export function checkLine(tour) {
   return `Check: ${createHash('sha256').update(JSON.stringify(tour)).digest('hex')}`;
 }
 
+/** Whether the issue begins with the facts of its hidden code, so that whoever opened it could read them. */
+export function isShownInIssue(body) {
+  const facts = describeTour(decodeTour(BLOCK.exec(body)[1]));
+  return `${body.replace(/\r\n/g, '\n').trimStart()}\n`.startsWith(`${facts.join('\n')}\n`);
+}
+
+/** Only the newest comment counts: the owner may have read nothing but that one. */
+function wasShownLast(tour, comments) {
+  return comments.split(/\r?\n/).findLast((line) => line.startsWith('Check: ')) === checkLine(tour);
+}
+
 function proposalComment(tour, known, isChanged) {
   const replaced = known.find((t) => t.id === tour.id);
-  const photo = tour.hut?.photo;
   return [
     isChanged
       ? 'This differs from what was shown here before, so it is not saved yet. Add the label `approved` again to save this:'
@@ -70,8 +80,6 @@ function proposalComment(tour, known, isChanged) {
     '',
     '```text',
     ...describeTour(tour),
-    ...(photo ? [`Photo: ${photo}`] : []),
-    ...(tour.hut?.photoCredit ? [`Photo credit: ${tour.hut.photoCredit}`] : []),
     `Id: ${tour.id}`,
     ...(replaced ? [`Replaces: ${replaced.name}`] : []),
     checkLine(tour),
@@ -94,10 +102,9 @@ export function handle(event, tours, bundled = [], comments = '') {
   } catch (error) {
     return { action: 'refuse', comment: `This could not be saved: ${error.message}. Please save it from the app again.` };
   }
-  // The author can still change the issue until the label is there. The owner's own needs no second look
-  const isSeen =
-    event.issue.user?.id === event.repository.owner.id || comments.split(/\r?\n/).includes(checkLine(tour));
-  if (intent === 'propose' || (intent === 'approve' && !isSeen)) {
+  // Anybody can send the owner a filled in issue, and the author can change one until the label is there
+  const isSeen = intent === 'save' ? isShownInIssue(event.issue.body) : intent === 'approve' && wasShownLast(tour, comments);
+  if (!isSeen) {
     const comment = proposalComment(tour, [...tours, ...bundled], intent === 'approve');
     return { action: intent === 'approve' ? 'ask-again' : 'propose', id: tour.id, comment };
   }

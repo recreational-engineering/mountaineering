@@ -53,7 +53,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           tours="$RUNNER_TEMP/tours.json"
-          gh api "repos/$GH_REPO/issues/$NUMBER/comments" --paginate \
+          gh api "repos/$GH_REPO/issues/$NUMBER/comments?per_page=100" --paginate \
             --jq '.[] | select(.user.login == "github-actions[bot]") | .body' > "$RUNNER_TEMP/comments.txt"
           for try in 1 2 3 4 5; do
             rm -f "$tours"

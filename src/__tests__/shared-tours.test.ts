@@ -204,6 +204,30 @@ describe('workflow script', () => {
     }
   });
 
+  it('counts only the newest comment as shown', () => {
+    const other = bodyOf(issueUrl({ ...hut, name: 'Other' }));
+    const approve = { action: 'labeled', label: 'approved', author: 'someone', sender: OWNER };
+    const first = handle(makeEvent(body, { author: 'someone' }), []).comment!;
+    const second = handle(makeEvent(other, approve), [], [], first);
+    expect(second.action).toBe('ask-again');
+    const comments = `${first}\n${second.comment}`;
+    expect(handle(makeEvent(body, approve), [], [], comments).action).toBe('ask-again');
+    expect(handle(makeEvent(other, approve), [], [], comments).action).toBe('save');
+  });
+
+  it("saves the owner's own issue only when its text shows what the code holds", () => {
+    const code = issueBlock(encodeTour(hut));
+    for (const text of [`Name: Nice hut\n\n${code}`, code, `Nice hut\n${body}`, `<!--\n${body}`, body.replace('View: ', 'View:  ')]) {
+      const result = handle(makeEvent(text), []);
+      expect(result.action, text.slice(0, 30)).toBe('propose');
+      expect(result.tours).toBeUndefined();
+      expect(handle(makeEvent(text, { action: 'labeled', label: 'approved' }), [], [], result.comment).action).toBe('save');
+    }
+    expect(handle(makeEvent(body.replace(/\n/g, '\r\n')), []).action).toBe('save');
+    const withPhoto = body.replace('below this line.', `below this line.\n![a](${PHOTO})`);
+    expect(handle(makeEvent(withPhoto), []).tours?.[0].hut?.photo).toBe(PHOTO);
+  });
+
   it('takes the first picture from the issue, and no other address', () => {
     const add = (text: string) => readIssue(`${text}\n${body}`).hut.photo;
     expect(add(`<img width="9" src="${PHOTO}" />\n![b](${PHOTO.replace('0a', 'ff')})`)).toBe(PHOTO);

@@ -87,6 +87,15 @@ export function toCatalogTour(tour: SavedTour, driveMinutes: number | null = nul
 
 export const oneWayKm = (totalKm: number, hasWayBack: boolean) => Math.round((hasWayBack ? totalKm / 2 : totalKm) * 10) / 10;
 
+const pointKey = (lng: number, lat: number) => `${Math.round(lng * 1e5)},${Math.round(lat * 1e5)}`;
+
+/** Whether a tour is the route with less points, and not another version that came with a link. */
+function isShortened(tour: CatalogTour, route: SavedTour): boolean {
+  if (tour.name !== route.name) return false;
+  const points = new Set(route.waypoints.map((w) => pointKey(w.lng, w.lat)));
+  return tour.line?.every(([lng, lat]) => points.has(pointKey(lng, lat))) ?? false;
+}
+
 /** The bundled huts, what everybody saved, and what is only on this device. */
 export class TourBook {
   private bundled: CatalogTour[] = [];
@@ -125,8 +134,12 @@ export class TourBook {
     this.pending = pendingTours();
   }
 
-  isKnown(id: string): boolean {
-    return [...this.bundled, ...this.shared, ...this.pending].some((t) => t.id === id);
+  find(id: string): CatalogTour | undefined {
+    return [...this.pending, ...this.shared, ...this.bundled].find((t) => t.id === id);
+  }
+
+  isPending(id: string): boolean {
+    return this.pending.some((t) => t.id === id);
   }
 
   /** `saved` are the tours that were made on this device. Later sources replace earlier ones. */
@@ -141,7 +154,8 @@ export class TourBook {
     for (const tour of this.shared) entries.set(tour.id, { tour, route: toRoute(tour), isPending: false });
     for (const tour of this.pending) {
       // The line made on this device has more detail than the one that fits into a link
-      entries.set(tour.id, { tour, route: entries.get(tour.id)?.route ?? toRoute(tour), isPending: true });
+      const known = entries.get(tour.id)?.route;
+      entries.set(tour.id, { tour, route: known && isShortened(tour, known) ? known : toRoute(tour), isPending: true });
     }
     return [...entries.values()];
   }

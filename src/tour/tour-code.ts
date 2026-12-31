@@ -274,6 +274,8 @@ export function describeTour(tour: CatalogTour): string[] {
     ['Food', hut?.food, ' of 3'],
     ['Perks', hut?.perks.join(', ')],
     ['Website', hut?.website],
+    ['Photo', hut?.photo],
+    ['Photo credit', hut?.photoCredit],
   ];
   return facts
     .filter(([, value]) => value !== undefined && value !== null && value !== '')
