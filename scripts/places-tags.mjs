@@ -180,11 +180,13 @@ export function markInside(zones) {
   }
 }
 
+/** Huts with a host, and simple ones to sleep in. Many bivouacs only carry shelter_type=basic_hut. */
 export function readHut(tags) {
-  if (!/^(alpine_hut|wilderness_hut)$/.test(tags.tourism ?? '')) return null;
+  const isShelter = tags.tourism === 'wilderness_hut' || (!tags.tourism && tags.shelter_type === 'basic_hut');
+  if (tags.tourism !== 'alpine_hut' && !isShelter) return null;
   const name = tags.name ?? tags['name:de'] ?? tags['name:it'] ?? tags['name:fr'];
   if (!name || tags.disused === 'yes' || tags.access === 'private' || tags.access === 'no') return null;
-  const hut = { name, kind: tags.tourism === 'alpine_hut' ? 'hut' : 'shelter' };
+  const hut = { name, kind: isShelter ? 'shelter' : 'hut' };
   const ele = Math.round(parseFloat(tags.ele));
   if (ele > 0) hut.ele = ele;
   const beds = parseInt(tags['capacity:beds'] ?? tags.beds ?? tags.capacity, 10);
@@ -240,4 +242,31 @@ function simplify(ring, fixed, toleranceM) {
     stack.push([a, at], [at, b]);
   }
   return ring.filter((_, i) => keep[i]).map(([lng, lat]) => [+lng.toFixed(5), +lat.toFixed(5)]);
+}
+
+/** Winter rooms with an entry of their own belong to the hut beside them. */
+const WINTER_ROOM = /winter(raum|lager)|biwakraum|local d'hiver|refuge d'hiver|locale invernale/i;
+const metresApart = (a, b) => Math.hypot((a.lng - b.lng) * 76_000, (a.lat - b.lat) * 111_320);
+
+/** One entry per hut. It is often mapped twice, as a building and as a point: the one with more details stays. */
+export function mergeHuts(entries) {
+  const details = (hut) => Object.keys(hut).length;
+  const kept = [];
+  const cells = new Map();
+  for (const hut of entries.map((h) => ({ ...h })).sort((a, b) => details(b) - details(a) || a.lng - b.lng)) {
+    const [cx, cy] = [Math.floor(hut.lng / 0.002), Math.floor(hut.lat / 0.002)];
+    const near = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].flatMap((dy) => cells.get(`${cx + dx},${cy + dy}`) ?? []));
+    if (near.some((h) => h.name === hut.name)) continue;
+    kept.push(hut);
+    const key = `${cx},${cy}`;
+    cells.set(key, [...(cells.get(key) ?? []), hut]);
+  }
+  for (const room of kept.filter((h) => WINTER_ROOM.test(h.name))) {
+    const hut = kept.find((h) => h.kind === 'hut' && !WINTER_ROOM.test(h.name) && metresApart(h, room) < 150);
+    if (!hut) continue;
+    hut.winterRoom = 'yes';
+    if (room.beds) hut.winterBeds ??= room.beds;
+    kept.splice(kept.indexOf(room), 1);
+  }
+  return kept.sort((a, b) => a.lng - b.lng || a.lat - b.lat);
 }
