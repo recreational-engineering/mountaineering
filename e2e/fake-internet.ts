@@ -44,7 +44,7 @@ export class FakeInternet {
     switch (url.hostname) {
       case 'localhost': {
         const place = url.pathname.split('/places/')[1];
-        if (place) return send('application/json', JSON.stringify(place === 'huts.json' ? HUTS : ZONES));
+        if (place) return send('application/json', JSON.stringify({ 'huts.json': HUTS, 'zones.json': ZONES, 'reserves.json': RESERVES, 'zone-routes.json': [] }[place] ?? []));
         if (url.pathname.endsWith('/stations.json')) return send('application/json', JSON.stringify(stations()));
         const snow = url.pathname.split('/snow/')[1];
         if (snow) return send('application/octet-stream', snowFile(snow));
@@ -107,6 +107,8 @@ const stations = () => ({
 const ZONES = [
   { name: 'Ruhezone', rule: 'closed', periods: [[701, 630]], polygons: [[[[11, 47], [11.8, 47], [11.8, 47.6], [11, 47.6], [11, 47]]]] },
 ];
+
+const RESERVES = [{ name: 'Naturschutzgebiet Test', rule: 'reserve', polygons: ZONES[0].polygons }];
 
 /** Snow everywhere, seen on 28 December 2026. */
 function snowFile(path: string): Buffer {

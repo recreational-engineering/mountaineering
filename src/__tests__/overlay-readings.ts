@@ -70,7 +70,7 @@ const snowMap = recordedSnowMap();
 export const bundled = <T>(name: string) =>
   JSON.parse(readFileSync(`public/places/${name}.json`, 'utf8')) as T[];
 export const zoneStore = new PlaceStore();
-zoneStore.zones = bundled<Zone>('zones');
+zoneStore.zones = [...bundled<Zone>('zones'), ...bundled<Zone>('reserves')];
 /** The same cutting and simplification as in MapLibre's GeoJSON sources. */
 const zoneTiles = new GeoJSONVT(zoneStore.zoneFeatures(forecastCheck.date) as never, {
   maxZoom: 18,

@@ -49,7 +49,7 @@ import type {
 import type { SquareCrop } from '../video/composer';
 import { Cloud3DLayer } from './cloud-3d-layer';
 import { CloudGroundLayer } from './cloud-ground-layer';
-import { HUT_LAYER, STATION_LAYERS, ZONE_LAYER_IDS, ZONE_LAYERS } from './place-layers';
+import { HUT_LAYER, STATION_LAYERS, ZONE_LAYER_IDS, ZONE_LAYERS, zoneFillOpacity } from './place-layers';
 import { HIKING_LABEL_LAYERS, HIKING_LAYER_IDS, HIKING_LINE_LAYERS } from './hiking-layers';
 import { PEAK_LABEL_LAYER, TOWN_LABEL_LAYER } from './place-labels';
 import { SKI_LABEL_LAYERS, SKI_LAYER_IDS, SKI_LINE_LAYERS } from './ski-layers';
@@ -323,6 +323,7 @@ export class MapController {
             '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
         },
         zones: { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
+        'zone-routes': { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         huts: { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         stations: { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         'satellite-snow': {
@@ -837,8 +838,8 @@ export class MapController {
     }
     this.whenReady(() => {
       if (id === 'zones') {
-        this.map.setPaintProperty('layer-zones', 'fill-opacity', clamped * 0.6);
-        this.map.setPaintProperty('layer-zones-outline', 'line-opacity', clamped);
+        this.map.setPaintProperty('layer-zones', 'fill-opacity', zoneFillOpacity(clamped));
+        for (const line of ZONE_LAYER_IDS.slice(1)) this.map.setPaintProperty(line, 'line-opacity', clamped);
       } else if (id === 'avalanche-official') {
         this.map.setPaintProperty('layer-avalanche-official-fill', 'fill-opacity', clamped * 0.72);
         this.map.setPaintProperty('layer-avalanche-official-outline', 'line-opacity', Math.min(0.85, clamped));
@@ -878,6 +879,10 @@ export class MapController {
     this.whenReady(() => {
       for (const { id } of STATION_LAYERS) this.map.setLayoutProperty(id, 'visibility', isVisible ? 'visible' : 'none');
     });
+  }
+
+  setZoneRoutes(fc: ReturnType<PlaceStore['routeFeatures']>): void {
+    this.whenReady(() => void (this.map.getSource('zone-routes') as GeoJSONSource).setData(fc));
   }
 
   setHuts(fc: ReturnType<PlaceStore['hutFeatures']>): void {

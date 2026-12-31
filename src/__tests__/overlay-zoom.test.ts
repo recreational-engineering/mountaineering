@@ -38,7 +38,8 @@ const TOLERANCE: Record<LayerId, [near: number, wide: number]> = {
   slope: [3.5, 8],
   'avalanche-detail': [0.1, 0.15],
   'avalanche-official': [0, 0],
-  zones: [0.02, 0.05],
+  // An edge near the place moves by up to a pixel, which is 200 m wide at zoom 8 and 400 m at zoom 7
+  zones: [0.08, 0.2],
   // Every other pixel is left out at each zoom step
   'satellite-snow': [0.1, 0.25],
 };

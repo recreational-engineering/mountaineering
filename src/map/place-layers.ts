@@ -15,16 +15,27 @@ const COLOR: ExpressionSpecification = [
   ZONE_COLORS.closed,
   'avoid',
   ZONE_COLORS.avoid,
+  'paths',
   ZONE_COLORS.paths,
+  ZONE_COLORS.reserve,
+];
+
+/** Reserves without a rule are paler, so that closures stand out. */
+export const zoneFillOpacity = (opacity: number): ExpressionSpecification => [
+  'match',
+  ['get', 'rule'],
+  'reserve',
+  opacity * 0.33,
+  opacity * 0.6,
 ];
 
 /** Areas closed on the selected day. The map holds only those, see `setZones`. */
-export const ZONE_LAYERS: [FillLayerSpecification, LineLayerSpecification] = [
+export const ZONE_LAYERS: [FillLayerSpecification, ...LineLayerSpecification[]] = [
   {
     id: 'layer-zones',
     type: 'fill',
     source: 'zones',
-    paint: { 'fill-color': COLOR, 'fill-opacity': 0.36 },
+    paint: { 'fill-color': COLOR, 'fill-opacity': zoneFillOpacity(0.6) },
   },
   {
     id: 'layer-zones-outline',
@@ -35,6 +46,15 @@ export const ZONE_LAYERS: [FillLayerSpecification, LineLayerSpecification] = [
       'line-color': COLOR,
       'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.6, 14, 2.2],
     },
+  },
+  // Winter routes on which the Swiss wildlife areas may be crossed
+  {
+    id: 'layer-zones-routes',
+    type: 'line',
+    source: 'zone-routes',
+    minzoom: 10,
+    layout: { 'line-join': 'round' },
+    paint: { 'line-color': '#ffffff', 'line-width': 1.6, 'line-dasharray': [3, 2] },
   },
 ];
 export const ZONE_LAYER_IDS = ZONE_LAYERS.map((l) => l.id);

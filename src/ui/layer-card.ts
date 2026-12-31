@@ -28,7 +28,7 @@ const LAYER_LABELS: Record<LayerId, string> = {
   'snow-quality': 'Snow Quality',
   'new-snow-24': 'New Snow 24 h',
   'new-snow-72': 'New Snow 72 h',
-  zones: 'Closed Areas',
+  zones: 'Nature Protection',
   'satellite-snow': 'Satellite Snow',
 };
 
