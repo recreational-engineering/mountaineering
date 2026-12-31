@@ -90,6 +90,12 @@ npm run data:hiking -- <hiking.opl>
 node scripts/build-places.mjs <bavaria.geojsonseq> <places.geojsonseq> <swiss-zones.geojsonseq>   # the commands that prepare the input are at its top
 ```
 
+The huts come from the same step as the trail network, see below:
+
+```bash
+node scripts/build-huts.mjs <folder>/out/huts.ndjson   # public/places/huts.json
+```
+
 ### Refreshing the Trail Network and the Road Graph
 
 Needs [Go](https://go.dev/), `libdeflate-dev`, about 20 GB of disk and 5 GB of memory. The first step reads the weekly OpenStreetMap planet file as a stream, without storing it. Its address and version are in `scripts/osm-extract/pbf.go`.

@@ -1,7 +1,11 @@
+// @ts-expect-error the app itself has no Node types
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error A script without types
-import { markInside, matchOfficial, readHut, readPeriods, readZone, readZones, simplifyRing } from '../../scripts/places-tags.mjs';
-import { isZoneActive, PlaceStore, zonePeriodText, type Zone } from '../data/places';
+import { markInside, matchOfficial, mergeHuts, readHut, readPeriods, readZone, readZones, simplifyRing } from '../../scripts/places-tags.mjs';
+import { ALPS_POIS } from '../data/alps-poi';
+import { type Hut, isZoneActive, PlaceStore, zonePeriodText, type Zone } from '../data/places';
+import { GOAL_KINDS, PackedReader } from '../tour/trail-network';
 
 describe('OpenStreetMap tags of closed areas', () => {
   const area = { boundary: 'protected_area' };
@@ -91,6 +95,23 @@ describe('OpenStreetMap tags of closed areas', () => {
     expect(readHut({ tourism: 'hotel', name: 'Hotel' })).toBeNull();
   });
 
+  it('reads bivouacs that only carry a type of shelter', () => {
+    const tags = { amenity: 'shelter', shelter_type: 'basic_hut', name: 'Bivacco' };
+    expect(readHut(tags)).toEqual({ name: 'Bivacco', kind: 'shelter' });
+    expect(readHut({ ...tags, tourism: 'museum' })).toBeNull();
+    expect(readHut({ ...tags, shelter_type: 'picnic_shelter' })).toBeNull();
+  });
+
+  it('merges a hut that is mapped twice, and its winter room', () => {
+    const at = { lng: 11, lat: 47, kind: 'hut' };
+    const room = { ...at, lat: 47.0005, name: 'Hütte Winterraum', kind: 'shelter', beds: 8 };
+    const far = { ...at, lat: 47.1, name: 'Hütte' };
+    expect(mergeHuts([{ ...at, name: 'Hütte' }, { ...at, lng: 11.0003, name: 'Hütte', ele: 2000 }, room, far])).toEqual([
+      far,
+      { ...at, lng: 11.0003, name: 'Hütte', ele: 2000, winterRoom: 'yes', winterBeds: 8 },
+    ]);
+  });
+
   it('simplifies an outline by less than 8 m and drops one without area', () => {
     const ring = [[11, 47], [11.01, 47.00001], [11.02, 47], [11.02, 47.02], [11, 47.02], [11, 47]];
     expect(simplifyRing(ring)).toEqual([[11, 47], [11.02, 47], [11.02, 47.02], [11, 47.02], [11, 47]]);
@@ -128,5 +149,45 @@ describe('Places at a pin', () => {
     ];
     expect(store.hutNear(11.5002, 47.5, 30)?.name).toBe('Near');
     expect(store.hutNear(11.52, 47.5, 150)).toBeNull();
+  });
+});
+
+describe('Bundled huts', () => {
+  const huts: Hut[] = JSON.parse(readFileSync('public/places/huts.json', 'utf8'));
+  const metres = (a: { lng: number; lat: number }, b: { lng: number; lat: number }) =>
+    Math.hypot((a.lng - b.lng) * 76_000, (a.lat - b.lat) * 111_320);
+
+  it.each([
+    ['Franz-Senn-Hütte', 11.1687, 47.0851, 2147],
+    ['Bremer Hütte', 11.2633, 46.9949, 2413],
+    ['Zittauer Hütte', 12.1242, 47.1628, 2328],
+    ['Stuttgarter Hütte', 10.2047, 47.1803, 2310],
+    ['Bordierhütte', 7.8498, 46.1446, 2886],
+  ])('has the %s with its height and phone number', (name, lng, lat, ele) => {
+    const hut = huts.find((h) => h.name === name && metres(h, { lng, lat }) < 100);
+    expect(hut).toMatchObject({ kind: 'hut', ele, phone: expect.stringMatching(/^\+4[13]/) });
+  });
+
+  it('puts the huts of the search where they stand', () => {
+    // Not mapped as a hut
+    const pois = ALPS_POIS.filter((p) => p.kind === 'hut' && p.id !== 'poi-mauritzalm');
+    expect(pois.filter((p) => !huts.some((h) => metres(h, p) < 60)).map((p) => p.name)).toEqual([]);
+  });
+
+  // Both lists come from the same map data, so a gap means that a part of it was lost
+  it('has every hut that the search for tours knows', async () => {
+    const r = await PackedReader.open(new Uint8Array(readFileSync('public/trails/goals.bin')).buffer);
+    const [count] = r.uints(3);
+    const [x, y] = [r.sums(count), r.sums(count)];
+    r.uints(count);
+    const kind = r.uints(count);
+    const known = Array.from(kind).flatMap((k, i) => (/hut|bivy/.test(GOAL_KINDS[k & 7]) ? [i] : []));
+    const missing = known.filter((i) => {
+      const lng = ((x[i] + 0.5) / 2 ** 23) * 360 - 180;
+      const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (y[i] + 0.5)) / 2 ** 23))) * 180) / Math.PI;
+      return !huts.some((h) => Math.abs(h.lat - lat) < 0.002 && metres(h, { lng, lat }) < 200);
+    });
+    expect(known.length).toBeGreaterThan(5000);
+    expect(missing.length).toBeLessThan(known.length / 100);
   });
 });
