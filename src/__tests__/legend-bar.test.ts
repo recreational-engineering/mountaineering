@@ -18,6 +18,8 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
       'snow-quality',
       'new-snow-24',
       'new-snow-72',
+      'zones',
+      'satellite-snow',
     ];
 
     for (const id of allLayers) {

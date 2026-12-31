@@ -161,8 +161,9 @@ export class SettingsPanel {
             <p class="section-label">Map info</p>
             <ul class="credits">
               <li>Terrain: © <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a>, AWS Terrain Tiles</li>
-              <li>Topo, labels, pistes, lifts, trails, parking places and drive times: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a></li>
+              <li>Topo, labels, pistes, lifts, trails, huts, closed areas (may have gaps), parking places and drive times: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a></li>
               <li>Satellite: © Esri World Imagery, © swisstopo SWISSIMAGE</li>
+              <li>Satellite snow: contains modified <a href="https://www.copernicus.eu/" target="_blank" rel="noopener">Copernicus</a> Sentinel data ${new Date().getFullYear()}</li>
               <li>Avalanche: © <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / avalanche.report</a> (CC BY 4.0), <a href="https://www.slf.ch/" target="_blank" rel="noopener">WSL SLF</a>, eaws-regions (CC0-1.0), SLABS-1LR (Degraeuwe et al., 2024)</li>
               <li>Weather: MeteoSwiss and DWD via <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (non-commercial)</li>
             </ul>

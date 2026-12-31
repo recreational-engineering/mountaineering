@@ -11,6 +11,9 @@ import {
   newSnowToRgba,
   WET_FROM_MMH,
   windSpeedToRgba,
+  BARE_GROUND_RGBA,
+  SEEN_SNOW_RGBA,
+  ZONE_COLORS,
   type PrecipSky,
   type Rgba,
 } from '../config/scales';
@@ -23,7 +26,8 @@ import {
 } from '../map/cloud-3d-geometry';
 import type { AvalancheRegionData, LayerId, SlabsBreakdown } from '../types';
 import { bboxContains } from './weather-grid';
-import { ALPS_WEATHER_BBOX } from '../config/alps';
+import type { SeenSnow } from './snow-map';
+import { ALPS_WEATHER_BBOX, formatShortDay } from '../config/alps';
 import type { CloudField } from './cloud-field';
 import { aspectDegToCardinal, lngLatToTilePixel } from './dem';
 import {
@@ -40,6 +44,7 @@ import {
   type TerrainWindow,
 } from './surface-tile';
 import { sunShareToRgba } from './sun-shadow';
+import { isZoneActive, ZONE_RULE_TEXT, type Zone } from './places';
 import type { SurfaceLayerId, SurfaceWeatherStore } from './surface-weather';
 
 /** What an overlay shows at the pin. */
@@ -128,6 +133,23 @@ export function bulletinPinValue(avalanche: AvalancheRegionData): PinValue {
     id: 'avalanche-official',
     text: avalanche.dangerLabel,
     color: avalanche.fillColor,
+    isKnown: true,
+  };
+}
+
+export const HIDDEN_FROM_SATELLITE: PinValue = { id: 'satellite-snow', text: 'Hidden by clouds or shade', color: null, isKnown: true };
+
+export function seenSnowPinValue({ hasSnow, date }: SeenSnow): PinValue {
+  return known('satellite-snow', `${hasSnow ? 'Snow' : 'No snow seen'}, ${formatShortDay(date)}`, hasSnow ? SEEN_SNOW_RGBA : BARE_GROUND_RGBA);
+}
+
+/** The strictest rule at the pin on the selected day. */
+export function zonesPinValue(zones: Zone[], date: string): PinValue {
+  const zone = zones.find((z) => isZoneActive(z, date));
+  return {
+    id: 'zones',
+    text: zone ? ZONE_RULE_TEXT[zone.rule] : 'None known',
+    color: zone ? ZONE_COLORS[zone.rule] : null,
     isKnown: true,
   };
 }

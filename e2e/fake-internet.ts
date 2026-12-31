@@ -43,6 +43,10 @@ export class FakeInternet {
     const numbers = (url.pathname.match(/\d+/g) ?? []).map(Number);
     switch (url.hostname) {
       case 'localhost': {
+        const place = url.pathname.split('/places/')[1];
+        if (place) return send('application/json', JSON.stringify(place === 'huts.json' ? HUTS : ZONES));
+        const snow = url.pathname.split('/snow/')[1];
+        if (snow) return send('application/octet-stream', snowFile(snow));
         const file = url.pathname.split('/forecast/')[1];
         if (!file) return route.continue();
         if (this.forecastFrom === 'points') return route.fulfill({ status: 404, body: '' });
@@ -87,6 +91,30 @@ function plainTile([r, g, b]: [number, number, number]): Buffer {
   const png = new PNG({ width: 256, height: 256 });
   for (let i = 0; i < png.data.length; i += 4) png.data.set([r, g, b, 255], i);
   return PNG.sync.write(png);
+}
+
+const HUTS = [
+  { lng: 11.4, lat: 47.3, name: 'Testhütte', kind: 'hut', beds: 40, winterRoom: 'yes', winterBeds: 8, hours: 'Jun-Oct', phone: '+43 1 234' },
+];
+/** Closed around the test's place on every day of the year. */
+const ZONES = [
+  { name: 'Ruhezone', rule: 'closed', periods: [[701, 630]], polygons: [[[[11, 47], [11.8, 47], [11.8, 47.6], [11, 47.6], [11, 47]]]] },
+];
+
+/** Snow everywhere, seen on 28 December 2026. */
+function snowFile(path: string): Buffer {
+  if (path === 'index.json') {
+    const tiles: Record<string, Record<string, number[]>> = {};
+    for (let z = 6; z <= 11; z++) {
+      const x = Math.floor(((11.4 + 180) / 360) * 2 ** z);
+      const r = (47.3 * Math.PI) / 180;
+      const y = Math.floor(((1 - Math.asinh(Math.tan(r)) / Math.PI) / 2) * 2 ** z);
+      tiles[z] = Object.fromEntries([-1, 0, 1].map((d) => [x + d, [y - 1, y, y + 1]]));
+    }
+    return Buffer.from(JSON.stringify({ v: 1, createdAt: '2026-12-29T00:00:00Z', newest: '2026-12-28', tiles }));
+  }
+  const day = Date.parse('2026-12-28') / 86_400_000;
+  return gzipSync(Buffer.concat([Buffer.from([1, day & 255, day >> 8]), Buffer.alloc(512 * 512, 2)]));
 }
 
 /** Ridges every 6 km with faces of up to about 45°. */

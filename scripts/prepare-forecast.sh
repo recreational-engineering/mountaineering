@@ -11,11 +11,22 @@ if [ -f forecast/files/index.json ] && [ -f forecast/check.json ]; then
   age_s=$(($(date +%s) - created / 1000))
 fi
 
+# A single lost connection ends the script, so it gets three tries
+build() {
+  python -m pip install --quiet -r scripts/requirements-forecast.txt || return 1
+  for try in 1 2 3; do
+    rm -rf forecast-new
+    mkdir -p forecast-new
+    if timeout 1500 python scripts/build-forecast-files.py forecast-new/files forecast-new/check.json; then return 0; fi
+    echo "::warning::Try $try to prepare the forecast failed."
+    sleep $((try * 20))
+  done
+  return 1
+}
+
 if [ "$age_s" -le "$max_age_s" ]; then
   echo "The last forecast is $((age_s / 60)) minutes old."
-elif python -m pip install --quiet -r scripts/requirements-forecast.txt &&
-  mkdir -p forecast-new &&
-  timeout 2400 python scripts/build-forecast-files.py forecast-new/files forecast-new/check.json; then
+elif build; then
   rm -rf forecast
   mv forecast-new forecast
   echo "is_new=true" >> "${GITHUB_OUTPUT:-/dev/null}"

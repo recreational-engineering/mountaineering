@@ -13,6 +13,8 @@ const VALID_LAYERS = new Set<LayerId>([
   'snow-quality',
   'new-snow-24',
   'new-snow-72',
+  'zones',
+  'satellite-snow',
 ]);
 
 const LAST_VIEW_KEY = 'mt_last_view_v1';

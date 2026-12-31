@@ -22,6 +22,8 @@ const LAYERS = {
   'snow-quality': /\d/,
   'new-snow-24': /cm/,
   'new-snow-72': /cm/,
+  zones: /Closed/,
+  'satellite-snow': /Snow, Mon 28 Dec/,
 };
 
 let context: BrowserContext;
@@ -256,6 +258,20 @@ test('shows the day at the pin, and keeps the pin and the view when opened again
   await expect.poll(zoomOf).toBeCloseTo(13, 1);
   await expect(page.locator('#point-inspector')).toHaveCount(0);
   await expect(page.locator('#time-hour-display')).toHaveText('12:00');
+});
+
+test('shows a hut and the closed area around it without internet', async () => {
+  await open(14, 'zones');
+  const { width, height } = page.viewportSize()!;
+  await page.waitForTimeout(2500);
+  await page.mouse.click(width / 2, height / 2);
+  const card = page.locator('#point-inspector');
+  await expect(card).toContainText('Testhütte');
+  await expect(page.locator('#inspector-zone-badge')).toHaveText('Closed');
+  await page.locator('#inspector-expand-btn').click();
+  await expect(page.locator('#inspector-hut')).toContainText(/Jun-Oct.*8 beds/s);
+  await expect(page.locator('#inspector-zones')).toContainText('Ruhezone');
+  await expect(card).toContainText('Seen by satellite');
 });
 
 test('names the day of the saved avalanche bulletin when another day is selected', async () => {

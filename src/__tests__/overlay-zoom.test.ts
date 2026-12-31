@@ -38,6 +38,9 @@ const TOLERANCE: Record<LayerId, [near: number, wide: number]> = {
   slope: [3.5, 8],
   'avalanche-detail': [0.1, 0.15],
   'avalanche-official': [0, 0],
+  zones: [0.02, 0.05],
+  // Every other pixel is left out at each zoom step
+  'satellite-snow': [0.1, 0.25],
 };
 
 describe.each(PLACES)('Zooming at $name', (place) => {

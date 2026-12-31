@@ -26,7 +26,7 @@ export function bundledTileUrl(set: BundledTileset, z: number, x: number, y: num
   return `${import.meta.env.BASE_URL}${set}/${z}/${x}/${y}.bin`;
 }
 
-async function gunzip(data: ArrayBuffer): Promise<ArrayBuffer> {
+export async function gunzip(data: ArrayBuffer): Promise<ArrayBuffer> {
   const head = new Uint8Array(data, 0, Math.min(2, data.byteLength));
   if (head[0] !== 0x1f || head[1] !== 0x8b) return data;
   const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'));

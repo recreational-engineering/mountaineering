@@ -78,7 +78,10 @@ export const DEFAULT_FAVORITES: FavoriteLocation[] = [
   },
 ];
 
-export const ALWAYS_LAYERS: LayerId[] = ['sun', 'cloud', 'wind', 'temp', 'precip'];
+export const ALWAYS_LAYERS: LayerId[] = ['sun', 'cloud', 'wind', 'temp', 'precip', 'satellite-snow'];
+
+/** Shown in both seasons, apart from the weather. */
+export const ACCESS_LAYERS: LayerId[] = ['zones'];
 
 export const WINTER_ONLY_LAYERS: LayerId[] = [
   'avalanche-detail',

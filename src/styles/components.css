@@ -1057,11 +1057,20 @@ input[type='range']::-moz-range-thumb {
   min-width: 0;
 }
 
-.kv-row span:last-child {
+.kv-row span:last-of-type {
   font-size: 13px;
   font-weight: 500;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+}
+
+.zone-row {
+  padding-left: 9px;
+  border-left: 2px solid;
+}
+
+.zone-row + .zone-row {
+  margin-top: 8px;
 }
 
 /* Warnings and avalanche */

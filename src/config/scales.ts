@@ -385,7 +385,31 @@ const newSnowLegend = (id: 'new-snow-24' | 'new-snow-72', hours: number): LayerL
 export const SHADOW_RGBA: Rgba = [10, 18, 52, 185];
 export const SUN_RGBA: Rgba = [255, 196, 40, 80];
 
+/** Snow and bare ground as the satellite saw them. */
+export const SEEN_SNOW_RGBA: Rgba = [214, 240, 255, 255];
+export const BARE_GROUND_RGBA: Rgba = [168, 98, 46, 255];
+
+/** Closed areas by their rule: closed, please keep out, stay on the paths. */
+export const ZONE_COLORS = { closed: '#ff3b3b', avoid: '#ff9d2e', paths: '#ffe05c' } as const;
+
 export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
+  'satellite-snow': {
+    id: 'satellite-snow',
+    title: 'Satellite Snow',
+    unit: '',
+    gradientCss: `linear-gradient(90deg, ${toHex(BARE_GROUND_RGBA)} 0% 50%, ${toHex(SEEN_SNOW_RGBA)} 50% 100%)`,
+    lowLabel: 'None seen',
+    highLabel: 'Snow',
+  },
+  zones: {
+    id: 'zones',
+    title: 'Closed Areas',
+    unit: '',
+    gradientCss: `linear-gradient(90deg, ${ZONE_COLORS.closed} 0% 33%, ${ZONE_COLORS.avoid} 33% 67%, ${ZONE_COLORS.paths} 67% 100%)`,
+    lowLabel: 'Closed',
+    midLabel: 'Keep out',
+    highLabel: 'Stay on paths',
+  },
   sun: {
     id: 'sun',
     title: 'Sun & Shadow',

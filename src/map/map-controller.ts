@@ -30,6 +30,8 @@ import {
   BUNDLED_MIN_ZOOM,
   registerBundledTileProtocol,
 } from '../data/bundled-tiles';
+import type { PlaceStore } from '../data/places';
+import { SNOW_MAP_MAX_ZOOM, SNOW_MAP_MIN_ZOOM, SNOW_TILE_SIZE, snowMap } from '../data/snow-map';
 import { SLOPE_MAX_ZOOM } from '../data/slope-field';
 import { isSurfaceLayer, SURFACE_LAYERS, type SurfaceLayerId } from '../data/surface-weather';
 import { TerrainProtocolManager } from '../data/terrain-protocol';
@@ -46,6 +48,7 @@ import type {
 import type { SquareCrop } from '../video/composer';
 import { Cloud3DLayer } from './cloud-3d-layer';
 import { CloudGroundLayer } from './cloud-ground-layer';
+import { HUT_LAYER, ZONE_LAYER_IDS, ZONE_LAYERS } from './place-layers';
 import { HIKING_LABEL_LAYERS, HIKING_LAYER_IDS, HIKING_LINE_LAYERS } from './hiking-layers';
 import { PEAK_LABEL_LAYER, TOWN_LABEL_LAYER } from './place-labels';
 import { SKI_LABEL_LAYERS, SKI_LAYER_IDS, SKI_LINE_LAYERS } from './ski-layers';
@@ -70,7 +73,8 @@ const DRAPE_SPLIT: CustomLayerInterface = {
 };
 
 export interface MapControllerCallbacks {
-  onMapClick: (lng: number, lat: number) => void;
+  /** With the name of the hut when one was tapped. */
+  onMapClick: (lng: number, lat: number, hutName?: string) => void;
   onViewChange: () => void;
   onViewportSettle?: (bbox: [number, number, number, number], zoom: number) => void;
   onIdle?: () => void;
@@ -228,6 +232,7 @@ export class MapController {
     terrainProtocol.register();
     registerCachedTileProtocol();
     registerBundledTileProtocol();
+    snowMap.registerProtocol();
     registerContourProtocol();
     this.is3D = initial.is3D;
     this.season = initial.season;
@@ -316,6 +321,17 @@ export class MapController {
           attribution:
             '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
         },
+        zones: { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
+        huts: { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
+        'satellite-snow': {
+          type: 'raster',
+          tiles: ['snowmap://{z}/{x}/{y}'],
+          tileSize: SNOW_TILE_SIZE,
+          minzoom: SNOW_MAP_MIN_ZOOM,
+          maxzoom: SNOW_MAP_MAX_ZOOM,
+          bounds: ALPS_GEO_BBOX,
+          attribution: 'Contains modified <a href="https://www.copernicus.eu/" target="_blank" rel="noopener">Copernicus</a> Sentinel data',
+        },
         slope: {
           type: 'raster',
           tiles: ['slope://{z}/{x}/{y}'],
@@ -403,6 +419,13 @@ export class MapController {
         },
         // Snow, precipitation, temperature, wind and the ground below the clouds go here, see `addDrawnLayers`
         {
+          id: 'layer-satellite-snow',
+          type: 'raster',
+          source: 'satellite-snow',
+          layout: { visibility: 'none' },
+          paint: { 'raster-opacity': 0.65, 'raster-resampling': 'linear', 'raster-fade-duration': 0 },
+        },
+        {
           id: 'layer-slope',
           type: 'raster',
           source: 'slope',
@@ -417,6 +440,7 @@ export class MapController {
           paint: { 'raster-opacity': 0.7, 'raster-resampling': 'linear', 'raster-fade-duration': 0 },
         },
         // Season-specific Alpine Cartography Overlays (shown on BOTH Topo & Satellite)
+        ...withVisibility(ZONE_LAYERS, false),
         ...withVisibility(HIKING_LINE_LAYERS, initial.season === 'summer'),
         ...withVisibility(SKI_LINE_LAYERS, initial.season === 'winter'),
         // Tour Route Polyline (kept with draped layers before 3D clouds & symbols)
@@ -442,36 +466,7 @@ export class MapController {
         ...withVisibility(TOPO_LABEL_LAYERS, initial.basemap === 'topo'),
         ...withVisibility(HIKING_LABEL_LAYERS, initial.season === 'summer'),
         ...withVisibility(SKI_LABEL_LAYERS, initial.season === 'winter'),
-        // Summer Alpine Huts with hut names
-        {
-          id: 'season-summer-huts',
-          type: 'symbol',
-          source: 'openfreemap',
-          'source-layer': 'poi',
-          minzoom: 10,
-          filter: [
-            'match',
-            ['get', 'subclass'],
-            ['alpine_hut', 'wilderness_hut'],
-            true,
-            false,
-          ],
-          layout: {
-            visibility: initial.season === 'summer' ? 'visible' : 'none',
-            'icon-image': 'alpine-hut',
-            'icon-size': 0.72,
-            'text-field': ['coalesce', ['get', 'name'], ['get', 'name_en']],
-            'text-font': ['Noto Sans Bold'],
-            'text-size': 11,
-            'text-offset': [0, 1.15],
-            'text-anchor': 'top',
-          },
-          paint: {
-            'text-color': '#ffd27a',
-            'text-halo-color': 'rgba(0, 0, 0, 0.85)',
-            'text-halo-width': 1.8,
-          },
-        },
+        HUT_LAYER,
         TOWN_LABEL_LAYER,
         // Weather vector symbols
         {
@@ -572,7 +567,14 @@ export class MapController {
     });
 
     this.map.on('click', (e) => {
-      callbacks.onMapClick(e.lngLat.lng, e.lngLat.lat);
+      const { x, y } = e.point;
+      const [hut] = this.map.getLayer(HUT_LAYER.id)
+        ? this.map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers: [HUT_LAYER.id] })
+        : [];
+      if (hut?.geometry.type === 'Point') {
+        const [lng, lat] = hut.geometry.coordinates;
+        callbacks.onMapClick(lng, lat, String(hut.properties.name));
+      } else callbacks.onMapClick(e.lngLat.lng, e.lngLat.lat);
     });
 
     this.map.on('moveend', () => {
@@ -676,7 +678,6 @@ export class MapController {
       for (const layer of HIKING_LAYER_IDS) {
         this.map.setLayoutProperty(layer, 'visibility', isSummer ? 'visible' : 'none');
       }
-      this.map.setLayoutProperty('season-summer-huts', 'visibility', isSummer ? 'visible' : 'none');
       for (const layer of SKI_LAYER_IDS) {
         this.map.setLayoutProperty(layer, 'visibility', isSummer ? 'none' : 'visible');
       }
@@ -772,8 +773,9 @@ export class MapController {
             this.syncSlabsSourceVersion();
           }
           break;
+        case 'satellite-snow':
         case 'slope':
-          this.map.setLayoutProperty('layer-slope', 'visibility', vis);
+          this.map.setLayoutProperty(`layer-${id}`, 'visibility', vis);
           break;
         case 'snow-height':
           this.syncSurface(id);
@@ -785,6 +787,9 @@ export class MapController {
         case 'temp':
         case 'precip':
           this.syncSurface(id);
+          break;
+        case 'zones':
+          for (const layer of ZONE_LAYER_IDS) this.map.setLayoutProperty(layer, 'visibility', vis);
           break;
         case 'cloud':
           this.syncCloudGround();
@@ -826,7 +831,10 @@ export class MapController {
       return;
     }
     this.whenReady(() => {
-      if (id === 'avalanche-official') {
+      if (id === 'zones') {
+        this.map.setPaintProperty('layer-zones', 'fill-opacity', clamped * 0.6);
+        this.map.setPaintProperty('layer-zones-outline', 'line-opacity', clamped);
+      } else if (id === 'avalanche-official') {
         this.map.setPaintProperty('layer-avalanche-official-fill', 'fill-opacity', clamped * 0.72);
         this.map.setPaintProperty('layer-avalanche-official-outline', 'line-opacity', Math.min(0.85, clamped));
       } else {
@@ -850,6 +858,15 @@ export class MapController {
       const src = this.map.getSource('avalanche-official') as GeoJSONSource | undefined;
       src?.setData(fc as unknown as Parameters<GeoJSONSource['setData']>[0]);
     });
+  }
+
+  /** The closed areas that hold on the selected day. */
+  setZones(fc: ReturnType<PlaceStore['zoneFeatures']>): void {
+    this.whenReady(() => void (this.map.getSource('zones') as GeoJSONSource).setData(fc));
+  }
+
+  setHuts(fc: ReturnType<PlaceStore['hutFeatures']>): void {
+    this.whenReady(() => void (this.map.getSource('huts') as GeoJSONSource).setData(fc));
   }
 
   /** Shows temperature, wind, precipitation and snow at a moment of a day, also between full hours. */

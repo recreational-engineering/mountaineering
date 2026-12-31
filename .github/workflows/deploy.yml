@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: '3.13'
           cache: pip
-          cache-dependency-path: scripts/requirements-forecast.txt
+          cache-dependency-path: scripts/requirements-*.txt
 
       - name: Get the last checked forecast
         uses: actions/cache/restore@v4
@@ -54,6 +54,17 @@ jobs:
         id: forecast
         run: bash scripts/prepare-forecast.sh
 
+      - name: Get the last checked snow map
+        uses: actions/cache/restore@v4
+        with:
+          path: snow
+          key: snow-${{ hashFiles('scripts/build-snow-map.py') }}-${{ github.run_id }}
+          restore-keys: snow-${{ hashFiles('scripts/build-snow-map.py') }}-
+
+      - name: Prepare the snow map
+        id: snow
+        run: bash scripts/prepare-snow-map.sh
+
       # Compares every overlay with the raw data of the forecast that is about to be published.
       # Nothing is published if one of them differs.
       - name: Run unit tests
@@ -65,6 +76,13 @@ jobs:
         with:
           path: forecast
           key: forecast-${{ hashFiles('scripts/build-forecast-files.py') }}-${{ github.run_id }}
+
+      - name: Keep the checked snow map
+        if: steps.snow.outputs.is_new == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: snow
+          key: snow-${{ hashFiles('scripts/build-snow-map.py') }}-${{ github.run_id }}
 
       - name: Build application
         env:
@@ -80,8 +98,10 @@ jobs:
         if: github.event_name != 'schedule'
         run: npm run test:offline
 
-      - name: Add the forecast
-        run: if [ -d forecast/files ]; then cp -r forecast/files dist/forecast; fi
+      - name: Add the forecast and the snow map
+        run: |
+          if [ -d forecast/files ]; then cp -r forecast/files dist/forecast; fi
+          if [ -d snow/files ]; then cp -r snow/files dist/snow; fi
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

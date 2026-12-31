@@ -38,7 +38,12 @@ import {
   sunPinValue,
   SurfacePoint,
   type PinValue,
+  HIDDEN_FROM_SATELLITE,
+  seenSnowPinValue,
+  zonesPinValue,
 } from './data/pin-values';
+import { isZoneActive, PlaceStore } from './data/places';
+import { snowMap } from './data/snow-map';
 import { evaluateSlabsPoint } from './data/slabs';
 import { SLOPE_MAX_ZOOM } from './data/slope-field';
 import {
@@ -213,6 +218,17 @@ function bootstrap(): void {
       opacity: 0.75,
       status: 'idle',
     },
+    'satellite-snow': {
+      visible: initialLayerSet.has('satellite-snow'),
+      opacity: 0.65,
+      status: 'loading',
+    },
+    zones: {
+      visible: initialLayerSet.has('zones'),
+      opacity: 0.6,
+      status: 'loading',
+      detail: 'May have gaps',
+    },
     'new-snow-72': {
       visible: season === 'winter' && initialLayerSet.has('new-snow-72'),
       opacity: 0.75,
@@ -323,7 +339,7 @@ function bootstrap(): void {
   };
 
   /** What an active overlay shows at the pin right now. */
-  const pinValueOf = (id: LayerId, { dem, avalanche, slabs }: PointInspection): PinValue => {
+  const pinValueOf = (id: LayerId, { dem, zones, seenSnow, avalanche, slabs }: PointInspection): PinValue => {
     const { status } = layers[id];
     let isLoading = status === 'idle' || status === 'loading';
     let value: PinValue | null = null;
@@ -348,6 +364,12 @@ function bootstrap(): void {
         isLoading = sunPoint?.isLoading ?? true;
         break;
       }
+      case 'satellite-snow':
+        value = seenSnow ? seenSnowPinValue(seenSnow) : seenSnow === null ? HIDDEN_FROM_SATELLITE : null;
+        break;
+      case 'zones':
+        value = zones ? zonesPinValue(zones, selectedDate) : null;
+        break;
       case 'slope':
         value = slopePinValue(dem.slopeDeg);
         break;
@@ -709,6 +731,7 @@ function bootstrap(): void {
     const { lng, lat, elevation } = inspection.dem;
     inspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, elevation);
     inspection.day = weatherService.pointDayAt(lng, lat, selectedDate, elevation);
+    inspection.zoneNow = inspection.zones?.find((zone) => isZoneActive(zone, selectedDate));
     inspection.sunMinutes = sunPoint?.minutesOfDay(selectedDate) ?? undefined;
   };
 
@@ -723,6 +746,39 @@ function bootstrap(): void {
     // The time may have changed since the request
     setPinTime(inspection);
     await refreshInspectionSlabs(inspection);
+  };
+
+  const places = new PlaceStore();
+  const syncZones = () => {
+    if (layers.zones.visible) mapController.setZones(places.zoneFeatures(selectedDate));
+  };
+  /** Never fails: without the file the layer says so, and the rest of the app works. */
+  const loadPlaces = () =>
+    places
+      .load()
+      .then(() => {
+        layers.zones.status = 'live';
+        mapController.setHuts(places.hutFeatures());
+        syncZones();
+      })
+      .catch((err: unknown) => {
+        console.warn('Closed areas and huts:', err);
+        layers.zones.status = 'error';
+      })
+      .then(() => {
+        layerCard.sync(season, basemap, layers, settings.snowlineMask);
+        syncPinValues();
+      });
+  let placesReady = Promise.resolve();
+
+  /** Whether the pin has a hut or closed areas to show. */
+  const setPinPlaces = (inspection: PointInspection): boolean => {
+    if (places.status !== 'ready') return false;
+    const { lng, lat } = inspection.dem;
+    inspection.zones = places.zonesAt(lng, lat);
+    inspection.hut = places.hutNear(lng, lat, inspection.category === 'hut' ? 150 : 30);
+    inspection.zoneNow = inspection.zones.find((zone) => isZoneActive(zone, selectedDate));
+    return inspection.zones.length > 0 || inspection.hut !== null;
   };
 
   const inspectPinLocation = async (
@@ -777,6 +833,20 @@ function bootstrap(): void {
       placeName,
       category,
     };
+    void snowMap
+      .at(lng, lat)
+      .then((seen) => {
+        inspection.seenSnow = seen;
+      })
+      .catch(() => undefined)
+      .then(() => {
+        if (lastInspection !== inspection) return;
+        syncPinValues();
+        inspectorCard.render(inspection, season);
+      });
+    void placesReady.then(() => {
+      if (lastInspection === inspection && setPinPlaces(inspection)) inspectorCard.render(inspection, season);
+    });
     sunPoint = new SunPointReader(lng, lat, mapController.shadowTerrain, () => {
       if (lastInspection !== inspection) return;
       setPinTime(inspection);
@@ -1073,6 +1143,7 @@ function bootstrap(): void {
   const handleScheduleChange = () => {
     cancelScheduleRefresh?.();
     cancelScheduleRefresh = null;
+    syncZones();
     if (anyWeatherVisible()) {
       renderWeatherLayers();
       // Each day has its own files
@@ -1119,12 +1190,12 @@ function bootstrap(): void {
       hillshade: settings.hillshade,
     },
     {
-      onMapClick: (lng, lat) => {
+      onMapClick: (lng, lat, hutName) => {
         if (document.body.classList.contains('video-mode')) return;
         if (mode === 'tour' && tourBuilder.mode !== 'off') {
           void tourBuilder.tapMap(lng, lat);
         } else {
-          void inspectPinLocation(lng, lat);
+          void inspectPinLocation(lng, lat, hutName, hutName ? 'hut' : 'point');
         }
       },
       onViewChange: () => {
@@ -1253,6 +1324,28 @@ function bootstrap(): void {
       syncContinuous();
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
+      if (visible && id === 'zones') {
+        if (places.status === 'failed') {
+          layers.zones.status = 'loading';
+          placesReady = loadPlaces();
+  void snowMap
+    .loadIndex()
+    .then(({ newest }) => {
+      layers['satellite-snow'].status = 'live';
+      layers['satellite-snow'].detail = formatShortDay(newest);
+    })
+    .catch(() => {
+      layers['satellite-snow'].status = 'error';
+      layers['satellite-snow'].detail = 'Not available';
+    })
+    .then(() => {
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncPinValues();
+    });
+          layerCard.sync(season, basemap, layers, settings.snowlineMask);
+        }
+        syncZones();
+      }
       if (visible && id === 'sun') mapController.setSunTime(selectedDate, bottomBar.getPosition());
       if (visible && isSurfaceLayer(id)) {
         renderSurfaceLayers();
@@ -1771,6 +1864,7 @@ function bootstrap(): void {
   });
 
   // Trigger initial background data loads
+  placesReady = loadPlaces();
   void ensureWeatherLoaded();
   if (season === 'winter' && (layers['avalanche-detail'].visible || layers['avalanche-official'].visible)) {
     void ensureAvalancheLoaded();

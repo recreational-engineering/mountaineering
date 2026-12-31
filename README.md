@@ -21,6 +21,8 @@ This repository uses a strict separation between human requirements and agent im
 - **Sun & Shadow Layer**: The shadows of the mountains at the selected minute for a clear sky, computed on the graphics chip from terrain up to 40 km away, with NOAA's position of the sun. Up to map zoom 9 it is an estimate that has the same share of shadow as the fine terrain. A pin shows the minutes with sun in every hour of the day.
 - **Snow Height Layer**: Live & 48h forecasted snow depth (`cm`) from the prepared 1–2 km forecast with numeric callouts.
 - **New Snow Layers**: Forecast snow of the 24 and 72 hours before the selected time (`cm`, 0.7 cm per mm of water, without settling), from the same files.
+- **Satellite Snow Layer**: Snow or bare ground at every spot in the newest Sentinel-2 image without clouds from the last 30 days (40 m), also in the shadow of mountains. A pin shows the day of its image. Clouds, water and ground too dark to tell are left out, and trees can hide the snow below them.
+- **Closed Areas & Huts**: Areas from OpenStreetMap that are closed, that ask to keep out, or where the paths must not be left, on the selected day, and huts with opening times and winter room. They are bundled in `public/places/`. OpenStreetMap does not have every area, so local signs count.
 - **Avalanche Risk Layer**: Live CAAMLv6 bulletins across the Alps mapped onto official `CC0-1.0` EAWS micro-region polygons with elevation bands, avalanche problems, and aspect rose. The selected day's bulletin is used. Until it is published, the newest one is shown with its day, and areas without a bulletin are hatched.
 - **Cloud Cover Layer**: Live & 48h forecasted cloud cover (`Total`, `Low`, `Mid`, `High`).
 - **Wind, Ground Temperature & Precipitation Layers**: One forecast for every zoom level, with points about 1 km apart for the first 33 hours and 2 km after that. Coarser views show averages of the same data, and from zoom 8 on the points do not change at all. The legend shows the lowest and highest value in view.
@@ -54,12 +56,15 @@ VITE_BASE_PATH=/mountaineering/ npm run build
 
 The deployment runs every 3 hours and prepares new files. It publishes them only if all overlay checks pass with their raw data, and keeps the last checked forecast if the weather services cannot be reached.
 
+### Snow Map
+`python scripts/build-snow-map.py <folder>/snow <state> <check.json>` prepares the satellite snow map that the app reads from `snow/` next to `index.html` (packages: `scripts/requirements-snow-map.txt`). It takes ESA's Sentinel-2 images from the public archive `sentinel-cogs` and tells snow by its reflection in green and short infrared light. The deployment makes a new one about twice a day and keeps the images it has read.
+
 GitHub pauses scheduled runs after 60 days without a commit. After 30 quiet days, `scripts/refresh-test-data.sh` therefore commits the latest checked forecast to `main` as new test data.
 
 ### Overlay Checks
 Both run with `npm test`, and a failure blocks publishing:
 - `overlay-zoom.test.ts` zooms in and out at five places, on a desktop and a phone screen, and compares what every overlay draws.
-- `overlay-raw-data.test.ts` compares every overlay at these places with untouched model cells, terrain heights and avalanche bulletins from `fixtures/forecast-check.json` (the second output of the script above) and `fixtures/terrain.json`.
+- `overlay-raw-data.test.ts` compares every overlay at these places with untouched model cells, terrain heights and avalanche bulletins from `fixtures/forecast-check.json` (the second output of the script above) and `fixtures/terrain.json`, with satellite images from `fixtures/snow-check.json`, and with untouched OpenStreetMap areas from `fixtures/zones-raw.json`.
 
 A new overlay needs an entry in both, or the type check fails.
 
@@ -70,6 +75,12 @@ Needs [osmium-tool](https://osmcode.org/osmium-tool/) and an OpenStreetMap extra
 ```bash
 npm run data:ski -- <folder>
 npm run data:hiking -- <hiking.opl>
+```
+
+### Refreshing Closed Areas and Huts
+
+```bash
+node scripts/build-places.mjs <places.geojsonseq>   # the commands that prepare the input are at its top
 ```
 
 ### Refreshing the Trail Network and the Road Graph
@@ -113,7 +124,8 @@ In Xcode, select your Apple ID / Signing Team under **App → Signing & Capabili
 ## Open Data Attributions
 
 - **DEM / Terrain**: [Mapterhorn](https://mapterhorn.com/) (Terrarium WebP) with [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) fallback.
-- **Basemaps, Pistes, Lifts, Trails & Roads**: [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (`ODbL`), [OpenFreeMap](https://openfreemap.org/) / [OpenMapTiles](https://www.openmaptiles.org/), [swisstopo](https://www.swisstopo.admin.ch/) SWISSIMAGE, and Esri World Imagery.
+- **Satellite Snow**: contains modified [Copernicus](https://www.copernicus.eu/) Sentinel data, from the [Sentinel-2 archive on AWS](https://registry.opendata.aws/sentinel-2-l2a-cogs/).
+- **Basemaps, Pistes, Lifts, Huts, Closed Areas, Trails & Roads**: [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (`ODbL`), [OpenFreeMap](https://openfreemap.org/) / [OpenMapTiles](https://www.openmaptiles.org/), [swisstopo](https://www.swisstopo.admin.ch/) SWISSIMAGE, and Esri World Imagery.
 - **Avalanche Bulletins & Regions**: [EAWS](https://www.avalanches.org/), [avalanche.report / Euregio](https://avalanche.report/more/open-data) (`CC BY 4.0`), [SLF](https://www.slf.ch/), and [eaws/eaws-regions](https://gitlab.com/eaws/eaws-regions) (`CC0-1.0`).
 - **Map font**: [Noto Sans](https://fonts.google.com/noto) (`OFL-1.1`), bundled in `public/fonts/`.
 - **Weather**: [MeteoSwiss](https://www.meteoswiss.admin.ch/) and [DWD](https://www.dwd.de/) through [Open-Meteo](https://open-meteo.com/), CC BY 4.0, processed.

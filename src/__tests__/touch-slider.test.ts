@@ -210,7 +210,7 @@ describe('layer card', () => {
         return elements.get(selector);
       },
     };
-    const ids: LayerId[] = ['sun', 'cloud', 'wind', 'temp', 'precip', 'avalanche-detail', 'avalanche-official', 'slope', 'snow-height', 'snow-quality', 'new-snow-24', 'new-snow-72'];
+    const ids: LayerId[] = ['sun', 'cloud', 'wind', 'temp', 'precip', 'avalanche-detail', 'avalanche-official', 'slope', 'snow-height', 'snow-quality', 'new-snow-24', 'new-snow-72', 'zones', 'satellite-snow'];
     const layers = Object.fromEntries(
       ids.map((id) => [id, { visible: false, opacity: 0.6, status: 'loading' }])
     ) as Record<LayerId, LayerState>;
