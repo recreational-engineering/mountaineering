@@ -1,6 +1,8 @@
 import { offlinePackNeedsUpdate } from '../data/offline-cache';
+import type { HomePlace } from '../data/home-search';
 import type {
   AppSettings,
+  HomeLocation,
   OfflineDownloadProgress,
   OfflineMapPack,
   OfflineStorageStats,
@@ -12,6 +14,8 @@ import { afterPaint } from './slider-activity';
 
 export interface SettingsPanelCallbacks {
   onClose: () => void;
+  onChangeHome: (home: HomeLocation) => void;
+  onSearchHome: (query: string) => Promise<HomePlace[]>;
   onChangeSeason: (season: SeasonMode) => void;
   onToggle3D: (enabled: boolean) => void;
   onToggleHillshade: (enabled: boolean) => void;
@@ -34,6 +38,8 @@ export class SettingsPanel {
   private readonly callbacks: SettingsPanelCallbacks;
   private includeBothBasemaps = true;
   private builtHtml = '';
+  private homeTimer: number | null = null;
+  private homeSeq = 0;
 
   constructor(container: HTMLElement, callbacks: SettingsPanelCallbacks) {
     this.container = container;
@@ -94,6 +100,15 @@ export class SettingsPanel {
             </div>
           </div>
 
+          <div class="panel-section" id="settings-home">
+            <div class="row">
+              <p class="section-label">Drive from</p>
+              <span class="note" id="settings-home-name">${escapeHtml(settings.home.name)}</span>
+            </div>
+            <input type="search" id="settings-home-input" class="text-input" placeholder="Town or postcode" aria-label="Start of the drive to a tour" autocomplete="off" />
+            <ul class="search-results" id="settings-home-results" role="listbox"></ul>
+          </div>
+
           <div class="panel-section">
             <p class="section-label">Map</p>
             <div class="segmented" role="group" aria-label="Map view">
@@ -146,7 +161,7 @@ export class SettingsPanel {
             <p class="section-label">Map info</p>
             <ul class="credits">
               <li>Terrain: © <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a>, AWS Terrain Tiles</li>
-              <li>Topo, labels, pistes, lifts and hiking routes: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a></li>
+              <li>Topo, labels, pistes, lifts, trails, parking places and drive times: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a></li>
               <li>Satellite: © Esri World Imagery, © swisstopo SWISSIMAGE</li>
               <li>Avalanche: © <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / avalanche.report</a> (CC BY 4.0), <a href="https://www.slf.ch/" target="_blank" rel="noopener">WSL SLF</a>, eaws-regions (CC0-1.0), SLABS-1LR (Degraeuwe et al., 2024)</li>
               <li>Weather: MeteoSwiss and DWD via <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (non-commercial)</li>
@@ -168,7 +183,37 @@ export class SettingsPanel {
     showProgress(this.container, offlineStats.progress);
   }
 
+  private async searchHome(query: string): Promise<void> {
+    const seq = ++this.homeSeq;
+    const places = query.trim().length < 2 ? [] : await this.callbacks.onSearchHome(query);
+    const list = this.container.querySelector<HTMLElement>('#settings-home-results');
+    if (seq !== this.homeSeq || !list) return;
+    list.innerHTML = places.length
+      ? places
+          .map(
+            (p, i) => `<li role="option"><button type="button" class="search-result-btn" data-home="${i}">
+              <span class="search-result-name truncate">${escapeHtml(p.name)}</span>
+              <span class="search-result-sub truncate">${escapeHtml(p.subtitle)}</span>
+            </button></li>`
+          )
+          .join('')
+      : query.trim().length < 2
+        ? ''
+        : '<li class="search-empty">No matches in or near the Alps</li>';
+    for (const btn of list.querySelectorAll<HTMLButtonElement>('[data-home]')) {
+      btn.addEventListener('click', () => {
+        const { name, lng, lat } = places[Number(btn.dataset.home)];
+        this.callbacks.onChangeHome({ name, lng, lat });
+      });
+    }
+  }
+
   private bind(packs: OfflineMapPack[]): void {
+    const homeInput = this.container.querySelector<HTMLInputElement>('#settings-home-input')!;
+    homeInput.addEventListener('input', () => {
+      if (this.homeTimer !== null) window.clearTimeout(this.homeTimer);
+      this.homeTimer = window.setTimeout(() => void this.searchHome(homeInput.value), 200);
+    });
 
     this.container
       .querySelector<HTMLButtonElement>('#settings-close-btn')!

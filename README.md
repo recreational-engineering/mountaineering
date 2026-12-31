@@ -25,7 +25,9 @@ This repository uses a strict separation between human requirements and agent im
   - *Temperature* is the air 2 m above the ground, computed for the altitude of every terrain pixel (~3 m at zoom 15) with the same 6.5 °C/km height adjustment Open-Meteo uses. The model's surface temperature is not used: it stays near 0 °C under snow.
   - *Wind* is the forecast weighted by terrain (windward and ridge faster, lee and hollow slower) after Liston & Elder (2006). Tapping the map shows the unadjusted point forecast.
   - *Precipitation* shows the sky where it is dry (green sun, orange cloud), rain in red and snow in blue, darker with more water per hour, and purple where lightning can occur with it (forecast thunderstorm, or CAPE from 800 J/kg). It is the forecast itself at up to ~1–2 km. Forecast models carry no finer precipitation detail, so none is drawn.
-- **Tour Planning & GPX**: Click-to-plot route waypoints, distance/ascent/descent/steep-exposure metrics, interactive SVG elevation & slope profile synced to the map, and GPX 1.1 import/export.
+- **Tour Planning**: Add a tour by naming or tapping a goal. The app offers complete routes along mapped trails and ski tour lines, each from another parking place, with drive time, climb, duration and grade. Or tap a line that follows the trails. GPX 1.1 import and export also work.
+- **Ranking for a Day**: Rates all saved tours for the selected day, with the forecast along the route while the party is there, daylight, snow at the start and, in winter, the avalanche bulletin against the route's own slopes. The rules and all their numbers are in `src/tour/tour-rules.ts`.
+- **Drive Times**: From a place chosen in Settings (default Munich) to the start of each tour, computed in the browser from a bundled road graph. Traffic is not included, passes that are closed in winter are.
 
 ## Local Development
 
@@ -68,6 +70,18 @@ npm run data:ski -- <folder>
 npm run data:hiking -- <hiking.opl>
 ```
 
+### Refreshing the Trail Network and the Road Graph
+
+Needs [Go](https://go.dev/), `libdeflate-dev`, about 20 GB of disk and 5 GB of memory. The first step reads the weekly OpenStreetMap planet file as a stream, without storing it. Its address and version are in `scripts/osm-extract/pbf.go`.
+
+```bash
+cd scripts/osm-extract && go run . -dir <folder> bounds relations nodes ways resolve
+cd ../build-drive-graph && go run . -data <folder>/out       # public/drive, <folder>/trailheads.ndjson
+cd ../build-trail-network && go run . -data <folder>/out -trailheads <folder>/trailheads.ndjson -dem <folder>/dem   # public/trails
+```
+
+The road graph prints known drives from `src/__tests__/fixtures/drive-reference.json`. The closed passes and their dates are in the same file.
+
 ### Refreshing Bundled EAWS Micro-Region Polygons
 
 ```bash
@@ -97,7 +111,7 @@ In Xcode, select your Apple ID / Signing Team under **App → Signing & Capabili
 ## Open Data Attributions
 
 - **DEM / Terrain**: [Mapterhorn](https://mapterhorn.com/) (Terrarium WebP) with [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) fallback.
-- **Basemaps, Pistes & Lifts**: [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (`ODbL`), [OpenFreeMap](https://openfreemap.org/) / [OpenMapTiles](https://www.openmaptiles.org/), [swisstopo](https://www.swisstopo.admin.ch/) SWISSIMAGE, and Esri World Imagery.
+- **Basemaps, Pistes, Lifts, Trails & Roads**: [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (`ODbL`), [OpenFreeMap](https://openfreemap.org/) / [OpenMapTiles](https://www.openmaptiles.org/), [swisstopo](https://www.swisstopo.admin.ch/) SWISSIMAGE, and Esri World Imagery.
 - **Avalanche Bulletins & Regions**: [EAWS](https://www.avalanches.org/), [avalanche.report / Euregio](https://avalanche.report/more/open-data) (`CC BY 4.0`), [SLF](https://www.slf.ch/), and [eaws/eaws-regions](https://gitlab.com/eaws/eaws-regions) (`CC0-1.0`).
 - **Map font**: [Noto Sans](https://fonts.google.com/noto) (`OFL-1.1`), bundled in `public/fonts/`.
 - **Weather**: [MeteoSwiss](https://www.meteoswiss.admin.ch/) and [DWD](https://www.dwd.de/) through [Open-Meteo](https://open-meteo.com/), CC BY 4.0, processed.

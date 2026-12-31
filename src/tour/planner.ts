@@ -1,12 +1,122 @@
 import { haversineMeters } from '../data/dem';
-import type { TourProfilePoint, TourStats, TourWaypoint } from '../types';
+import type { SavedTour, SeasonMode, TourProfilePoint, TourRoute, TourStats, TourWaypoint } from '../types';
+import { RULES } from './tour-rules';
 
 const ELEVATION_SMOOTH_THRESHOLD_M = 3;
 
+/** Height along a way. */
+export interface WayPoint {
+  distanceM: number;
+  elevation: number;
+}
+
+/** When a tour passes the points of its line, breaks included. */
+export interface TourSchedule {
+  isOutAndBack: boolean;
+  topIndex: number;
+  totalMin: number;
+  /** Point of the line at each quarter of an hour. */
+  steps: Array<{ minute: number; index: number; isBeforeTop: boolean }>;
+  /** Minute at which each point is passed for the last time. */
+  lastPassMin: Float32Array;
+}
+
+/** The numbers of the drawn line, and of the whole day with the way back. */
+export interface WholeTourStats extends TourStats {
+  /** The line only leads there, and the same way back is part of the `total` values. */
+  isOutAndBack: boolean;
+  totalDistanceKm: number;
+  totalAscentM: number;
+  totalDescentM: number;
+}
+
+/** Tours that are both count as ski tours in winter. */
+export function isSkiTour(tour: Pick<SavedTour, 'attributes'>, season: SeasonMode): boolean {
+  const canSki = tour.attributes.includes('ski');
+  const canHike = tour.attributes.includes('hike');
+  return season === 'winter' ? canSki || !canHike : canSki && !canHike;
+}
+
+/** Whether the way back has to be added to a line. A line without a route counts so when it ends at its top. */
+export function isOutAndBack(
+  line: Array<{ lng: number; lat: number; elevation: number }>,
+  route?: Pick<TourRoute, 'isOutAndBack'>
+): boolean {
+  if (route) return route.isOutAndBack;
+  if (line.length < 2) return false;
+  const start = line[0];
+  const end = line[line.length - 1];
+  if (haversineMeters(start.lat, start.lng, end.lat, end.lng) <= RULES.way.loopWithinM) return false;
+  const top = line.reduce((max, p) => Math.max(max, p.elevation), -Infinity);
+  return end.elevation >= top - RULES.way.topToleranceM;
+}
+
+/** The longer one of the times for height and for distance, and half of the other one. */
+export function legMinutes(distanceM: number, climbM: number, isSki: boolean): number {
+  const { hikeUp, hikeDown, skiUp, flat, skiDescentShare } = RULES.pace;
+  const speed = isSki ? skiUp : climbM > 0 ? hikeUp : hikeDown;
+  const height = Math.abs(climbM) / speed;
+  const distance = distanceM / flat;
+  const hours = Math.max(height, distance) + Math.min(height, distance) / 2;
+  return hours * 60 * (isSki && climbM < 0 ? skiDescentShare : 1);
+}
+
+/** Minutes of walking up to each point. Short pieces are joined, so that small bumps add no time. */
+function walkMinutes(line: WayPoint[], isSki: boolean): Float64Array {
+  const out = new Float64Array(line.length);
+  let from = 0;
+  for (let i = 1; i < line.length; i++) {
+    const length = Math.abs(line[i].distanceM - line[from].distanceM);
+    if (length < RULES.pace.legM && i < line.length - 1) continue;
+    const minutes = legMinutes(length, line[i].elevation - line[from].elevation, isSki);
+    for (let k = from + 1; k <= i; k++) {
+      const share = length > 0 ? Math.abs(line[k].distanceM - line[from].distanceM) / length : 1;
+      out[k] = out[from] + minutes * share;
+    }
+    from = i;
+  }
+  return out;
+}
+
+export function scheduleTour(line: WayPoint[], options: { isSki: boolean; isOutAndBack: boolean }): TourSchedule {
+  const { isSki, isOutAndBack: hasWayBack } = options;
+  const { everyMin, eachMin, atTopMin } = RULES.breaks;
+  const n = line.length;
+  let topIndex = 0;
+  for (let i = 1; i < n; i++) if (line[i].elevation > line[topIndex].elevation) topIndex = i;
+
+  const there = walkMinutes(line, isSki);
+  const back = hasWayBack ? walkMinutes([...line].reverse(), isSki) : new Float64Array(0);
+  const walked = there[n - 1] + (back[n - 1] ?? 0);
+  const passes = n + Math.max(0, back.length - 1);
+  const lastPassMin = new Float32Array(n);
+  const minuteOf = (pass: number) => {
+    const walk = pass < n ? there[pass] : there[n - 1] + back[pass - n + 1];
+    // No break right at the end
+    const breaks = Math.floor(Math.min(walk, walked - 1) / everyMin);
+    return walk + Math.max(0, breaks) * eachMin + (pass > topIndex ? atTopMin : 0);
+  };
+  const minutes = Float64Array.from({ length: passes }, (_, pass) => minuteOf(pass));
+  const indexOf = (pass: number) => (pass < n ? pass : 2 * (n - 1) - pass);
+  minutes.forEach((minute, pass) => (lastPassMin[indexOf(pass)] = minute));
+
+  const totalMin = minutes[passes - 1] + (topIndex === passes - 1 ? atTopMin : 0);
+  const steps: TourSchedule['steps'] = [];
+  let pass = 0;
+  for (let minute = 0; minute < totalMin + 15; minute += 15) {
+    const at = Math.min(minute, totalMin);
+    while (pass < passes - 1 && minutes[pass + 1] <= at) pass++;
+    steps.push({ minute: at, index: indexOf(pass), isBeforeTop: pass <= topIndex });
+    if (at === totalMin) break;
+  }
+  return { isOutAndBack: hasWayBack, topIndex, totalMin, steps, lastPassMin };
+}
+
 export function computeTourStats(
   waypoints: TourWaypoint[],
-  profile: TourProfilePoint[]
-): TourStats {
+  profile: TourProfilePoint[],
+  options: { route?: Pick<TourRoute, 'isOutAndBack'>; isSki?: boolean } = {}
+): WholeTourStats {
   if (waypoints.length === 0) {
     return {
       distanceKm: 0,
@@ -17,34 +127,22 @@ export function computeTourStats(
       maxSlopeDeg: 0,
       steepPercent30: 0,
       estimatedMinutes: 0,
+      isOutAndBack: false,
+      totalDistanceKm: 0,
+      totalAscentM: 0,
+      totalDescentM: 0,
     };
   }
 
-  const pts =
-    profile.length >= 2
-      ? profile
-      : waypoints.map((w, i) => ({
-          distanceM:
-            i === 0
-              ? 0
-              : waypoints
-                  .slice(1, i + 1)
-                  .reduce(
-                    (sum, cur, idx) =>
-                      sum +
-                      haversineMeters(
-                        waypoints[idx].lat,
-                        waypoints[idx].lng,
-                        cur.lat,
-                        cur.lng
-                      ),
-                    0
-                  ),
-          lng: w.lng,
-          lat: w.lat,
-          elevation: w.elevation,
-          slopeDeg: w.slopeDeg,
-        }));
+  let pts = profile;
+  if (profile.length < 2) {
+    let distanceM = 0;
+    pts = waypoints.map((w, i) => {
+      const prev = waypoints[i - 1];
+      if (prev) distanceM += haversineMeters(prev.lat, prev.lng, w.lat, w.lng);
+      return { distanceM, lng: w.lng, lat: w.lat, elevation: w.elevation, slopeDeg: w.slopeDeg };
+    });
+  }
 
   const totalDistM = pts[pts.length - 1]?.distanceM ?? 0;
   let ascentM = 0;
@@ -83,10 +181,8 @@ export function computeTourStats(
 
   const distanceKm = totalDistM / 1000;
   const steepPercent30 = totalDistM > 0 ? Math.min(100, (steepDistM / totalDistM) * 100) : 0;
-
-  // Classic alpine ski/mountaineering touring heuristic:
-  // ~4 km/h horizontal + 350 m/h ascent + 600 m/h descent
-  const estHours = distanceKm / 4 + ascentM / 350 + descentM / 600;
+  const hasWayBack = isOutAndBack(pts, options.route);
+  const { totalMin } = scheduleTour(pts, { isSki: options.isSki ?? false, isOutAndBack: hasWayBack });
 
   return {
     distanceKm,
@@ -96,7 +192,11 @@ export function computeTourStats(
     maxElevationM: Math.round(maxEle),
     maxSlopeDeg: Math.round(maxSlope * 10) / 10,
     steepPercent30: Math.round(steepPercent30),
-    estimatedMinutes: Math.round(estHours * 60),
+    estimatedMinutes: pts.length > 1 ? Math.round(totalMin) : 0,
+    isOutAndBack: hasWayBack,
+    totalDistanceKm: distanceKm * (hasWayBack ? 2 : 1),
+    totalAscentM: Math.round(ascentM + (hasWayBack ? descentM : 0)),
+    totalDescentM: Math.round(descentM + (hasWayBack ? ascentM : 0)),
   };
 }
 

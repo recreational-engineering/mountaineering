@@ -1,0 +1,104 @@
+// @ts-expect-error the app itself has no Node types
+import { readFileSync, existsSync } from 'node:fs';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGoals, searchGoals } from '../data/goal-search';
+import type { SeasonMode } from '../types';
+import { DriveTimes } from '../tour/drive-time';
+import { TourBuilder } from '../tour/tour-builder';
+import { TrailNetwork } from '../tour/trail-network';
+
+const buffer = (path: string) => {
+  const data = readFileSync(path);
+  return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+};
+const loadTile = async (x: number, y: number) => {
+  const path = `public/trails/${x}/${y}.bin`;
+  return existsSync(path) ? buffer(path) : null;
+};
+const MUNICH = { name: 'Munich', lng: 11.5755, lat: 48.1374 };
+
+describe('Adding a tour without a GPX file', () => {
+  const drives = new DriveTimes(async () => buffer('public/drive/roads.bin'));
+  beforeAll(async () => {
+    drives.setHome(MUNICH);
+    await drives.prepare('2027-01-02');
+    await loadGoals(async () => buffer('public/trails/goals.bin'));
+  });
+  const builder = (season: SeasonMode) =>
+    new TourBuilder({
+      network: new TrailNetwork(loadTile),
+      season: () => season,
+      drivesReady: async () => undefined,
+      driveMinutes: (lng, lat) => drives.minutes(lng, lat),
+      elevationAt: async () => 1000,
+      onChange: () => undefined,
+    });
+
+  it('offers complete routes to a named hut, with drive times, and saves the chosen one', async () => {
+    const [hut] = await searchGoals('olpererhütte');
+    const b = builder('summer');
+    await b.setGoal(hut);
+    expect(b.options.length).toBeGreaterThan(1);
+    for (const o of b.options) {
+      expect(b.driveTo(o)).toBeGreaterThan(100);
+      expect(b.driveTo(o)).toBeLessThan(260);
+      expect(o.minutes).toBeGreaterThan(120);
+    }
+    b.choose(1);
+    const tour = b.build()!;
+    expect(tour.name).toBe('Olpererhütte');
+    expect(tour.attributes).toEqual(['hike', 'hut']);
+    expect(tour.route?.isOutAndBack).toBe(true);
+    expect(tour.waypoints.at(-1)!.elevation).toBeGreaterThan(2350);
+    expect(tour.waypoints.at(-1)!.elevation).toBeLessThan(2430);
+    // About 100 of them have to fit into the storage of a browser, 5 MB
+    expect(JSON.stringify(tour).length).toBeLessThan(45_000);
+  });
+
+  it('takes a goal from a tap, and a start from the next one', async () => {
+    const b = builder('winter');
+    b.start('goal');
+    // Lampsenspitze above Praxmar
+    const [peak] = await searchGoals('Lampsenspitze', { lng: 11.1, lat: 47.1 });
+    await b.tapMap(peak.lng, peak.lat);
+    expect(b.goal?.name).toBe('Lampsenspitze');
+    expect(b.options[0].plan.skiShare).toBeGreaterThan(0.5);
+    const before = b.options.length;
+    const other = b.options[0].plan.line[Math.floor(b.options[0].plan.line.length / 3)];
+    await b.tapMap(other[0], other[1]);
+    expect(b.options).toHaveLength(before + 1);
+    expect(b.chosen).toBe(0);
+    expect(b.options[0].plan.distanceM).toBeLessThan(b.options[1].plan.distanceM);
+  });
+
+  it('follows the trails between quick taps, takes one back and closes a loop', async () => {
+    const b = builder('summer');
+    const [hut] = await searchGoals('Watzmannhaus');
+    await b.setGoal(hut);
+    const { line } = b.options[0].plan;
+    const at = (share: number) => line[Math.floor((line.length - 1) * share)];
+    b.start('tap');
+    await Promise.all([0, 0.4, 0.8].map((s) => b.tapMap(at(s)[0], at(s)[1])));
+    expect(b.taps).toHaveLength(3);
+    const long = b.line.length;
+    expect(long).toBeGreaterThan(20);
+    b.undo();
+    expect(b.line.length).toBeLessThan(long);
+    await b.backToStart();
+    const [first, last] = [b.line[0], b.line.at(-1)!];
+    expect(Math.hypot(first[0] - last[0], first[1] - last[1])).toBeLessThan(0.001);
+    expect(b.build('Loop', ['hike'])!.route).toBeUndefined();
+  });
+
+  it('drops the results of a goal that is no longer wanted', async () => {
+    const b = builder('summer');
+    const [a, c] = [(await searchGoals('Benediktenwand'))[0], (await searchGoals('Geigelstein'))[0]];
+    const first = b.setGoal(a);
+    await b.setGoal(c);
+    await first;
+    expect(b.goal?.name).toBe('Geigelstein');
+    expect(b.options[0].plan.goal.name).toBe('Geigelstein');
+    b.stop();
+    expect(b.build()).toBeNull();
+  });
+});

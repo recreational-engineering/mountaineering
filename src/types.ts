@@ -357,21 +357,47 @@ export interface SavedTour {
   route?: TourRoute;
 }
 
+/** Tours of a later group are always listed below those of an earlier one. */
+export type TourGroup = 'Rated' | 'No bulletin' | 'Too long today' | 'No forecast';
+
+export interface TourChip {
+  text: string;
+  tone: 'good' | 'warn' | 'bad' | 'plain';
+}
+
 export interface TourScore {
   tourId: string;
   score: number; // 0..100
-  grade: 'Excellent' | 'Good' | 'Fair' | 'Poor';
-  summary: string;
-  warnings: string[];
+  grade: 'Best fit' | 'OK' | 'Weak' | 'Poor';
+  group: TourGroup;
+  /** At most 3, the one that limits the score first. */
+  chips: TourChip[];
+  /** Best time on tour in local hours, 7.25 is 07:15. Null where no time fits or without a forecast. */
+  window: { startHour: number; endHour: number } | null;
+  /** With breaks and the way back. */
+  durationMin: number;
   metrics: {
+    /** Strongest wind at the top, with the effect of the terrain as on the map. */
     windKmh?: number;
+    /** Mean at the top. */
     cloudPct?: number;
+    /** Sum during the tour. */
     precipMm?: number;
+    /** Highest air temperature on the way up. */
     tempC?: number;
+    windChillC?: number;
+    /** At the start of a ski tour, the most on the way of a hike. */
     snowDepthCm?: number;
     snowQuality?: number;
+    newSnow24hCm?: number;
+    /** Climb without enough snow to ski. */
+    carrySkisM?: number;
+    /** Of the official bulletin, missing where there is none. */
     dangerLevel?: number;
+    /** 0 to 1 on the riskiest part, missing without a bulletin. */
     slabsExposure?: number;
+    /** Steepest slope on or next to the route. */
+    steepestDeg?: number;
   };
 }
 

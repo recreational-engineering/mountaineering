@@ -1,0 +1,656 @@
+{
+ "pairs": [
+  {
+   "from": "Munich",
+   "to": "Garmisch",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.4917,
+   "toLng": 11.0958,
+   "targetMinutes": 63,
+   "acceptMinMinutes": 53,
+   "acceptMaxMinutes": 73
+  },
+  {
+   "from": "Munich",
+   "to": "Mittenwald",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.4425,
+   "toLng": 11.2622,
+   "targetMinutes": 77,
+   "acceptMinMinutes": 66,
+   "acceptMaxMinutes": 89
+  },
+  {
+   "from": "Munich",
+   "to": "Pertisau",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.4378,
+   "toLng": 11.7033,
+   "targetMinutes": 100,
+   "acceptMinMinutes": 85,
+   "acceptMaxMinutes": 116
+  },
+  {
+   "from": "Munich",
+   "to": "Innsbruck",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.2682,
+   "toLng": 11.3933,
+   "targetMinutes": 113,
+   "acceptMinMinutes": 96,
+   "acceptMaxMinutes": 132
+  },
+  {
+   "from": "Munich",
+   "to": "Kuehtai",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.2136,
+   "toLng": 11.015,
+   "targetMinutes": 128,
+   "acceptMinMinutes": 108,
+   "acceptMaxMinutes": 149
+  },
+  {
+   "from": "Munich",
+   "to": "Praxmar",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.1517,
+   "toLng": 11.1322,
+   "targetMinutes": 124,
+   "acceptMinMinutes": 105,
+   "acceptMaxMinutes": 145
+  },
+  {
+   "from": "Munich",
+   "to": "Obernberg",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.016,
+   "toLng": 11.417,
+   "targetMinutes": 139,
+   "acceptMinMinutes": 118,
+   "acceptMaxMinutes": 162
+  },
+  {
+   "from": "Munich",
+   "to": "Kaprun",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.2724,
+   "toLng": 12.7598,
+   "targetMinutes": 147,
+   "acceptMinMinutes": 126,
+   "acceptMaxMinutes": 165
+  },
+  {
+   "from": "Munich",
+   "to": "Spitzingsee",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.6655,
+   "toLng": 11.887,
+   "targetMinutes": 59,
+   "acceptMinMinutes": 50,
+   "acceptMaxMinutes": 69
+  },
+  {
+   "from": "Munich",
+   "to": "Lenggries",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.6803,
+   "toLng": 11.574,
+   "targetMinutes": 52,
+   "acceptMinMinutes": 44,
+   "acceptMaxMinutes": 60
+  },
+  {
+   "from": "Munich",
+   "to": "Oberstdorf",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.4095,
+   "toLng": 10.2797,
+   "targetMinutes": 120,
+   "acceptMinMinutes": 107,
+   "acceptMaxMinutes": 140
+  },
+  {
+   "from": "Munich",
+   "to": "Kelchsau",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.413,
+   "toLng": 12.125,
+   "targetMinutes": 92,
+   "acceptMinMinutes": 78,
+   "acceptMaxMinutes": 107
+  },
+  {
+   "from": "Munich",
+   "to": "StAnton",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.129,
+   "toLng": 10.265,
+   "targetMinutes": 155,
+   "acceptMinMinutes": 131,
+   "acceptMaxMinutes": 181
+  },
+  {
+   "from": "Munich",
+   "to": "Vent",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 46.8587,
+   "toLng": 10.9115,
+   "targetMinutes": 178,
+   "acceptMinMinutes": 151,
+   "acceptMaxMinutes": 208
+  },
+  {
+   "from": "Munich",
+   "to": "Berchtesgaden",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.631,
+   "toLng": 13.002,
+   "targetMinutes": 105,
+   "acceptMinMinutes": 90,
+   "acceptMaxMinutes": 121
+  },
+  {
+   "from": "Munich",
+   "to": "Hintersee",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 47.6066,
+   "toLng": 12.853,
+   "targetMinutes": 103,
+   "acceptMinMinutes": 87,
+   "acceptMaxMinutes": 120
+  },
+  {
+   "from": "Munich",
+   "to": "Livigno",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 46.5385,
+   "toLng": 10.1356,
+   "targetMinutes": 241,
+   "acceptMinMinutes": 204,
+   "acceptMaxMinutes": 281
+  },
+  {
+   "from": "Munich",
+   "to": "Bolzano",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 46.4983,
+   "toLng": 11.3548,
+   "targetMinutes": 200,
+   "acceptMinMinutes": 170,
+   "acceptMaxMinutes": 234
+  },
+  {
+   "from": "Munich",
+   "to": "Davos",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 46.796,
+   "toLng": 9.823,
+   "targetMinutes": 231,
+   "acceptMinMinutes": 196,
+   "acceptMaxMinutes": 269
+  },
+  {
+   "from": "Munich",
+   "to": "Andermatt",
+   "fromLat": 48.1374,
+   "fromLng": 11.5755,
+   "toLat": 46.6361,
+   "toLng": 8.5939,
+   "targetMinutes": 259,
+   "acceptMinMinutes": 219,
+   "acceptMaxMinutes": 302
+  },
+  {
+   "from": "Innsbruck",
+   "to": "Praxmar",
+   "fromLat": 47.2682,
+   "fromLng": 11.3933,
+   "toLat": 47.1517,
+   "toLng": 11.1322,
+   "targetMinutes": 35,
+   "acceptMinMinutes": 29,
+   "acceptMaxMinutes": 41
+  },
+  {
+   "from": "Innsbruck",
+   "to": "Kuehtai",
+   "fromLat": 47.2682,
+   "fromLng": 11.3933,
+   "toLat": 47.2136,
+   "toLng": 11.015,
+   "targetMinutes": 38,
+   "acceptMinMinutes": 32,
+   "acceptMaxMinutes": 44
+  },
+  {
+   "from": "Zurich",
+   "to": "Andermatt",
+   "fromLat": 47.3769,
+   "fromLng": 8.5417,
+   "toLat": 46.6361,
+   "toLng": 8.5939,
+   "targetMinutes": 88,
+   "acceptMinMinutes": 75,
+   "acceptMaxMinutes": 103
+  },
+  {
+   "from": "Zurich",
+   "to": "Davos",
+   "fromLat": 47.3769,
+   "fromLng": 8.5417,
+   "toLat": 46.796,
+   "toLng": 9.823,
+   "targetMinutes": 119,
+   "acceptMinMinutes": 101,
+   "acceptMaxMinutes": 139
+  },
+  {
+   "from": "Salzburg",
+   "to": "Kaprun",
+   "fromLat": 47.8,
+   "fromLng": 13.045,
+   "toLat": 47.2724,
+   "toLng": 12.7598,
+   "targetMinutes": 93,
+   "acceptMinMinutes": 79,
+   "acceptMaxMinutes": 109
+  },
+  {
+   "from": "Salzburg",
+   "to": "Berchtesgaden",
+   "fromLat": 47.8,
+   "fromLng": 13.045,
+   "toLat": 47.631,
+   "toLng": 13.002,
+   "targetMinutes": 27,
+   "acceptMinMinutes": 23,
+   "acceptMaxMinutes": 31
+  }
+ ],
+ "closedPasses": [
+  {
+   "name": "Timmelsjoch",
+   "lat": 46.9053,
+   "lng": 11.0967,
+   "closedFrom": "10-15",
+   "closedUntil": "06-10"
+  },
+  {
+   "name": "Grossglockner Hochalpenstrasse (Hochtor)",
+   "lat": 47.0817,
+   "lng": 12.8425,
+   "closedFrom": "11-01",
+   "closedUntil": "05-10"
+  },
+  {
+   "name": "Silvretta-Hochalpenstrasse (Bielerhoehe)",
+   "lat": 46.918,
+   "lng": 10.093,
+   "closedFrom": "11-01",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Hahntennjoch",
+   "lat": 47.289,
+   "lng": 10.654,
+   "closedFrom": "11-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Furkajoch",
+   "lat": 47.266,
+   "lng": 9.833,
+   "closedFrom": "11-15",
+   "closedUntil": "05-10"
+  },
+  {
+   "name": "Lech-Warth",
+   "lat": 47.233,
+   "lng": 10.1716,
+   "closedFrom": "11-20",
+   "closedUntil": "05-01"
+  },
+  {
+   "name": "Staller Sattel",
+   "lat": 46.888,
+   "lng": 12.2,
+   "closedFrom": "11-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Nockalmstrasse (Eisentalhoehe)",
+   "lat": 46.9496,
+   "lng": 13.7448,
+   "closedFrom": "11-01",
+   "closedUntil": "05-05"
+  },
+  {
+   "name": "Malta-Hochalmstrasse",
+   "lat": 47.0826,
+   "lng": 13.346,
+   "closedFrom": "11-01",
+   "closedUntil": "05-10"
+  },
+  {
+   "name": "Soelkpass",
+   "lat": 47.271,
+   "lng": 14.0788,
+   "closedFrom": "11-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Furkapass",
+   "lat": 46.5727,
+   "lng": 8.415,
+   "closedFrom": "11-01",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Grimselpass",
+   "lat": 46.5614,
+   "lng": 8.3372,
+   "closedFrom": "11-01",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Sustenpass",
+   "lat": 46.729,
+   "lng": 8.447,
+   "closedFrom": "11-01",
+   "closedUntil": "06-15"
+  },
+  {
+   "name": "Gotthardpass (old road)",
+   "lat": 46.559,
+   "lng": 8.561,
+   "closedFrom": "11-01",
+   "closedUntil": "05-20"
+  },
+  {
+   "name": "Nufenenpass",
+   "lat": 46.4775,
+   "lng": 8.387,
+   "closedFrom": "11-01",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Oberalppass",
+   "lat": 46.659,
+   "lng": 8.671,
+   "closedFrom": "12-01",
+   "closedUntil": "04-25"
+  },
+  {
+   "name": "Klausenpass",
+   "lat": 46.868,
+   "lng": 8.855,
+   "closedFrom": "11-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Albulapass",
+   "lat": 46.583,
+   "lng": 9.837,
+   "closedFrom": "12-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Fluelapass",
+   "lat": 46.75,
+   "lng": 9.9475,
+   "closedFrom": "01-05",
+   "closedUntil": "05-05"
+  },
+  {
+   "name": "San Bernardino Pass (old road)",
+   "lat": 46.496,
+   "lng": 9.171,
+   "closedFrom": "11-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Spluegenpass",
+   "lat": 46.5055,
+   "lng": 9.3303,
+   "closedFrom": "11-01",
+   "closedUntil": "05-01"
+  },
+  {
+   "name": "Umbrailpass",
+   "lat": 46.5418,
+   "lng": 10.4338,
+   "closedFrom": "11-01",
+   "closedUntil": "05-20"
+  },
+  {
+   "name": "Grosser St. Bernhard (pass road)",
+   "lat": 45.869,
+   "lng": 7.17,
+   "closedFrom": "10-15",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Forcola di Livigno",
+   "lat": 46.44,
+   "lng": 10.056,
+   "closedFrom": "11-28",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Sanetschpass",
+   "lat": 46.332,
+   "lng": 7.288,
+   "closedFrom": "10-25",
+   "closedUntil": "06-20"
+  },
+  {
+   "name": "Pragelpass",
+   "lat": 46.997,
+   "lng": 8.8664,
+   "closedFrom": "11-01",
+   "closedUntil": "06-01"
+  },
+  {
+   "name": "Glaubenbueelenpass",
+   "lat": 46.8158,
+   "lng": 8.0896,
+   "closedFrom": "11-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Glaubenbergpass",
+   "lat": 46.8928,
+   "lng": 8.1338,
+   "closedFrom": "11-01",
+   "closedUntil": "04-30"
+  },
+  {
+   "name": "Col de la Croix",
+   "lat": 46.325,
+   "lng": 7.13,
+   "closedFrom": "11-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Stelvio / Stilfser Joch",
+   "lat": 46.5287,
+   "lng": 10.4531,
+   "closedFrom": "11-01",
+   "closedUntil": "05-31"
+  },
+  {
+   "name": "Passo Gavia",
+   "lat": 46.344,
+   "lng": 10.487,
+   "closedFrom": "11-01",
+   "closedUntil": "05-31"
+  },
+  {
+   "name": "Passo del Mortirolo",
+   "lat": 46.248,
+   "lng": 10.298,
+   "closedFrom": "11-15",
+   "closedUntil": "05-01"
+  },
+  {
+   "name": "Passo San Marco",
+   "lat": 46.047,
+   "lng": 9.623,
+   "closedFrom": "11-01",
+   "closedUntil": "05-15"
+  },
+  {
+   "name": "Passo del Vivione",
+   "lat": 46.036,
+   "lng": 10.199,
+   "closedFrom": "11-01",
+   "closedUntil": "05-10"
+  },
+  {
+   "name": "Penser Joch",
+   "lat": 46.818,
+   "lng": 11.442,
+   "closedFrom": "11-15",
+   "closedUntil": "05-10"
+  },
+  {
+   "name": "Wuerzjoch",
+   "lat": 46.675,
+   "lng": 11.813,
+   "closedFrom": "11-15",
+   "closedUntil": "05-01"
+  },
+  {
+   "name": "Col du Galibier",
+   "lat": 45.064,
+   "lng": 6.408,
+   "closedFrom": "11-01",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Col de l'Iseran",
+   "lat": 45.417,
+   "lng": 7.031,
+   "closedFrom": "11-01",
+   "closedUntil": "06-10"
+  },
+  {
+   "name": "Col de la Bonette",
+   "lat": 44.327,
+   "lng": 6.807,
+   "closedFrom": "10-25",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Col d'Izoard",
+   "lat": 44.82,
+   "lng": 6.735,
+   "closedFrom": "11-15",
+   "closedUntil": "06-01"
+  },
+  {
+   "name": "Col Agnel",
+   "lat": 44.684,
+   "lng": 6.979,
+   "closedFrom": "10-25",
+   "closedUntil": "06-05"
+  },
+  {
+   "name": "Col de la Croix de Fer",
+   "lat": 45.227,
+   "lng": 6.203,
+   "closedFrom": "11-05",
+   "closedUntil": "05-20"
+  },
+  {
+   "name": "Col du Glandon",
+   "lat": 45.2395,
+   "lng": 6.176,
+   "closedFrom": "11-05",
+   "closedUntil": "05-20"
+  },
+  {
+   "name": "Col de la Madeleine",
+   "lat": 45.435,
+   "lng": 6.375,
+   "closedFrom": "11-05",
+   "closedUntil": "05-20"
+  },
+  {
+   "name": "Cormet de Roselend",
+   "lat": 45.691,
+   "lng": 6.691,
+   "closedFrom": "11-05",
+   "closedUntil": "05-20"
+  },
+  {
+   "name": "Petit St-Bernard",
+   "lat": 45.6805,
+   "lng": 6.883,
+   "closedFrom": "11-05",
+   "closedUntil": "05-31"
+  },
+  {
+   "name": "Mont-Cenis",
+   "lat": 45.26,
+   "lng": 6.901,
+   "closedFrom": "11-15",
+   "closedUntil": "05-10"
+  },
+  {
+   "name": "Col de la Cayolle",
+   "lat": 44.259,
+   "lng": 6.744,
+   "closedFrom": "11-15",
+   "closedUntil": "05-20"
+  },
+  {
+   "name": "Col d'Allos",
+   "lat": 44.298,
+   "lng": 6.595,
+   "closedFrom": "11-15",
+   "closedUntil": "05-20"
+  },
+  {
+   "name": "Col de la Lombarde",
+   "lat": 44.203,
+   "lng": 7.15,
+   "closedFrom": "11-01",
+   "closedUntil": "05-31"
+  },
+  {
+   "name": "Vrsic",
+   "lat": 46.433,
+   "lng": 13.743,
+   "closedFrom": "12-15",
+   "closedUntil": "04-20"
+  },
+  {
+   "name": "Mangart road",
+   "lat": 46.443,
+   "lng": 13.641,
+   "closedFrom": "10-15",
+   "closedUntil": "06-15"
+  }
+ ]
+}

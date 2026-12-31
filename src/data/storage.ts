@@ -19,7 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   windArrows: true,
   showScale: false,
   showLocation: false,
-  home: { name: 'München', lng: 11.5755, lat: 48.1374 },
+  home: { name: 'Munich', lng: 11.5755, lat: 48.1374 },
 };
 
 function safeGetItem(key: string): string | null {
@@ -208,7 +208,8 @@ export function loadSavedTours(): SavedTour[] {
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      // An empty list stays empty, so the examples can be deleted
+      if (Array.isArray(parsed)) {
         return parsed as SavedTour[];
       }
     } catch {
@@ -229,9 +230,10 @@ export function upsertTour(
   const list = current ? [...current] : loadSavedTours();
   const normalizedTour: SavedTour = {
     ...tour,
+    // Built again for an export, because storage in the browser is small
     gpxXml:
       tour.gpxXml ??
-      (tour.waypoints.length > 0
+      (!tour.route && tour.waypoints.length > 0
         ? exportTourToGpx(tour.waypoints, tour.name)
         : undefined),
   };

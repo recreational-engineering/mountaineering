@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { computeTourStats, formatDuration } from '../tour/planner';
-import type { TourProfilePoint, TourWaypoint } from '../types';
+import { computeTourStats, formatDuration, isSkiTour, legMinutes, scheduleTour } from '../tour/planner';
+import type { TourAttribute, TourProfilePoint, TourWaypoint } from '../types';
 
 describe('Tour planner calculations', () => {
   it('handles empty waypoint list gracefully', () => {
@@ -32,7 +32,64 @@ describe('Tour planner calculations', () => {
     expect(stats.maxElevationM).toBe(2600);
     expect(stats.maxSlopeDeg).toBe(36);
     expect(stats.steepPercent30).toBe(75);
-    expect(stats.estimatedMinutes).toBeGreaterThan(150);
+    // Its top is on the way, so it is walked once: 1.75 h up, 0.9 h down, two breaks
+    expect(stats.isOutAndBack).toBe(false);
+    expect(stats.totalAscentM).toBe(600);
+    expect(stats.estimatedMinutes).toBe(Math.round((1.5 + 0.5 / 2 + 2 / 3 + 0.5 / 2) * 60) + 15 + 30);
+  });
+
+  const line = (heights: number[], endLng: number): [TourWaypoint[], TourProfilePoint[]] => {
+    const points = heights.map((elevation, i) => ({
+      id: `${i}`, lat: 46, lng: 7.7 + ((endLng - 7.7) * i) / (heights.length - 1), elevation, slopeDeg: 10, distanceM: i * 1000,
+    }));
+    return [points, points];
+  };
+
+  it('adds the way back to a line that ends at its top', () => {
+    const stats = computeTourStats(...line([1000, 1300, 1250, 1600], 7.74));
+    expect(stats).toMatchObject({ isOutAndBack: true, ascentM: 650, descentM: 50, totalAscentM: 700, totalDescentM: 700 });
+    expect(stats.distanceKm).toBeCloseTo(3, 5);
+    expect(stats.totalDistanceKm).toBeCloseTo(6, 5);
+    const there = legMinutes(1000, 300, false) + legMinutes(1000, -50, false) + legMinutes(1000, 350, false);
+    const back = legMinutes(1000, -300, false) + legMinutes(1000, 50, false) + legMinutes(1000, -350, false);
+    expect(stats.estimatedMinutes).toBe(Math.round(there + back + 30 + 15));
+  });
+
+  it('leaves loops and one-way tours as they are drawn', () => {
+    expect(computeTourStats(...line([1000, 1600, 1100], 7.704)).isOutAndBack).toBe(false);
+    expect(computeTourStats(...line([1000, 1600, 1100], 7.74)).isOutAndBack).toBe(false);
+    // The trail network knows it better
+    const [waypoints, profile] = line([1000, 1600, 1100], 7.74);
+    expect(computeTourStats(waypoints, profile, { route: { isOutAndBack: true } }).totalAscentM).toBe(1100);
+    const up = line([1000, 1600], 7.74);
+    expect(computeTourStats(...up, { route: { isOutAndBack: false } }).totalAscentM).toBe(600);
+  });
+
+  it('takes the longer time of height and distance and half of the other one', () => {
+    expect(legMinutes(4000, 600, false)).toBeCloseTo(60 * (1.5 + 0.5));
+    expect(legMinutes(4000, -600, false)).toBeCloseTo(60 * 1.5);
+    expect(legMinutes(2000, 800, true)).toBeCloseTo(60 * 2.25);
+    expect(legMinutes(2000, -800, true)).toBeCloseTo(20 * 2.25);
+  });
+
+  it('plans breaks and passes each point again on the way back', () => {
+    const points = [0, 1, 2, 3].map((i) => ({ distanceM: i * 1000, elevation: 1000 + i * 300 }));
+    const s = scheduleTour(points, { isSki: false, isOutAndBack: true });
+    expect(s.topIndex).toBe(3);
+    expect(s.lastPassMin[0]).toBeCloseTo(s.totalMin, 3);
+    expect(s.lastPassMin[3]).toBeLessThan(s.lastPassMin[2]);
+    expect(s.steps[0]).toEqual({ minute: 0, index: 0, isBeforeTop: true });
+    expect(s.steps.at(-1)).toEqual({ minute: s.totalMin, index: 0, isBeforeTop: false });
+    expect(s.steps.filter((step) => step.index === 3).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('tells ski tours by the season where a tour can be both', () => {
+    const as = (attributes: TourAttribute[]) => ({ attributes });
+    expect(isSkiTour(as(['hike', 'ski']), 'winter')).toBe(true);
+    expect(isSkiTour(as(['hike', 'ski']), 'summer')).toBe(false);
+    expect(isSkiTour(as(['ski']), 'summer')).toBe(true);
+    expect(isSkiTour(as(['hike']), 'winter')).toBe(false);
+    expect(isSkiTour(as(['hut']), 'winter')).toBe(true);
   });
 
   it('formats durations cleanly', () => {
