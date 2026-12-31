@@ -752,7 +752,24 @@ function bootstrap(): void {
 
   const places = new PlaceStore();
   const syncZones = () => {
-    if (layers.zones.visible) mapController.setZones(places.zoneFeatures(selectedDate));
+    if (!layers.zones.visible) return;
+    mapController.setZones(places.zoneFeatures(selectedDate));
+    if (places.hasReserves) return;
+    void places
+      .loadReserves()
+      .then(() => {
+        mapController.setZones(places.zoneFeatures(selectedDate));
+        if (!lastInspection) return;
+        setPinPlaces(lastInspection);
+        syncPinValues();
+        if (mode === 'location' && !settingsOpen) inspectorCard.render(lastInspection, season);
+      })
+      .catch((err: unknown) => {
+        console.warn('Nature reserves:', err);
+        layers.zones.status = 'error';
+        layers.zones.detail = 'Reserves not available';
+        layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      });
   };
   /** Never fails: without the file the layer says so, and the rest of the app works. */
   const loadPlaces = () =>
@@ -761,6 +778,7 @@ function bootstrap(): void {
       .then(() => {
         layers.zones.status = 'live';
         mapController.setHuts(places.hutFeatures());
+        mapController.setZoneRoutes(places.routeFeatures());
         syncZones();
       })
       .catch((err: unknown) => {

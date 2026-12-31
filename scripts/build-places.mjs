@@ -1,32 +1,44 @@
 /**
- * Bundles the closed areas and the huts of the Alps from OpenStreetMap:
- * public/places/zones.json and public/places/huts.json.
+ * Bundles the closed areas, the nature reserves and the huts of the Alps from OpenStreetMap, and the
+ * Swiss wildlife areas with their winter routes (scripts/read-swiss-zones.py):
+ * public/places/zones.json, reserves.json, zone-routes.json and huts.json.
  *
  *   osmium tags-filter alps.osm.pbf wr/boundary=protected_area,national_park wr/leisure=nature_reserve \
  *     wr/protection_title nwr/tourism=alpine_hut,wilderness_hut -o places.osm.pbf
  *   echo '{"attributes":{"type":true,"id":true},"linear_tags":false,"area_tags":true}' > export.json
  *   osmium export places.osm.pbf -c export.json --geometry-types=point,polygon -f geojsonseq -o places.geojsonseq
- *   node scripts/build-places.mjs places.geojsonseq
+ *   node scripts/build-places.mjs places.geojsonseq swiss-zones.geojsonseq
  */
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { readHut, readZones, simplifyRing } from './places-tags.mjs';
+import { readHut, readZones, simplifyLine, simplifyRing } from './places-tags.mjs';
 import { inAlps } from './vector-tiles.mjs';
 
 const OUT = resolve(dirname(fileURLToPath(import.meta.url)), '../public/places');
 
-const file = process.argv[2];
-if (!file) throw new Error('Usage: node scripts/build-places.mjs <places.geojsonseq>');
+const files = process.argv.slice(2);
+if (files.length === 0) throw new Error('Usage: node scripts/build-places.mjs <places.geojsonseq>...');
 
 const zones = [];
+const reserves = [];
 const huts = [];
-for await (const raw of createInterface({ input: createReadStream(file) })) {
+const routes = [];
+
+async function* linesOf(paths) {
+  for (const path of paths) yield* createInterface({ input: createReadStream(path) });
+}
+for await (const raw of linesOf(files)) {
   const line = raw.replace(/^\x1e/, '');
   if (!line) continue;
   const { geometry, properties: tags } = JSON.parse(line);
+  if (tags.bafu_route) {
+    const lines = geometry.type === 'LineString' ? [geometry.coordinates] : geometry.coordinates;
+    routes.push(...lines.map(simplifyLine));
+    continue;
+  }
   const polygons =
     geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.type === 'MultiPolygon' ? geometry.coordinates : null;
   const start = polygons ? polygons[0][0][0] : geometry.coordinates;
@@ -41,8 +53,14 @@ for await (const raw of createInterface({ input: createReadStream(file) })) {
   }
   const found = polygons ? readZones(tags) : [];
   if (found.length === 0) continue;
-  const rings = polygons.map((p) => p.map(simplifyRing).filter(Boolean)).filter((p) => p.length > 0);
-  if (rings.length > 0) zones.push(...found.map((zone) => ({ ...zone, polygons: rings })));
+  for (const zone of found) {
+    const isReserve = zone.rule === 'reserve';
+    // Without the outer ring, nothing is left of the area
+    const outlines = polygons
+      .map((p) => p.map((ring) => simplifyRing(ring, isReserve ? 15 : undefined)))
+      .flatMap(([outer, ...holes]) => (outer ? [[outer, ...holes.filter(Boolean)]] : []));
+    if (outlines.length > 0) (isReserve ? reserves : zones).push({ ...zone, polygons: outlines });
+  }
 }
 
 /** Winter rooms with an entry of their own belong to the hut beside them. */
@@ -69,10 +87,12 @@ for (const hut of huts.sort((a, b) => details(b) - details(a) || a.lng - b.lng))
   cells.set(key, [...(cells.get(key) ?? []), hut]);
 }
 kept.sort((a, b) => a.lng - b.lng || a.lat - b.lat);
-zones.sort((a, b) => a.polygons[0][0][0][0] - b.polygons[0][0][0][0]);
+for (const list of [zones, reserves]) list.sort((a, b) => a.polygons[0][0][0][0] - b.polygons[0][0][0][0]);
 
 await mkdir(OUT, { recursive: true });
 const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(',\n')}\n]\n`;
 await writeFile(join(OUT, 'zones.json'), lines(zones));
+await writeFile(join(OUT, 'reserves.json'), lines(reserves));
+await writeFile(join(OUT, 'zone-routes.json'), lines(routes));
 await writeFile(join(OUT, 'huts.json'), lines(kept));
-console.log(`${zones.length} zones, ${kept.length} huts`);
+console.log(`${zones.length} zones, ${reserves.length} reserves, ${routes.length} routes, ${kept.length} huts`);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error A script without types
-import { readHut, readPeriods, readZone, simplifyRing } from '../../scripts/places-tags.mjs';
+import { readHut, readPeriods, readZone, readZones, simplifyRing } from '../../scripts/places-tags.mjs';
 import { isZoneActive, PlaceStore, zonePeriodText, type Zone } from '../data/places';
 
 describe('OpenStreetMap tags of closed areas', () => {
@@ -33,6 +33,24 @@ describe('OpenStreetMap tags of closed areas', () => {
     expect(rule({ protection_title: 'Naturschutzgebiet' })).toBeNull();
     expect(rule({ name: 'Ruhezone I/18', 'seamark:type': 'restricted_area' })).toBeNull();
     expect(readZone({ building: 'yes', foot: 'no' })).toBeNull();
+  });
+
+  it('keeps every nature reserve, also when a rule holds only for a part of the year', () => {
+    const rules = (tags: object) => readZones(tags).map((z: Zone) => z.rule);
+    const reserve = { ...area, protection_title: 'Naturschutzgebiet', name: 'Karwendel' };
+    expect(rules(reserve)).toEqual(['reserve']);
+    expect(rules({ leisure: 'nature_reserve', name: 'Moos' })).toEqual(['reserve']);
+    expect(rules({ boundary: 'national_park', name: 'Nationalpark Berchtesgaden' })).toEqual(['reserve']);
+    expect(rules({ ...reserve, 'access:offroad:conditional': 'no @ (Nov 1 - Jun 15)' })).toEqual(['paths', 'reserve']);
+    expect(rules({ ...reserve, 'access:offroad': 'no' })).toEqual(['paths']);
+    // Zones for game, landscape protection, nature parks and single trees are not reserves
+    expect(rules({ ...area, protect_class: '4', name: 'Wald-Wild-Schongebiet', seasonal: 'winter', access: 'discouraged' })).toEqual(['avoid']);
+    expect(rules({ ...area, protect_class: '5', protection_title: 'Landschaftsschutzgebiet' })).toEqual([]);
+    expect(rules({ ...area, leisure: 'nature_reserve', name: 'Naturpark Ammergauer Alpen' })).toEqual([]);
+    expect(rules({ ...area, protection_title: 'Naturdenkmal', name: 'Linde' })).toEqual([]);
+    expect(rules({ ...area, protect_class: '4', name: 'Naturpark Karwendel' })).toEqual(['reserve']);
+    expect(rules({ ...area, protect_class: '5', protection_title: 'Ruhegebiet' })).toEqual(['reserve']);
+    expect(readZones({ bafu_rule: 'R170', name: 'Kärpf' })).toMatchObject([{ name: 'Kärpf', rule: 'paths', season: 'winter' }]);
   });
 
   it('reads huts with their winter room and leaves out private ones', () => {
