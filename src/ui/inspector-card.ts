@@ -3,7 +3,7 @@ import { formatShortDay } from '../config/alps';
 import { bulletinDay } from '../data/avalanche';
 import { aspectDegToCardinal } from '../data/dem';
 import { STATION_SOURCES, stationTime } from '../data/stations';
-import { ZONE_RULE_TEXT, zonePeriodText, type Hut, type Zone } from '../data/places';
+import { categoryOf, ZONE_CATEGORY_TEXT, ZONE_RULE_TEXT, zonePeriodText, type Hut, type Zone } from '../data/places';
 import { seenSnowPinValue, type PinValue } from '../data/pin-values';
 import type { AvalancheRegionData, LayerId, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
 import { escapeHtml, sanitizeHttpUrl } from '../utils/html';
@@ -133,14 +133,14 @@ function renderZones(zones: Zone[]): string {
   if (zones.length === 0) return '';
   return `
     <div class="panel-section" id="inspector-zones">
-      <p class="section-label">Nature protection</p>
+      <p class="section-label">Restricted</p>
       ${zones
         .map((zone) => {
           const url = sanitizeHttpUrl(zone.website);
           return `
-        <div class="kv-row zone-row" style="border-color:${ZONE_COLORS[zone.rule]}">
+        <div class="kv-row zone-row" style="border-color:${ZONE_COLORS[categoryOf(zone)]}">
           <span>${escapeHtml(zone.name ?? 'Protected area')}</span>
-          <span>${ZONE_RULE_TEXT[zone.rule]}${zone.rule === 'reserve' ? '' : ` · ${zonePeriodText(zone)}`}${url ? ` · <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">Rules ↗</a>` : ''}</span>
+          <span>${[ZONE_CATEGORY_TEXT[categoryOf(zone)], ZONE_RULE_TEXT[zone.rule], zone.rule !== 'reserve' && zonePeriodText(zone)].filter(Boolean).join(' · ')}${url ? ` · <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">Rules ↗</a>` : ''}</span>
           ${zone.note ? `<p class="note">${escapeHtml(zone.note)}</p>` : ''}
         </div>`;
         })

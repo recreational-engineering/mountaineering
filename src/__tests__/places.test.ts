@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error A script without types
-import { readHut, readPeriods, readZone, readZones, simplifyRing } from '../../scripts/places-tags.mjs';
+import { markInside, matchOfficial, readHut, readPeriods, readZone, readZones, simplifyRing } from '../../scripts/places-tags.mjs';
 import { isZoneActive, PlaceStore, zonePeriodText, type Zone } from '../data/places';
 
 describe('OpenStreetMap tags of closed areas', () => {
@@ -47,10 +47,41 @@ describe('OpenStreetMap tags of closed areas', () => {
     expect(rules({ ...area, protect_class: '4', name: 'Wald-Wild-Schongebiet', seasonal: 'winter', access: 'discouraged' })).toEqual(['avoid']);
     expect(rules({ ...area, protect_class: '5', protection_title: 'Landschaftsschutzgebiet' })).toEqual([]);
     expect(rules({ ...area, leisure: 'nature_reserve', name: 'Naturpark Ammergauer Alpen' })).toEqual([]);
+    expect(rules({ leisure: 'nature_reserve', name: 'Wildpark Ebersberg' })).toEqual([]);
+    expect(rules({ ...area, protect_class: '7', name: 'Biotop 39' })).toEqual([]);
+    expect(rules({ ...area, name: 'Biotop Prantnermoos' })).toEqual(['reserve']);
     expect(rules({ ...area, protection_title: 'Naturdenkmal', name: 'Linde' })).toEqual([]);
     expect(rules({ ...area, protect_class: '4', name: 'Naturpark Karwendel' })).toEqual(['reserve']);
     expect(rules({ ...area, protect_class: '5', protection_title: 'Ruhegebiet' })).toEqual(['reserve']);
     expect(readZones({ bafu_rule: 'R170', name: 'Kärpf' })).toMatchObject([{ name: 'Kärpf', rule: 'paths', season: 'winter' }]);
+  });
+
+  it('takes the outline of an official reserve once, by its number or by name and place', () => {
+    const square = (lng: number, size = 0.1) => ({ type: 'Polygon', coordinates: [[[lng, 48], [lng + size, 48], [lng + size, 48 + size], [lng, 48 + size], [lng, 48]]] });
+    const multi = (lng: number) => ({ type: 'MultiPolygon', coordinates: [square(lng).coordinates] });
+    const official = [
+      { tags: { lfu_id: 'NSG-1', name: 'Filz' }, geometry: multi(11) },
+      { tags: { lfu_id: 'NSG-2', name: 'Rohrmoos' }, geometry: multi(12) },
+    ];
+    const tags = { ...area, protection_title: 'Naturschutzgebiet' };
+    expect(matchOfficial(official, { ...tags, 'ref:DE-BY': 'NSG-2' }, square(12))).toBe(official[1]);
+    expect(matchOfficial(official, { ...tags, name: 'Naturschutzgebiet Filz' }, square(11))).toBe(official[0]);
+    expect(matchOfficial(official, { ...tags, name: 'Filz' }, square(13))).toBeUndefined();
+    expect(matchOfficial(official, { ...area, protect_class: '5', name: 'Filz' }, square(11))).toBeUndefined();
+  });
+
+  it('marks restricted areas within others, but no closed ones and none within a seasonal one', () => {
+    const box = (lng: number, size: number) => [[[[lng, 48], [lng + size, 48], [lng + size, 48 + size], [lng, 48 + size], [lng, 48]]]];
+    const zones: Zone[] = [
+      { rule: 'paths', polygons: box(11.1, 0.1) },
+      { rule: 'reserve', polygons: box(11, 0.4) },
+      { rule: 'closed', polygons: box(11.1, 0.1) },
+      { rule: 'avoid', periods: [[1201, 430]], polygons: box(12, 0.4) },
+      { rule: 'reserve', polygons: box(12.1, 0.1) },
+      { rule: 'reserve', polygons: box(11.3, 0.3) },
+    ];
+    markInside(zones);
+    expect(zones.map((z) => z.inside ?? false)).toEqual([true, false, false, false, false, false]);
   });
 
   it('reads huts with their winter room and leaves out private ones', () => {
@@ -81,6 +112,7 @@ describe('Places at a pin', () => {
     expect(isZoneActive({ ...always, season: 'winter' }, '2026-07-01')).toBe(false);
     expect([winter, always, { ...always, season: 'winter' as const }].map(zonePeriodText)).toEqual(['1 Dec to 30 Apr', 'All year', 'Winter']);
     expect(store.zoneFeatures('2026-07-01').features).toHaveLength(1);
+    expect(store.zoneFeatures('2027-01-15').features.map((f) => f.properties.category)).toEqual(['restricted', 'closed']);
   });
 
   it('finds the zones around a place, the strictest first, and leaves out holes', () => {

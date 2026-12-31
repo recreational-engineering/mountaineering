@@ -32,7 +32,7 @@ const LAYER_LABELS: Record<LayerId, string> = {
   'snow-quality': 'Snow Quality',
   'new-snow-24': 'New Snow 24 h',
   'new-snow-72': 'New Snow 72 h',
-  zones: 'Nature Protection',
+  zones: 'Restricted',
   'satellite-snow': 'Satellite Snow',
 };
 
@@ -277,7 +277,7 @@ export class LayerCard {
           </div>
           ${renderGroup('Weather', ALWAYS_LAYERS)}
           ${this.season === 'winter' ? renderGroup('Winter', this.winterLayers()) : ''}
-          ${renderGroup('Access', ACCESS_LAYERS)}
+          ${renderGroup('Area', ACCESS_LAYERS)}
         </div>
       </aside>
     `;

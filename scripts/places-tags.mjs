@@ -51,7 +51,7 @@ export function readZone(tags) {
   if (tags.website && /^https?:/.test(tags.website)) base.website = tags.website;
 
   // Such as a ski route that stays open. Requests only repeat what the rule says
-  const note = tags.description?.trim();
+  const note = (tags.description ?? tags['note:regulation'])?.trim();
   if (note && tags.access !== 'discouraged' && !/^discouraged/.test(tags['access:conditional'] ?? '')) base.note = note;
 
   for (const key of ['ski', 'foot', 'access']) {
@@ -88,11 +88,14 @@ const IS_NO_RESERVE = new RegExp(
 
 /** Nature reserves and national parks, not the wide landscape protection areas and nature parks. */
 export function isReserve(tags) {
+  if (tags.lfu_id) return true;
   const isNatureReserve = tags.leisure === 'nature_reserve';
   if (!isNatureReserve && !/^(protected_area|national_park)$/.test(tags.boundary ?? '')) return false;
   const title = [tags.name, tags.protection_title, tags.designation].filter(Boolean).join(' ');
   // Tirol calls some of its large reserves "Ruhegebiet"
   if (/naturschutzgebiet|ruhegebiet|réserve naturelle|riserva naturale/i.test(title)) return true;
+  // Game parks, and the small numbered biotopes of single towns
+  if (/wildpark|gehege/i.test(title) || /^biotope?( \d+\w?)?$/i.test(tags.name ?? '')) return false;
   if (IS_NO_RESERVE.test(title) || Object.keys(tags).some((k) => IS_WATER.test(k))) return false;
   const isStrict = /^(1[ab]?|2|3|4)$/.test(tags.protect_class ?? '');
   // The nature park Karwendel is a reserve for the most part, and says so with its class. Most others are not
@@ -119,6 +122,62 @@ export function readZones(tags) {
   if (!onPaths) return [zone, ...rest];
   const { season, periods, ...base } = zone;
   return [{ ...base, ...onPaths }, zone, ...rest];
+}
+
+const plainName = (name) => (name ?? '').toLowerCase().replace(/naturschutzgebiet|\bnsg\b|[^\p{L}]/gu, '');
+
+/** The official reserve that an area of OpenStreetMap stands for, by its number or by name and place. */
+export function matchOfficial(official, tags, geometry) {
+  if (!isReserve(tags) || !/Polygon$/.test(geometry.type)) return undefined;
+  const byNumber = official.find((o) => o.tags.lfu_id === tags['ref:DE-BY']);
+  if (byNumber) return byNumber;
+  const name = plainName(tags.name);
+  const spot = geometry.coordinates.flat(geometry.type === 'Polygon' ? 1 : 2)[0];
+  return official.find((o) => name && plainName(o.tags.name) === name && isNear(o.geometry, spot));
+}
+
+function isNear({ coordinates }, [lng, lat], degrees = 0.01) {
+  const points = coordinates.flat(2);
+  const isWithin = (axis, v) => {
+    const values = points.map((p) => p[axis]);
+    return v > Math.min(...values) - degrees && v < Math.max(...values) + degrees;
+  };
+  return isWithin(0, lng) && isWithin(1, lat);
+}
+
+function isInArea(polygons, [lng, lat]) {
+  let isInside = false;
+  // Holes turn it back
+  for (const ring of polygons.flat()) {
+    for (let i = 1; i < ring.length; i++) {
+      const [[x1, y1], [x2, y2]] = [ring[i - 1], ring[i]];
+      if (y1 > lat !== y2 > lat && lng < ((x2 - x1) * (lat - y1)) / (y2 - y1) + x1) isInside = !isInside;
+    }
+  }
+  return isInside;
+}
+
+/** Marks restricted areas that lie within others that hold all year. They would only darken the map. */
+export function markInside(zones) {
+  const items = zones
+    .filter((zone) => zone.rule !== 'closed')
+    .map((zone) => {
+      const points = zone.polygons.flat(2);
+      const [xs, ys] = [0, 1].map((axis) => points.map((p) => p[axis]));
+      const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      const isAllYear = !zone.periods && !zone.season;
+      return { zone, box, isAllYear, size: (box[2] - box[0]) * (box[3] - box[1]) };
+    })
+    .sort((a, b) => Number(b.isAllYear) - Number(a.isAllYear) || b.size - a.size);
+  const drawn = [];
+  for (const { zone, box: [w, s, e, n], isAllYear } of items) {
+    const others = drawn.filter((o) => o.box[0] < e && o.box[2] > w && o.box[1] < n && o.box[3] > s);
+    const spots = Array.from({ length: 900 }, (_, i) => [w + ((e - w) * ((i % 30) + 0.5)) / 30, s + ((n - s) * (Math.floor(i / 30) + 0.5)) / 30]);
+    const own = others.length > 0 ? spots.filter((spot) => isInArea(zone.polygons, spot)) : [];
+    const covered = own.filter((spot) => others.some((o) => isInArea(o.zone.polygons, spot)));
+    if (own.length > 0 && covered.length >= 0.97 * own.length) zone.inside = true;
+    else if (isAllYear) drawn.push({ zone, box: [w, s, e, n] });
+  }
 }
 
 export function readHut(tags) {

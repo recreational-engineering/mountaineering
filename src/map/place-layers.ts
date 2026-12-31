@@ -8,24 +8,14 @@ import type {
 } from 'maplibre-gl';
 import { ZONE_COLORS } from '../config/scales';
 
-const COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'rule'],
-  'closed',
-  ZONE_COLORS.closed,
-  'avoid',
-  ZONE_COLORS.avoid,
-  'paths',
-  ZONE_COLORS.paths,
-  ZONE_COLORS.reserve,
-];
+const COLOR: ExpressionSpecification = ['match', ['get', 'category'], 'closed', ZONE_COLORS.closed, ZONE_COLORS.restricted];
 
-/** Reserves without a rule are paler, so that closures stand out. */
+/** Restricted areas are wide, so they are paler and closures stand out. */
 export const zoneFillOpacity = (opacity: number): ExpressionSpecification => [
   'match',
-  ['get', 'rule'],
-  'reserve',
-  opacity * 0.33,
+  ['get', 'category'],
+  'restricted',
+  opacity * 0.4,
   opacity * 0.6,
 ];
 
