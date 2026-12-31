@@ -1,4 +1,5 @@
 import type { Hut, Zone } from './data/places';
+import type { Station } from './data/stations';
 import type { SeenSnow } from './data/snow-map';
 
 export type SeasonMode = 'winter' | 'summer';
@@ -440,6 +441,8 @@ export interface PointInspection {
   /** The strictest one that holds on the selected day. */
   zoneNow?: Zone;
   hut?: Hut | null;
+  /** Weather station at the pin, with the forecast for the time of its reading. */
+  station?: { reading: Station; forecast: WeatherPointSample | null } | null;
   /** What the newest clear satellite image shows. Undefined while loading, null if it is hidden. */
   seenSnow?: SeenSnow | null;
   avalanche: AvalancheRegionData | null;
@@ -469,6 +472,8 @@ export interface AppSettings {
   showScale: boolean;
   /** Marker at the device position. */
   showLocation: boolean;
+  /** Measured snow and wind of weather stations on the map. */
+  showStations: boolean;
   /** Where drives to a tour begin. */
   home: HomeLocation;
 }

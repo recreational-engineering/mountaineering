@@ -65,6 +65,9 @@ jobs:
         id: snow
         run: bash scripts/prepare-snow-map.sh
 
+      - name: Get the measurements of the weather stations
+        run: node scripts/build-stations.mjs stations.json || echo "::warning::No station measurements. The app says so."
+
       # Compares every overlay with the raw data of the forecast that is about to be published.
       # Nothing is published if one of them differs.
       - name: Run unit tests
@@ -98,10 +101,11 @@ jobs:
         if: github.event_name != 'schedule'
         run: npm run test:offline
 
-      - name: Add the forecast and the snow map
+      - name: Add the forecast, the snow map and the stations
         run: |
           if [ -d forecast/files ]; then cp -r forecast/files dist/forecast; fi
           if [ -d snow/files ]; then cp -r snow/files dist/snow; fi
+          if [ -f stations.json ]; then cp stations.json dist/stations.json; fi
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
