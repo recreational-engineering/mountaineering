@@ -94,6 +94,9 @@ CHECK_POINTS = 7
 
 downloads = tempfile.TemporaryDirectory(prefix='forecast-')
 locks = defaultdict(Lock)
+# Runs appear hour by hour, maybe while this script works. An hour keeps the run that it got first,
+# or the raw values for the tests would come from another run than the files.
+chosen_runs = {}
 
 
 def open_raw(key):
@@ -184,7 +187,15 @@ def fill_water(height):
 
 
 def newest_run(model, valid):
-    """The newest run with a forecast for an hour. A run's first hour has no precipitation yet."""
+    """The newest run with a forecast for an hour, always the same one for an hour."""
+    key = model.name, valid
+    if key not in chosen_runs:
+        chosen_runs[key] = find_newest_run(model, valid)
+    return chosen_runs[key]
+
+
+def find_newest_run(model, valid):
+    """A run's first hour has no precipitation yet, so it does not count."""
     last = min(valid - timedelta(hours=1), datetime.now(UTC))
     run = last.replace(minute=0, second=0, microsecond=0, hour=last.hour - last.hour % model.run_every_h)
     for _ in range(6):
@@ -589,14 +600,18 @@ class Forecast:
                             files[key] = tile_near_places(f'{out_dir}/{key}', level, tx, ty)
             checks = []
             for h in CHECK_HOURS:
-                cells, around = [], []
-                for model, _, run in self.sources(hours[h]):
-                    cells += raw_cells(model, run, hours[h], lat, lng, 9)
-                    # The cloud raster averages over about 7 km. Every model gets the same number of cells.
-                    each = 1 if model is self.wide else 4
-                    wide = raw_cells(model, run, hours[h], lat, lng, 36 * each)[::each]
-                    around += [[c['low'], c['mid'], c['high']] for c in wide]
-                checks.append({'hour': h, 'cells': cells, 'cloudsAround': around})
+                sources = self.sources(hours[h])
+                cells = [c for model, _, run in sources for c in raw_cells(model, run, hours[h], lat, lng, 9)]
+                step = 1 << (FINEST - CLOUD_LEVEL)
+                at_lng = WEST + round(COLS * (lng - WEST) / (EAST - WEST) / step) * step * (EAST - WEST) / COLS
+                at_lat = SOUTH + round(ROWS * (lat - SOUTH) / (NORTH - SOUTH) / step) * step * (NORTH - SOUTH) / ROWS
+                checks.append({
+                    'hour': h, 'cells': cells,
+                    # `coarser` runs twice for the cloud raster, which reaches 3 lattice points to each side
+                    'clouds': raw_clouds(sources, hours[h], at_lat, at_lng, step - 1),
+                    # The raster points on all sides of the place, with what counts for them
+                    'cloudsWide': raw_clouds(sources, hours[h], lat, lng, 2 * step),
+                })
             history = []
             moment = start - timedelta(hours=HISTORY_H)
             while moment <= hours[12]:
@@ -678,8 +693,8 @@ def clouds_near_places(path):
     return trimmed(data)
 
 
-def raw_cells(model, run, valid, lat, lng, count):
-    """Untouched values of the model cells next to a place, found by plain distance."""
+def locate_cells(model):
+    """Geographic coordinates of the model cells."""
     if not hasattr(model, 'places'):
         # From the rotated grid back to geographic coordinates
         y = np.radians(-4.06 + model.step * np.arange(model.shape[0]))[:, None]
@@ -689,7 +704,35 @@ def raw_cells(model, run, valid, lat, lng, count):
         lo = np.arctan2(np.cos(y) * np.sin(x), np.cos(y) * np.cos(x) * c - np.sin(y) * s)
         model.places = np.degrees(la), np.degrees(lo) + 10
         model.raw_height = read(f'data/{model.name}/static/HSURF.om')
-    d = (model.places[0] - lat) ** 2 + ((model.places[1] - lng) * np.cos(np.radians(lat))) ** 2
+    return model.places
+
+
+def raw_clouds(sources, valid, lat, lng, reach):
+    """Least, mean and most low, middle and high cloud (%) of all model cells up to `reach` lattice points away.
+
+    The clouds of the app are averages, so a single cloudy cell can show in them. None may be left out here.
+    """
+    parts = []
+    for model, weight, run in sources:
+        # A lattice point lies between the cells next to it. The model's grid is slightly turned.
+        cell = model.step * 1.1
+        la, lo = locate_cells(model)
+        near = (abs(la - lat) <= reach * (NORTH - SOUTH) / ROWS + cell) & (
+            abs(lo - lng) <= reach * (EAST - WEST) / COLS + cell / np.cos(np.radians(lat))
+        )
+        raw = read(raw_key(model.name, run, valid), VARIABLES)
+        covers = [raw[f'cloud_cover_{kind}'][near] for kind in ('low', 'mid', 'high')]
+        parts.append([(float(c.min()), float(c.mean()) * weight, float(c.max())) for c in covers])
+    return [
+        [round(v, 1) for v in (min(p[0] for p in kind), sum(p[1] for p in kind), max(p[2] for p in kind))]
+        for kind in zip(*parts)
+    ]
+
+
+def raw_cells(model, run, valid, lat, lng, count):
+    """Untouched values of the model cells next to a place, found by plain distance."""
+    places = locate_cells(model)
+    d = (places[0] - lat) ** 2 + ((places[1] - lng) * np.cos(np.radians(lat))) ** 2
     nearest = np.argsort(d, axis=None)[:count]
     raw = read(raw_key(model.name, run, valid), VARIABLES)
 
