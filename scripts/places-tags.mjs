@@ -80,7 +80,7 @@ const IS_RESERVE = /natur(schutz|wald|reserv)|réserve|riserva|biotop|rezervat|p
 const IS_NO_RESERVE = new RegExp(
   [
     'landschafts(schutz|teil)|natur(denkmal|gebilde)|monument|geomorph|spomenik|wasserschutz|local|örtliches',
-    "adhésion|parc naturel|parco (?!(nazionale|naturale))|parco locale|\\bplis\\b|park prirode|national forest|landscape",
+    "adhésion|parc naturel|parco (?!(nazionale|naturale))|parco locale|\\bplis\\b|park prirode|national forest|landscape|tájvédelmi|chráněná krajinná|chránená krajinná|maritim",
     'biosphären(?!.*kernzone)',
   ].join('|'),
   'i'
