@@ -1,0 +1,38 @@
+name: Start the forecast update every 3 hours
+
+# GitHub has not been starting the schedule in deploy.yml. Here the "forecast-timer" environment
+# (repository settings) holds each run for 180 minutes without using a runner. The run then starts
+# the update and the next timer. Pushes start it again if it ever stops.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+# One timer at a time. A newer waiting run replaces an older one.
+concurrency:
+  group: forecast-timer
+  cancel-in-progress: false
+
+jobs:
+  start-update:
+    environment: forecast-timer
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Start the update and the next timer
+        run: |
+          created=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .created_at)
+          waited=$((($(date +%s) - $(date -d "$created" +%s)) / 60))
+          # Without the timer the runs would start each other without a pause
+          if [ "$waited" -lt 150 ]; then
+            echo "::warning::Waited only $waited minutes. The forecast-timer environment needs a wait timer of 180 minutes."
+            exit 0
+          fi
+          gh api -X POST "repos/$REPO/actions/workflows/deploy.yml/dispatches" -f ref=main || echo '::warning::The update did not start.'
+          gh api -X POST "repos/$REPO/actions/workflows/forecast-timer.yml/dispatches" -f ref=main

@@ -54,7 +54,9 @@ VITE_BASE_PATH=/mountaineering/ npm run build
 
 `omfiles`, which reads the archive, is licensed under GPL-2.0-only. It runs only in this script and is not part of the app.
 
-The deployment runs every 3 hours and prepares new files. It publishes them only if all overlay checks pass with their raw data, and keeps the last checked forecast if the weather services cannot be reached.
+GitHub has not been starting scheduled runs here, so `.github/workflows/forecast-timer.yml` starts the deployment every 3 hours. It needs a wait timer of 180 minutes on the `forecast-timer` environment in the repository settings.
+
+The deployment prepares new files. It publishes them only if all overlay checks pass with their raw data, and keeps the last checked forecast if the weather services cannot be reached.
 
 ### Snow Map
 `python scripts/build-snow-map.py <folder>/snow <state> <check.json>` prepares the satellite snow map that the app reads from `snow/` next to `index.html` (packages: `scripts/requirements-snow-map.txt`). It takes ESA's Sentinel-2 images from the public archive `sentinel-cogs` and tells snow by its reflection in green and short infrared light. The deployment makes a new one about twice a day and keeps the images it has read.
