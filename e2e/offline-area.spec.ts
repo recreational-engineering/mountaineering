@@ -274,6 +274,30 @@ test('shows a hut and the closed area around it without internet', async () => {
   await expect(card).toContainText('Seen by satellite');
 });
 
+test('shows a weather station beside the forecast without internet, only when switched on', async () => {
+  await open(14);
+  const { width, height } = page.viewportSize()!;
+  const atStation = { x: width / 2 + (0.005 / 360) * 512 * 2 ** 14, y: height / 2 };
+  await page.waitForTimeout(2500);
+  await page.mouse.click(atStation.x, atStation.y);
+  await page.locator('#inspector-expand-btn').click();
+  await expect(page.locator('#inspector-station')).toHaveCount(0);
+  await page.locator('#inspector-close-btn').click();
+
+  const setStations = async (on: boolean) => {
+    await page.locator('#tool-settings-btn').click();
+    await page.locator('#settings-stations-cb').setChecked(on);
+    await page.locator('#settings-close-btn').click();
+  };
+  await setStations(true);
+  await page.waitForTimeout(2000);
+  await page.mouse.click(atStation.x, atStation.y);
+  await expect(page.locator('#point-inspector')).toContainText('Teststation');
+  await page.locator('#inspector-expand-btn').click();
+  await expect(page.locator('#inspector-station')).toContainText(/123 cm\s*\d+ cm.*\+7 cm.*31 km\/h W\s*\d+ km\/h/s);
+  await setStations(false);
+});
+
 test('names the day of the saved avalanche bulletin when another day is selected', async () => {
   await open(12, 'avalanche-official');
   await expect(page.locator('#layer-card-toggle')).toBeVisible();

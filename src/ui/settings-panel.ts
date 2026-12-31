@@ -21,6 +21,7 @@ export interface SettingsPanelCallbacks {
   onToggleHillshade: (enabled: boolean) => void;
   onToggleSnowlineMask: (enabled: boolean) => void;
   onToggleWindArrows: (enabled: boolean) => void;
+  onToggleStations: (enabled: boolean) => void;
   onDownloadViewportOffline: (includeBothBasemaps: boolean) => void;
   onClearFallbackCache: () => void;
   onClearAllOfflineData: () => void;
@@ -127,6 +128,11 @@ export class SettingsPanel {
               <span>Wind arrows</span>
               <input type="checkbox" id="settings-wind-arrows-cb" ${settings.windArrows ? 'checked' : ''} />
             </label>
+            <label class="check-row">
+              <span>Weather stations</span>
+              <input type="checkbox" id="settings-stations-cb" ${settings.showStations ? 'checked' : ''} />
+            </label>
+            <p class="note warn" id="settings-stations-note" role="status"></p>
           </div>
 
           <div class="panel-section">
@@ -166,6 +172,7 @@ export class SettingsPanel {
               <li>Satellite snow: contains modified <a href="https://www.copernicus.eu/" target="_blank" rel="noopener">Copernicus</a> Sentinel data ${new Date().getFullYear()}</li>
               <li>Avalanche: © <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / avalanche.report</a> (CC BY 4.0), <a href="https://www.slf.ch/" target="_blank" rel="noopener">WSL SLF</a>, eaws-regions (CC0-1.0), SLABS-1LR (Degraeuwe et al., 2024)</li>
               <li>Weather: MeteoSwiss and DWD via <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (non-commercial)</li>
+              <li>Weather stations (CC BY 4.0): <a href="https://www.slf.ch/" target="_blank" rel="noopener">WSL Institute for Snow and Avalanche Research SLF</a>, <a href="https://data.hub.geosphere.at/" target="_blank" rel="noopener">GeoSphere Austria</a>, <a href="https://avalanche.report/weather/stations" target="_blank" rel="noopener">avalanche.report</a> with LWD Tirol, HD Tirol and others</li>
             </ul>
           </div>
         </div>
@@ -182,6 +189,11 @@ export class SettingsPanel {
       offlineStats.totalBytes
     );
     showProgress(this.container, offlineStats.progress);
+  }
+
+  showStationsNote(text: string): void {
+    const note = this.container.querySelector('#settings-stations-note');
+    if (note) note.textContent = text;
   }
 
   private async searchHome(query: string): Promise<void> {
@@ -253,6 +265,11 @@ export class SettingsPanel {
       .querySelector<HTMLInputElement>('#settings-wind-arrows-cb')!
       .addEventListener('change', (e) =>
         this.callbacks.onToggleWindArrows((e.target as HTMLInputElement).checked)
+      );
+    this.container
+      .querySelector<HTMLInputElement>('#settings-stations-cb')!
+      .addEventListener('change', (e) =>
+        this.callbacks.onToggleStations((e.target as HTMLInputElement).checked)
       );
     this.container
       .querySelector<HTMLInputElement>('#settings-both-basemaps-cb')!

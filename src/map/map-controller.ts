@@ -31,6 +31,7 @@ import {
   registerBundledTileProtocol,
 } from '../data/bundled-tiles';
 import type { PlaceStore } from '../data/places';
+import type { StationStore } from '../data/stations';
 import { SNOW_MAP_MAX_ZOOM, SNOW_MAP_MIN_ZOOM, SNOW_TILE_SIZE, snowMap } from '../data/snow-map';
 import { SLOPE_MAX_ZOOM } from '../data/slope-field';
 import { isSurfaceLayer, SURFACE_LAYERS, type SurfaceLayerId } from '../data/surface-weather';
@@ -48,7 +49,7 @@ import type {
 import type { SquareCrop } from '../video/composer';
 import { Cloud3DLayer } from './cloud-3d-layer';
 import { CloudGroundLayer } from './cloud-ground-layer';
-import { HUT_LAYER, ZONE_LAYER_IDS, ZONE_LAYERS } from './place-layers';
+import { HUT_LAYER, STATION_LAYERS, ZONE_LAYER_IDS, ZONE_LAYERS } from './place-layers';
 import { HIKING_LABEL_LAYERS, HIKING_LAYER_IDS, HIKING_LINE_LAYERS } from './hiking-layers';
 import { PEAK_LABEL_LAYER, TOWN_LABEL_LAYER } from './place-labels';
 import { SKI_LABEL_LAYERS, SKI_LAYER_IDS, SKI_LINE_LAYERS } from './ski-layers';
@@ -73,8 +74,8 @@ const DRAPE_SPLIT: CustomLayerInterface = {
 };
 
 export interface MapControllerCallbacks {
-  /** With the name of the hut when one was tapped. */
-  onMapClick: (lng: number, lat: number, hutName?: string) => void;
+  /** With the hut or the weather station when one was tapped. */
+  onMapClick: (lng: number, lat: number, place?: { name: string; kind: 'hut' | 'point' }) => void;
   onViewChange: () => void;
   onViewportSettle?: (bbox: [number, number, number, number], zoom: number) => void;
   onIdle?: () => void;
@@ -323,6 +324,7 @@ export class MapController {
         },
         zones: { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         huts: { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
+        stations: { type: 'geojson', data: EMPTY_FC as unknown as Parameters<GeoJSONSource['setData']>[0] },
         'satellite-snow': {
           type: 'raster',
           tiles: ['snowmap://{z}/{x}/{y}'],
@@ -467,6 +469,7 @@ export class MapController {
         ...withVisibility(HIKING_LABEL_LAYERS, initial.season === 'summer'),
         ...withVisibility(SKI_LABEL_LAYERS, initial.season === 'winter'),
         HUT_LAYER,
+        ...STATION_LAYERS,
         TOWN_LABEL_LAYER,
         // Weather vector symbols
         {
@@ -568,12 +571,14 @@ export class MapController {
 
     this.map.on('click', (e) => {
       const { x, y } = e.point;
-      const [hut] = this.map.getLayer(HUT_LAYER.id)
-        ? this.map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers: [HUT_LAYER.id] })
+      const layers = [HUT_LAYER.id, STATION_LAYERS[0].id].filter((id) => this.map.getLayer(id));
+      const [place] = layers.length
+        ? this.map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers })
         : [];
-      if (hut?.geometry.type === 'Point') {
-        const [lng, lat] = hut.geometry.coordinates;
-        callbacks.onMapClick(lng, lat, String(hut.properties.name));
+      if (place?.geometry.type === 'Point') {
+        const [lng, lat] = place.geometry.coordinates;
+        const kind = place.layer.id === HUT_LAYER.id ? 'hut' : 'point';
+        callbacks.onMapClick(lng, lat, { name: String(place.properties.name), kind });
       } else callbacks.onMapClick(e.lngLat.lng, e.lngLat.lat);
     });
 
@@ -863,6 +868,16 @@ export class MapController {
   /** The closed areas that hold on the selected day. */
   setZones(fc: ReturnType<PlaceStore['zoneFeatures']>): void {
     this.whenReady(() => void (this.map.getSource('zones') as GeoJSONSource).setData(fc));
+  }
+
+  setStations(fc: ReturnType<StationStore['features']>): void {
+    this.whenReady(() => void (this.map.getSource('stations') as GeoJSONSource).setData(fc));
+  }
+
+  setStationsVisible(isVisible: boolean): void {
+    this.whenReady(() => {
+      for (const { id } of STATION_LAYERS) this.map.setLayoutProperty(id, 'visibility', isVisible ? 'visible' : 'none');
+    });
   }
 
   setHuts(fc: ReturnType<PlaceStore['hutFeatures']>): void {
