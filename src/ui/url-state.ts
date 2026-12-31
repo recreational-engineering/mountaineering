@@ -12,8 +12,26 @@ const VALID_LAYERS = new Set<LayerId>([
   'snow-quality',
 ]);
 
+const LAST_VIEW_KEY = 'mt_last_view_v1';
+
+/** Where the map was left, for opening the app without a link. The time and the pin start new. */
+export function readLastView(): AppUrlState {
+  try {
+    const { lng, lat, zoom, pitch, bearing, basemap, season, layers } = parseUrlState(
+      localStorage.getItem(LAST_VIEW_KEY) ?? ''
+    );
+    return { lng, lat, zoom, pitch, bearing, basemap, season, layers };
+  } catch {
+    return {};
+  }
+}
+
 export function readUrlState(): AppUrlState {
-  const hash = window.location.hash.replace(/^#/, '');
+  return parseUrlState(window.location.hash);
+}
+
+export function parseUrlState(rawHash: string): AppUrlState {
+  const hash = rawHash.replace(/^#/, '');
   if (!hash) return {};
 
   const params = new URLSearchParams(hash);
@@ -63,10 +81,15 @@ export function readUrlState(): AppUrlState {
       .filter((l) => VALID_LAYERS.has(l));
   }
 
+  const [pinLat, pinLng] = (params.get('pin') ?? '').split(',').map((v) => (v.trim() ? Number(v) : NaN));
+  if (Math.abs(pinLat) <= 90 && Math.abs(pinLng) <= 180) {
+    out.pin = { lat: pinLat, lng: pinLng, name: params.get('name')?.slice(0, 60) || undefined };
+  }
+
   return out;
 }
 
-export function writeUrlState(state: {
+export interface ViewLinkState {
   lng: number;
   lat: number;
   zoom: number;
@@ -79,7 +102,10 @@ export function writeUrlState(state: {
   date: string;
   hour: number;
   layers: LayerId[];
-}): void {
+  pin?: AppUrlState['pin'];
+}
+
+export function buildHash(state: ViewLinkState): string {
   const params = new URLSearchParams();
   params.set('z', state.zoom.toFixed(2));
   params.set('lat', state.lat.toFixed(4));
@@ -93,8 +119,20 @@ export function writeUrlState(state: {
   params.set('date', state.date);
   params.set('hour', String(state.hour));
   params.set('layers', state.layers.join(','));
+  if (state.pin) {
+    params.set('pin', `${state.pin.lat.toFixed(5)},${state.pin.lng.toFixed(5)}`);
+    if (state.pin.name) params.set('name', state.pin.name);
+  }
+  return `#${params.toString()}`;
+}
 
-  const nextHash = `#${params.toString()}`;
+export function writeUrlState(state: ViewLinkState): void {
+  const nextHash = buildHash(state);
+  try {
+    localStorage.setItem(LAST_VIEW_KEY, nextHash);
+  } catch {
+    // Private windows can refuse to store
+  }
   if (window.location.hash !== nextHash) {
     try {
       window.history.replaceState(null, '', nextHash);

@@ -5,6 +5,7 @@ import { aspectDegToCardinal } from '../data/dem';
 import type { PinValue } from '../data/pin-values';
 import type { AvalancheRegionData, LayerId, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
 import { escapeHtml, sanitizeHttpUrl } from '../utils/html';
+import { buildDayChartHtml } from './day-chart';
 import { replacePanel } from './panel-markup';
 
 export interface InspectorCallbacks {
@@ -12,6 +13,9 @@ export interface InspectorCallbacks {
   onAddFavorite: (inspection: PointInspection) => void;
   isFavorited: (lng: number, lat: number) => boolean;
   onPlanTour: (inspection: PointInspection) => void;
+  onPickHour: (hour: number) => void;
+  /** True when the link was copied, because this browser cannot share. */
+  onShare: (inspection: PointInspection) => Promise<boolean>;
 }
 
 const ROSE_SECTORS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
@@ -183,6 +187,8 @@ const CHEVRON_UP_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="no
 
 const TOUR_BUTTON =
   '<button type="button" class="icon-btn" id="inspector-tour-btn" title="Tour to this place" aria-label="Tour to this place"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="5" r="2.5"/><path d="M7.5 18C12 16 11 8 16.5 6"/></svg></button>';
+const SHARE_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 12v8h14v-8"/></svg>`;
+const SHARE_BUTTON = `<button type="button" class="icon-btn" id="inspector-share-btn" title="Share this place" aria-label="Share this place">${SHARE_SVG}</button>`;
 
 function favButton(saved: boolean): string {
   const label = saved ? 'Saved in favorites' : 'Add to favorites';
@@ -285,6 +291,7 @@ export function buildExpandedInspectorHtml(
           </div>
           <div class="panel-actions">
             ${TOUR_BUTTON}
+            ${SHARE_BUTTON}
             ${favButton(alreadyFav)}
             <button type="button" class="icon-btn" id="inspector-collapse-btn" aria-expanded="true" title="Collapse details" aria-label="Collapse location details">${CHEVRON_UP_SVG}</button>
             <button type="button" class="icon-btn" id="inspector-close-btn" title="Clear pin" aria-label="Clear pin and close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
@@ -312,6 +319,7 @@ export function buildExpandedInspectorHtml(
 
           <div class="panel-section">
             <p class="section-label">Conditions</p>
+            ${data.day ? buildDayChartHtml(data.day, weather ? Number(weather.time.slice(11, 13)) : -1) : ''}
             ${
               weather
                 ? `
@@ -442,6 +450,23 @@ export class InspectorCard {
     this.container
       .querySelector<HTMLButtonElement>('#inspector-tour-btn')
       ?.addEventListener('click', () => this.callbacks.onPlanTour(data));
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('.day-hour')) {
+      btn.addEventListener('click', () => this.callbacks.onPickHour(Number(btn.dataset.hour)));
+    }
+
+    this.container.querySelector<HTMLButtonElement>('#inspector-share-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      if (!(await this.callbacks.onShare(data).catch(() => false))) return;
+      btn.classList.add('done');
+      btn.title = 'Link copied';
+      btn.setAttribute('aria-label', 'Link copied');
+      window.setTimeout(() => {
+        btn.classList.remove('done');
+        btn.title = 'Share this place';
+        btn.setAttribute('aria-label', 'Share this place');
+      }, 2000);
+    });
+
     const favBtn = this.container.querySelector<HTMLButtonElement>('#inspector-fav-btn');
     favBtn?.addEventListener('click', () => {
       this.callbacks.onAddFavorite(data);

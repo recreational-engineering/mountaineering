@@ -23,6 +23,7 @@ import {
   putKvRecord,
 } from './offline-store';
 import { recordOpenMeteoCalls, weightedCalls } from './open-meteo-budget';
+import { LAPSE_C_PER_M } from './surface-weather';
 import { deriveSnowQualitySeries, snowQualityLabel } from './snow-quality';
 
 export const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
@@ -1419,25 +1420,54 @@ export class WeatherService {
     hour: number,
     pinGroundAltM: number | null = null
   ): WeatherPointSample | null {
-    const prefix = `${dateStr}T${String(hour).padStart(2, '0')}`;
+    const time = `${dateStr}T${String(hour).padStart(2, '0')}`;
+    return this.pointDayAt(lng, lat, dateStr, pinGroundAltM).find((s) => s.time.startsWith(time)) ?? null;
+  }
+
+  /** All hours of a day at a pin that are known. */
+  pointDayAt(lng: number, lat: number, dateStr: string, pinGroundAltM: number | null = null): WeatherPointSample[] {
     const series = this.pointCache.get(pointKey(lng, lat));
     if (series) {
-      const own = series.find((s) => s.time.startsWith(prefix));
-      if (!own) return null;
-      return {
-        ...own,
-        cloudOffsetFromPinM:
-          own.cloudAltitudeM !== null && pinGroundAltM !== null ? own.cloudAltitudeM - pinGroundAltM : null,
-      };
+      return series
+        .filter((s) => s.time.startsWith(dateStr))
+        .map((s) => ({
+          ...s,
+          cloudOffsetFromPinM:
+            s.cloudAltitudeM !== null && pinGroundAltM !== null ? s.cloudAltitudeM - pinGroundAltM : null,
+        }));
     }
     const grid = this.refinedGrid;
-    if (!grid || grid.id === 'alps-base' || !bboxContains(grid.bbox, lng, lat)) return null;
-    const idx = grid.times.findIndex((t) => t.startsWith(prefix));
-    return idx < 0 ? null : this.sampleFromGrid(lng, lat, idx, pinGroundAltM);
+    if (!grid || grid.id === 'alps-base' || !bboxContains(grid.bbox, lng, lat)) return [];
+    return grid.times.flatMap((t, i) => {
+      const sample = t.startsWith(dateStr) ? this.sampleFromGrid(lng, lat, i, pinGroundAltM) : null;
+      if (!sample) return [];
+      if (pinGroundAltM !== null) {
+        // The points of the grid lie higher or lower than the pin
+        const gridAltM = sampleField(grid, (p) => Float32Array.of(p.elevation), 0, lng, lat);
+        sample.temperatureC += (gridAltM - pinGroundAltM) * LAPSE_C_PER_M;
+      }
+      return [sample];
+    });
+  }
+
+  /** Pins ask for their forecast again. */
+  forgetPoints(): void {
+    this.pointCache.clear();
   }
 
   /** Loads the forecast of a pin for all hours. */
   async loadPointWeather(lng: number, lat: number): Promise<void> {
+    try {
+      await this.fetchPointSeries(lng, lat);
+    } catch (err) {
+      const saved = await findCachedRefinedGridForBbox([lng - 1e-3, lat - 1e-3, lng + 1e-3, lat + 1e-3]);
+      if (!saved) throw err;
+      saved.isCached = true;
+      this.refinedGrid = saved;
+    }
+  }
+
+  private async fetchPointSeries(lng: number, lat: number): Promise<void> {
     const key = pointKey(lng, lat);
     let series = this.pointCache.get(key);
 

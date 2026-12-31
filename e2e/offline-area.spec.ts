@@ -223,6 +223,30 @@ test('adds a tour by its goal and rates it without internet', async () => {
   await expect(card).toContainText(/Drive \d+ min/);
 });
 
+test('shows the day at the pin, and keeps the pin and the view when opened again', async () => {
+  await open(13, 'temp');
+  const { width, height } = page.viewportSize()!;
+  await page.waitForTimeout(2000);
+  await page.mouse.click(width / 2, height * 0.6);
+  await page.locator('#inspector-expand-btn').click();
+  await expect(page.locator('.day-hour')).toHaveCount(24);
+  await page.locator('.day-hour[data-hour="8"]').click();
+  await expect(page.locator('#time-hour-display')).toHaveText('08:00');
+  await expect(page.locator('.day-hour[data-hour="8"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => page.url()).toMatch(/hour=8.*pin=47/);
+
+  await page.reload();
+  await expect(page.locator('#point-inspector')).toContainText(/\d+ m/);
+  await expect(page.locator('#time-hour-display')).toHaveText('08:00');
+
+  await page.close();
+  page = await context.newPage();
+  await page.goto('./');
+  await expect.poll(zoomOf).toBeCloseTo(13, 1);
+  await expect(page.locator('#point-inspector')).toHaveCount(0);
+  await expect(page.locator('#time-hour-display')).toHaveText('12:00');
+});
+
 test('names the day of the saved avalanche bulletin when another day is selected', async () => {
   await open(12, 'avalanche-official');
   await expect(page.locator('#layer-card-toggle')).toBeVisible();
