@@ -163,6 +163,12 @@ for (const zoom of [12, 15.5]) {
       await expect
         .poll(async () => changed(plain, await picture()), { message: `${id} on the map` })
         .toBeGreaterThan(0.2);
+      const full = strength(plain, await picture());
+      await setOpacity(15);
+      await expect
+        .poll(async () => strength(plain, await picture()) / full, { message: `${id} follows the opacity slider` })
+        .toBeLessThan(0.6);
+      await setOpacity(70);
       await toggle(id);
       await expect.poll(async () => changed(plain, await picture()), { message: `${id} switched off` }).toBeLessThan(0.1);
     }
@@ -176,6 +182,26 @@ function changed(a: PNG, b: PNG): number {
     if (distance([...a.data.subarray(i, i + 3)], [...b.data.subarray(i, i + 3)]) > 12) n++;
   }
   return n / (a.data.length / 4);
+}
+
+/** Mean difference of the picture. */
+function strength(a: PNG, b: PNG): number {
+  let sum = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    sum += distance([...a.data.subarray(i, i + 3)], [...b.data.subarray(i, i + 3)]);
+  }
+  return sum / (a.data.length / 4);
+}
+
+/** Moves the one slider that all overlays share. */
+async function setOpacity(percent: number): Promise<void> {
+  await page.locator('#layer-card-toggle').click();
+  await expect(page.locator('#layer-card-expanded input[type="range"]')).toHaveCount(1);
+  await page.locator('#layer-opacity').evaluate((el: HTMLInputElement, value) => {
+    el.value = String(value);
+    el.dispatchEvent(new Event('input'));
+  }, percent);
+  await page.locator('#layer-card-close').click();
 }
 
 async function toggle(id: string): Promise<void> {

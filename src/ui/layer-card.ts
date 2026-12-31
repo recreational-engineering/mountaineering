@@ -8,7 +8,8 @@ import { attachTouchSlider } from './touch-slider';
 export interface LayerCardCallbacks {
   onChangeBasemap: (id: BasemapId) => void;
   onToggleLayer: (id: LayerId, visible: boolean) => void;
-  onChangeOpacity: (id: LayerId, opacity: number) => void;
+  /** One value for every overlay. */
+  onChangeOpacity: (opacity: number) => void;
   onToggleSnowlineMask: (enabled: boolean) => void;
   onToggleScale: (visible: boolean) => void;
   onToggleLocation: (visible: boolean) => void;
@@ -63,7 +64,12 @@ export class LayerCard {
   private bearing = 0;
   private location: UserLocationState = { on: false, message: '' };
 
-  constructor(container: HTMLElement, showScale: boolean, callbacks: LayerCardCallbacks) {
+  constructor(
+    container: HTMLElement,
+    showScale: boolean,
+    private opacity: number,
+    callbacks: LayerCardCallbacks
+  ) {
     this.showScale = showScale;
     this.container = container;
     this.callbacks = callbacks;
@@ -119,10 +125,6 @@ export class LayerCard {
       const status = el(`layer-status-${id}`);
       status.className = `layer-status ${st.status}`;
       status.textContent = statusTextOf(st);
-      const pct = String(Math.round(st.opacity * 100));
-      const slider = el<HTMLInputElement>(`layer-opacity-${id}`);
-      if (slider.value !== pct) slider.value = pct;
-      el(`layer-opacity-val-${id}`).textContent = `${pct}%`;
     }
     const mask = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
     if (mask) mask.checked = this.snowlineMask;
@@ -189,7 +191,6 @@ export class LayerCard {
             .map((id) => {
               const st = this.layers![id];
               const name = LAYER_LABELS[id];
-              const pct = Math.round(st.opacity * 100);
               return `
                 <div class="layer-item${st.visible ? ' active' : ''}" id="layer-item-${id}">
                   <div class="layer-item-row">
@@ -202,25 +203,19 @@ export class LayerCard {
                       <span class="switch-track"></span>
                     </label>
                   </div>
-                  <div class="layer-item-sub">
-                    ${
-                      id === 'avalanche-detail'
-                        ? `
+                  ${
+                    id === 'avalanche-detail'
+                      ? `
+                    <div class="layer-item-sub">
                       <label class="check-row">
                         <span>Hide below snowline</span>
                         <input type="checkbox" id="slabs-snowline-mask-toggle" ${this.snowlineMask ? 'checked' : ''} />
                       </label>
                       <p class="note warn">Planning aid. Green or uncolored ≠ safe.</p>
-                    `
-                        : ''
-                    }
-                    <div class="slider-row">
-                      <div class="slider-hit in-panel" id="layer-opacity-hit-${id}">
-                        <input type="range" aria-label="${name} opacity" min="15" max="100" value="${pct}" id="layer-opacity-${id}" />
-                      </div>
-                      <span class="mono" id="layer-opacity-val-${id}">${pct}%</span>
                     </div>
-                  </div>
+                  `
+                      : ''
+                  }
                 </div>
               `;
             })
@@ -229,6 +224,7 @@ export class LayerCard {
       </div>
     `;
 
+    const pct = Math.round(this.opacity * 100);
     this.container.innerHTML = `
       <aside class="glass-card layer-card-expanded" id="layer-card-expanded" aria-label="Map layer options">
         <div class="panel-header">
@@ -240,6 +236,13 @@ export class LayerCard {
             <div class="segmented" role="group" aria-label="Base map">
               <button type="button" class="seg-btn${this.basemap === 'topo' ? ' active' : ''}" id="basemap-topo-btn">Topo</button>
               <button type="button" class="seg-btn${this.basemap === 'satellite' ? ' active' : ''}" id="basemap-sat-btn">Satellite</button>
+            </div>
+            <div class="layer-item-row slider-row">
+              <label class="layer-item-label" for="layer-opacity">Opacity</label>
+              <div class="slider-hit in-panel" id="layer-opacity-hit">
+                <input type="range" min="15" max="100" value="${pct}" id="layer-opacity" />
+              </div>
+              <span class="mono" id="layer-opacity-val">${pct}%</span>
             </div>
             <div class="layer-item-row">
               <label class="layer-item-label" for="scale-toggle">Legend</label>
@@ -292,6 +295,14 @@ export class LayerCard {
     const maskCb = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
     maskCb?.addEventListener('change', () => this.callbacks.onToggleSnowlineMask(maskCb.checked));
 
+    const slider = this.container.querySelector<HTMLInputElement>('#layer-opacity')!;
+    attachTouchSlider(this.container.querySelector<HTMLElement>('#layer-opacity-hit')!, slider, { scrolls: true });
+    slider.addEventListener('input', () => {
+      this.opacity = Number(slider.value) / 100;
+      this.container.querySelector('#layer-opacity-val')!.textContent = `${slider.value}%`;
+      this.callbacks.onChangeOpacity(this.opacity);
+    });
+
     for (const id of ids) {
       const cb = this.container.querySelector<HTMLInputElement>(`#layer-toggle-${id}`);
       cb?.addEventListener('change', () => {
@@ -299,19 +310,6 @@ export class LayerCard {
         this.layers![id].visible = visible;
         this.update();
         afterPaint(() => this.callbacks.onToggleLayer(id, visible));
-      });
-
-      const slider = this.container.querySelector<HTMLInputElement>(`#layer-opacity-${id}`);
-      const hitArea = this.container.querySelector<HTMLElement>(`#layer-opacity-hit-${id}`);
-      if (slider && hitArea) attachTouchSlider(hitArea, slider, { scrolls: true });
-      slider?.addEventListener('input', () => {
-        const val = Number(slider.value);
-        const valEl = this.container.querySelector<HTMLElement>(`#layer-opacity-val-${id}`);
-        if (valEl) valEl.textContent = `${val}%`;
-        if (this.layers?.[id]) {
-          this.layers[id].opacity = val / 100;
-        }
-        this.callbacks.onChangeOpacity(id, val / 100);
       });
     }
   }

@@ -177,61 +177,53 @@ function bootstrap(): void {
     urlState.layers ?? (season === 'winter' ? ['avalanche-detail'] : ['cloud']);
   const initialLayerSet = new Set<LayerId>(defaultInitialLayers);
 
+  /** Shared by every overlay. */
+  let overlayOpacity = 0.7;
   const layers: Record<LayerId, LayerState> = {
     sun: {
       visible: initialLayerSet.has('sun'),
-      opacity: 0.8,
       status: 'live',
       detail: 'Clear sky',
     },
-    cloud: { visible: initialLayerSet.has('cloud'), opacity: 0.65, status: 'idle' },
-    wind: { visible: initialLayerSet.has('wind'), opacity: 0.72, status: 'idle' },
-    temp: { visible: initialLayerSet.has('temp'), opacity: 0.72, status: 'idle' },
-    precip: { visible: initialLayerSet.has('precip'), opacity: 0.72, status: 'idle' },
+    cloud: { visible: initialLayerSet.has('cloud'), status: 'idle' },
+    wind: { visible: initialLayerSet.has('wind'), status: 'idle' },
+    temp: { visible: initialLayerSet.has('temp'), status: 'idle' },
+    precip: { visible: initialLayerSet.has('precip'), status: 'idle' },
     'avalanche-detail': {
       visible: season === 'winter' && initialLayerSet.has('avalanche-detail'),
-      opacity: 0.72,
       status: 'idle',
     },
     'avalanche-official': {
       visible: season === 'winter' && initialLayerSet.has('avalanche-official'),
-      opacity: 0.62,
       status: 'idle',
     },
     slope: {
       visible: season === 'winter' && initialLayerSet.has('slope'),
-      opacity: 0.58,
       status: 'idle',
     },
     'snow-height': {
       visible: season === 'winter' && initialLayerSet.has('snow-height'),
-      opacity: 0.6,
       status: 'idle',
     },
     'snow-quality': {
       visible: season === 'winter' && initialLayerSet.has('snow-quality'),
-      opacity: 0.62,
       status: 'idle',
     },
     'new-snow-24': {
       visible: season === 'winter' && initialLayerSet.has('new-snow-24'),
-      opacity: 0.75,
       status: 'idle',
     },
     'satellite-snow': {
       visible: initialLayerSet.has('satellite-snow'),
-      opacity: 0.65,
       status: 'loading',
     },
     zones: {
       visible: initialLayerSet.has('zones'),
-      opacity: 0.6,
       status: 'loading',
       detail: 'May have gaps',
     },
     'new-snow-72': {
       visible: season === 'winter' && initialLayerSet.has('new-snow-72'),
-      opacity: 0.75,
       status: 'idle',
     },
   };
@@ -1292,16 +1284,15 @@ function bootstrap(): void {
 
   const syncScale = () => mapEl.parentElement!.classList.toggle('show-scale', settings.showScale);
   syncScale();
-  const changedOpacities = new Set<LayerId>();
-  const opacityPacer = new ResultPacer(() => {
-    for (const id of changedOpacities) mapController.setLayerOpacity(id, layers[id].opacity);
-    changedOpacities.clear();
-  });
+  const applyOverlayOpacity = () => {
+    for (const id of Object.keys(layers) as LayerId[]) mapController.setLayerOpacity(id, overlayOpacity);
+  };
+  const opacityPacer = new ResultPacer(applyOverlayOpacity);
   const timePacer = new ResultPacer(renderMovingLayers);
   const syncContinuous = () =>
     bottomBar.setContinuous(layers.sun.visible || layers.cloud.visible || visibleSurfaceLayers().length > 0);
 
-  const layerCard = new LayerCard(layerCardMount, settings.showScale, {
+  const layerCard = new LayerCard(layerCardMount, settings.showScale, overlayOpacity, {
     onToggleLocation: (visible) => {
       if (visible) void userLocation.locate().catch(() => undefined);
       else userLocation.switchOff();
@@ -1380,9 +1371,8 @@ function bootstrap(): void {
       syncLegends();
       persistUrl();
     },
-    onChangeOpacity: (id, opacity) => {
-      layers[id].opacity = opacity;
-      changedOpacities.add(id);
+    onChangeOpacity: (opacity) => {
+      overlayOpacity = opacity;
       opacityPacer.request();
     },
     onToggleSnowlineMask: (enabled) => {
@@ -1850,8 +1840,8 @@ function bootstrap(): void {
 
   for (const id of Object.keys(layers) as LayerId[]) {
     mapController.setLayerVisibility(id, layers[id].visible, settings.windArrows);
-    mapController.setLayerOpacity(id, layers[id].opacity);
   }
+  applyOverlayOpacity();
   syncLegends();
 
   void initNativePlatform().then(() => {

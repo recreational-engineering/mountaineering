@@ -483,6 +483,10 @@
   color: var(--ink-muted);
 }
 
+.slider-row .layer-item-label {
+  flex: none;
+}
+
 /* The area that moves a slider, larger than what is drawn */
 .slider-hit {
   display: flex;
@@ -580,12 +584,8 @@ input[type='range']::-moz-range-thumb {
 
   .slider-hit.in-panel {
     height: 44px;
-    margin-bottom: -10px;
   }
 
-  .slider-row:has(.in-panel) .mono {
-    margin-bottom: -10px;
-  }
 }
 
 /* Switch */

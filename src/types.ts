@@ -39,7 +39,6 @@ export type LayerStatus = 'idle' | 'loading' | 'live' | 'partial' | 'cached' | '
 
 export interface LayerState {
   visible: boolean;
-  opacity: number;
   status: LayerStatus;
   detail?: string;
 }

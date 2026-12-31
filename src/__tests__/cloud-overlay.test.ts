@@ -62,7 +62,7 @@ describe('ground overlay', () => {
   });
 
   it('stands out from green forest and meadow on satellite images at the default opacity', () => {
-    const opacity = 0.65;
+    const opacity = 0.7;
     for (const ground of [
       [38, 56, 32], // conifer forest
       [84, 108, 58], // meadow
