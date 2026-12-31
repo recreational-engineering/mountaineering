@@ -178,6 +178,14 @@ function changed(a: PNG, b: PNG): number {
   return n / (a.data.length / 4);
 }
 
+/** A slow computer draws the places some seconds after the map, and only then a tap can find them. */
+async function tapUntil(x: number, y: number, name: string): Promise<void> {
+  await expect(async () => {
+    await page.mouse.click(x, y);
+    await expect(page.locator('#point-inspector')).toContainText(name, { timeout: 1500 });
+  }).toPass({ timeout: 30_000 });
+}
+
 async function toggle(id: string): Promise<void> {
   await page.locator('#layer-card-toggle').click();
   const box = page.locator(`#layer-toggle-${id}`);
@@ -263,10 +271,8 @@ test('shows the day at the pin, and keeps the pin and the view when opened again
 test('shows a hut and the closed area around it without internet', async () => {
   await open(14, 'zones');
   const { width, height } = page.viewportSize()!;
-  await page.waitForTimeout(2500);
-  await page.mouse.click(width / 2, height / 2);
   const card = page.locator('#point-inspector');
-  await expect(card).toContainText('Testhütte');
+  await tapUntil(width / 2, height / 2, 'Testhütte');
   await expect(page.locator('#inspector-zone-badge')).toHaveText('Closed');
   await page.locator('#inspector-expand-btn').click();
   await expect(page.locator('#inspector-hut')).toContainText(/Jun-Oct.*8 beds/s);
@@ -290,9 +296,7 @@ test('shows a weather station beside the forecast without internet, only when sw
     await page.locator('#settings-close-btn').click();
   };
   await setStations(true);
-  await page.waitForTimeout(2000);
-  await page.mouse.click(atStation.x, atStation.y);
-  await expect(page.locator('#point-inspector')).toContainText('Teststation');
+  await tapUntil(atStation.x, atStation.y, 'Teststation');
   await page.locator('#inspector-expand-btn').click();
   await expect(page.locator('#inspector-station')).toContainText(/123 cm\s*\d+ cm.*\+7 cm.*31 km\/h W\s*\d+ km\/h/s);
   await setStations(false);
