@@ -59,6 +59,7 @@ export interface TourConditions {
   carrySkisM: number;
   /** Mean where there is snow, 0 without any. */
   snowQuality: number;
+  /** NaN where it snowed before the forecast starts, and nobody knows how much. */
   newSnowCm: number;
   warning: 'wind_loading' | 'rain_on_snow' | 'wet_snow' | 'fresh_snow' | null;
 }
@@ -215,7 +216,8 @@ function avalancheFactors(c: TourConditions, a: ExposureOnTour): Factor[] {
   else if (a.level === 4) caps.push(a.hasSteep ? cap.level4Steep : cap.level4);
   const level = a.hasBulletin ? `Level ${a.officialLevel}` : 'No bulletin';
   const heavy = c.newSnowCm >= RULES.snow.newSnowCm;
-  const isWarned = heavy || c.warning !== null;
+  const isSnowUnknown = Number.isNaN(c.newSnowCm);
+  const isWarned = heavy || isSnowUnknown || c.warning !== null;
   return [
     {
       weight: RULES.weight.avalanche,
@@ -228,7 +230,7 @@ function avalancheFactors(c: TourConditions, a: ExposureOnTour): Factor[] {
       weight: 0,
       quality: 1,
       cap: isWarned ? cap.newSnowOrWarning : 100,
-      text: heavy ? `${whole(c.newSnowCm)} cm new snow` : c.warning && WARNING_TEXT[c.warning],
+      text: heavy ? `${whole(c.newSnowCm)} cm new snow` : c.warning ? WARNING_TEXT[c.warning] : isSnowUnknown ? 'New snow, amount not known' : null,
     },
   ];
 }
@@ -367,14 +369,8 @@ function isForecastKnown(c: TourConditions): boolean {
   return needed.every((v) => !Number.isNaN(v));
 }
 
-interface Evaluated extends RankedTour {
-  /** Orders the tours without a bulletin. */
-  exposure: number;
-}
-
-const byRank = (a: Evaluated, b: Evaluated) =>
+const byRank = (a: RankedTour, b: RankedTour) =>
   GROUPS[a.evaluation.group] - GROUPS[b.evaluation.group] ||
-  (a.evaluation.group === 'No bulletin' ? a.exposure - b.exposure : 0) ||
   b.evaluation.score - a.evaluation.score ||
   a.tour.name.localeCompare(b.tour.name);
 
@@ -489,8 +485,8 @@ export class TourRanker {
     // A forecast that is there already does not wait for the look after a newer one
     if (files.finestLevel(date) === null) await refreshed;
 
-    const done: Evaluated[] = [];
-    const sorted = () => [...done].sort(byRank).map(({ tour, evaluation }) => ({ tour, evaluation }));
+    const done: RankedTour[] = [];
+    const sorted = () => [...done].sort(byRank);
     let next = 0;
     let updatedAt = performance.now();
     const work = async () => {
@@ -506,13 +502,17 @@ export class TourRanker {
         }
       }
     };
-    await Promise.all(Array.from({ length: PARALLEL }, work));
+    // Nothing loads any more once this has ended, also after an abort
+    const ended = await Promise.allSettled(Array.from({ length: PARALLEL }, work));
+    check();
+    const failed = ended.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
     return sorted();
   }
 
-  private async evaluate({ tour, driveMinutes }: TourDayInput, date: string, season: SeasonMode): Promise<Evaluated> {
+  private async evaluate({ tour, driveMinutes }: TourDayInput, date: string, season: SeasonMode): Promise<RankedTour> {
     if (tour.waypoints.length < 2) {
-      return { tour, exposure: 0, evaluation: evaluationOf(tour, 'No forecast', 0, null) };
+      return { tour, evaluation: evaluationOf(tour, 'No forecast', 0, null) };
     }
     const { files, surface, dem, avalanche } = this.deps;
     const isSki = isSkiTour(tour, season);
@@ -546,7 +546,7 @@ export class TourRanker {
       if (!best || rated.score > best.score) best = { ...rated, startHour, conditions };
     }
     // Without terrain nobody knows how steep it is
-    const isMissing = !best || (withAvalanche && !terrain.hasSlopes);
+    const isMissing = !best || !terrain.hasHeights || (withAvalanche && !terrain.hasSlopes);
     const group: TourGroup = isTooLong
       ? 'Too long today'
       : isMissing
@@ -561,7 +561,6 @@ export class TourRanker {
     };
     return {
       tour,
-      exposure: best?.conditions.avalanche?.exposure ?? 0,
       evaluation: evaluationOf(tour, group, schedule.totalMin, rated || null),
     };
   }

@@ -143,9 +143,13 @@ export async function loadTourWeather(
     };
     if (!withNewSnow) return { ...s, warnings: [] };
     const earlier = finestBefore === null ? null : read('snow', place, before);
+    // Today has no day before in the files. The snow quality then still tells of a fresh fall.
+    const isEarlierKnown = earlier !== null && !Number.isNaN(earlier[23]);
+    const isUnknown = !isEarlierKnown && s.quality[0] >= RULES.snow.freshQuality;
     const cm = (v: number) => (v > 0 ? v * SNOW_CM_PER_MM : 0);
     for (let h = 0; h < DAY_STEPS; h++) {
       for (let k2 = h - 23; k2 <= h; k2++) s.newSnowCm[h] += k2 >= 0 ? cm(s.snowMmh[k2]) : cm(earlier?.[k2 + 24] ?? 0);
+      if (isUnknown) s.newSnowCm[h] = NaN;
     }
     const from = windFrom(place);
     return { ...s, warnings: Array.from({ length: DAY_STEPS }, (_, h) => warningAt(s, from(h), h, terrain, k)) };

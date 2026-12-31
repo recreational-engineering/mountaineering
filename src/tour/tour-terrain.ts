@@ -59,6 +59,8 @@ export interface TourTerrain {
   stations: number[];
   stationOf: Uint16Array;
   steep: SteepPlace[];
+  /** False where the height is not known everywhere on the line. */
+  hasHeights: boolean;
   /** False where terrain is missing, so that nothing can be said about slopes. */
   hasSlopes: boolean;
   /** False while tiles are missing that may still arrive. */
@@ -252,11 +254,13 @@ export async function analyseTourTerrain(
   const patch = new DemPatch(tiles.filter((t) => t !== null), z);
   await pacer.rest();
 
+  let hasHeights = true;
   if (!hasOwnHeights) {
     for (let i = 0; i < n; i++) {
       const { gx, gy } = patch.pixel(lng[i], lat[i]);
       const height = patch.height(gx, gy);
-      if (!Number.isNaN(height)) elevation[i] = height;
+      if (Number.isNaN(height)) hasHeights = false;
+      else elevation[i] = height;
     }
   }
 
@@ -301,8 +305,9 @@ export async function analyseTourTerrain(
     stations,
     stationOf,
     steep,
+    hasHeights,
     hasSlopes,
-    isComplete: hasSlopes === withSlopes && !tiles.includes(null),
+    isComplete: hasHeights && hasSlopes === withSlopes && !tiles.includes(null),
     topRelief: relief.some(Number.isNaN) ? null : { size: 1, halo: 1, metersPerPixel: d * top.metersPerPixel, elevations: relief },
   };
 }

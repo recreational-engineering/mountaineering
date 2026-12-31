@@ -1,4 +1,4 @@
-import type { RoutePlan, SavedTour, SeasonMode, TourAttribute, TourGoal, TourWaypoint } from '../types';
+import type { RoutePlan, SavedTour, SeasonMode, TourAttribute, TourGoal, TourWay, TourWaypoint } from '../types';
 import { computeTourStats } from './planner';
 import type { TrailConnection, TrailNetwork } from './trail-network';
 
@@ -53,6 +53,9 @@ export class TourBuilder {
   taps: Place[] = [];
   private legs: TrailConnection[] = [];
   private seq = 0;
+  private startSeq = 0;
+  /** The search for routes to the goal. */
+  private finding = Promise.resolve();
   private queue = Promise.resolve();
 
   constructor(private readonly deps: TourBuilderDeps) {}
@@ -95,7 +98,34 @@ export class TourBuilder {
     return toWaypoints(this.line);
   }
 
-  async setGoal(goal: TourGoal): Promise<void> {
+  /** What the tapped line leads over. */
+  get way(): TourWay {
+    const { legs } = this;
+    const distanceM = legs.reduce((sum, l) => sum + l.distanceM, 0);
+    return {
+      hasFerrata: legs.some((l) => l.hasFerrata),
+      hasGlacier: legs.some((l) => l.hasGlacier),
+      offTrailM: legs.reduce((sum, l) => sum + l.offTrailM, 0),
+      skiShare: legs.reduce((sum, l) => sum + l.skiShare * l.distanceM, 0) / Math.max(1, distanceM),
+    };
+  }
+
+  /** True while the last tapped points are not on the line yet. */
+  get isConnecting(): boolean {
+    return this.mode === 'tap' && this.legs.length < this.taps.length - 1;
+  }
+
+  /** `find` may put a better known goal in its place. */
+  setGoal(goal: TourGoal, find?: () => Promise<TourGoal | null>): Promise<void> {
+    return (this.finding = this.findRoutes(goal, find));
+  }
+
+  /** The named goal at a place, or else the place itself. */
+  setGoalNear(place: TourGoal): Promise<void> {
+    return this.setGoal(place, () => this.deps.network.goalNear(place.lng, place.lat));
+  }
+
+  private async findRoutes(goal: TourGoal, find?: () => Promise<TourGoal | null>): Promise<void> {
     if (this.mode !== 'goal') this.reset();
     this.mode = 'goal';
     const seq = ++this.seq;
@@ -104,6 +134,14 @@ export class TourBuilder {
     this.chosen = 0;
     this.note = 'Finding routes…';
     this.deps.onChange();
+    if (find) {
+      const found = await find().catch(() => null);
+      if (seq !== this.seq) return;
+      if (found) {
+        this.goal = goal = found;
+        this.deps.onChange();
+      }
+    }
     try {
       const { season, driveMinutes } = this.deps;
       await this.deps.drivesReady();
@@ -132,19 +170,26 @@ export class TourBuilder {
     if (this.mode === 'tap') return this.addPoint({ lng, lat });
     if (this.mode !== 'goal') return;
     if (!this.goal) {
-      const seq = ++this.seq;
-      const goal = await this.deps.network.goalNear(lng, lat, GOAL_TAP_M).catch(() => null);
-      const elevationM = goal ? 0 : ((await this.deps.elevationAt(lng, lat)) ?? 0);
-      if (seq !== this.seq) return;
-      return this.setGoal(goal ?? { name: `Point ${Math.round(elevationM)} m`, kind: 'point', lng, lat, elevationM });
+      const point: TourGoal = { name: 'Point', kind: 'point', lng, lat, elevationM: 0 };
+      return this.setGoal(point, async () => {
+        const goal = await this.deps.network.goalNear(lng, lat, GOAL_TAP_M).catch(() => null);
+        if (goal) return goal;
+        const elevationM = (await this.deps.elevationAt(lng, lat)) ?? 0;
+        return { ...point, name: `Point ${Math.round(elevationM)} m`, elevationM };
+      });
     }
-    const seq = ++this.seq;
+    // The routes on their way are kept, and the start tapped last joins them
+    const { seq } = this;
+    const startSeq = ++this.startSeq;
+    const isWanted = () => seq === this.seq && startSeq === this.startSeq;
+    await this.finding;
+    if (!isWanted()) return;
     this.note = 'Finding a route…';
     this.deps.onChange();
     const plan = await this.deps.network
       .routeFrom({ lng, lat }, this.goal, { season: this.deps.season() })
       .catch(() => null);
-    if (seq !== this.seq) return;
+    if (!isWanted()) return;
     this.note = plan ? '' : 'No trail from there to the goal.';
     if (plan) {
       this.options = [this.optionOf(plan), ...this.options];
@@ -199,9 +244,9 @@ export class TourBuilder {
   /** The tour to save, or null while there is no line. */
   build(name = '', attributes: TourAttribute[] = []): SavedTour | null {
     const { waypoints } = this;
-    if (waypoints.length < 2) return null;
+    if (waypoints.length < 2 || this.isConnecting) return null;
     const base = { id: `tour-${Date.now()}`, waypoints, createdAt: Date.now() };
-    if (this.mode === 'tap') return { ...base, name, attributes };
+    if (this.mode === 'tap') return { ...base, name, attributes, way: this.way };
     const { line, distanceM, ascentM, descentM, ...route } = this.options[this.chosen].plan;
     return {
       ...base,

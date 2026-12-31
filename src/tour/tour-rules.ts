@@ -52,7 +52,8 @@ export const RULES = {
     tooLong: 39,
   },
   thunder: { share: 0.3, rainMmh: 0.2, dryFromHour: 12 },
-  snow: { carryBelowCm: 20, skiFromCm: 30, newSnowCm: 30 },
+  /** A snow quality from `freshQuality` on means a fall in the last 12 hours, or a big one in the last 24. */
+  snow: { carryBelowCm: 20, skiFromCm: 30, newSnowCm: 30, freshQuality: 85 },
 
   avalanche: {
     steepDeg: 30,

@@ -282,6 +282,28 @@ describe('Ranking of tours for a day', () => {
     expect(e.window!.endHour).toBeLessThanOrEqual(sunHours(DATE, LNG, LAT).set - 2);
   });
 
+  it('does not rate a line whose heights nobody knows', async () => {
+    const w = world({ weather: GOOD_SUMMER });
+    w.deps.dem.getTile.mockRejectedValue(new Error('offline'));
+    const tour = tourUp('flat', flat, 1500, ['hike']);
+    tour.waypoints.forEach((p) => (p.elevation = 0));
+    const [{ evaluation }] = await w.ranker.rank([{ tour, driveMinutes: 60 }], SUMMER_DATE, 'summer');
+    expect(evaluation.group).toBe('No forecast');
+  });
+
+  it('says so when it snowed before the forecast starts, and rates it like much new snow', async () => {
+    const w = world({ ground: flat, weather: { ...GOOD_WINTER, 'snow-quality': 95 } });
+    const known = (await w.ranker.rank([{ tour: tourUp('flat', flat), driveMinutes: 60 }], DATE, 'winter'))[0].evaluation;
+    expect(known.score).toBeGreaterThan(70);
+    const today = world({ ground: flat, weather: { ...GOOD_WINTER, 'snow-quality': 95 } });
+    const files = { ...today.deps.files, finestLevel: (date: string) => (date < DATE ? null : 7) };
+    const ranker = new TourRanker({ ...today.deps, files });
+    const e = (await ranker.rank([{ tour: tourUp('flat', flat), driveMinutes: 60 }], DATE, 'winter'))[0].evaluation;
+    expect(e.score).toBeLessThanOrEqual(59);
+    expect(texts(e)).toContain('New snow, amount not known');
+    expect(e.metrics.newSnow24hCm).toBeUndefined();
+  });
+
   it('puts a steep tour far below a gentle one at danger level 3', async () => {
     const a = await rankOne({ ground: flat, level: 3 }, tourUp('flat', flat, 1000));
     const b = await rankOne({ ground: steep, level: 3 }, tourUp('steep', steep, 1000));

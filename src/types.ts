@@ -315,19 +315,23 @@ export interface TourStart {
 }
 
 /** What the trail network knows about a route that it found. */
-export interface TourRoute {
-  start: TourStart;
-  goal: TourGoal;
-  /** The same way back. False for loops, which already end at the start, and for one-way routes. */
-  isOutAndBack: boolean;
-  /** Highest grade on the SAC hiking scale, 1 to 6, or 0 where no part has a grade. */
-  sacGrade: number;
+/** What a route leads over. */
+export interface TourWay {
   hasFerrata: boolean;
   hasGlacier: boolean;
   /** Metres that follow no mapped trail. */
   offTrailM: number;
   /** Share of the route on mapped ski tour lines, pistes and roads, 0 to 1. */
   skiShare: number;
+}
+
+export interface TourRoute extends TourWay {
+  start: TourStart;
+  goal: TourGoal;
+  /** The same way back. False for loops, which already end at the start, and for one-way routes. */
+  isOutAndBack: boolean;
+  /** Highest grade on the SAC hiking scale, 1 to 6, or 0 where no part has a grade. */
+  sacGrade: number;
 }
 
 export interface RoutePlan extends TourRoute {
@@ -355,6 +359,8 @@ export interface SavedTour {
   isSeed?: boolean;
   /** Missing on tours that were drawn freely or imported. */
   route?: TourRoute;
+  /** Of tours that were tapped along the trails. */
+  way?: TourWay;
 }
 
 /** Tours of a later group are always listed below those of an earlier one. */

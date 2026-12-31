@@ -47,6 +47,7 @@ import {
   loadSavedTours,
   loadSettings,
   saveSettings,
+  saveTours,
   upsertTour,
 } from './data/storage';
 import { ForecastFiles } from './data/forecast-files';
@@ -74,6 +75,7 @@ import { searchGoals } from './data/goal-search';
 import { searchHomePlaces } from './data/home-search';
 import { DriveTimes } from './tour/drive-time';
 import { filterToursByAttributes, TourRanker, type RankedTour } from './tour/ranking';
+import { isSkiTour } from './tour/planner';
 import { TourBuilder } from './tour/tour-builder';
 import { TrailNetwork } from './tour/trail-network';
 import type {
@@ -91,6 +93,7 @@ import type {
   SeasonMode,
   TourAttribute,
   TourProfilePoint,
+  TourGoal,
   TourWaypoint,
   WeatherGrid,
   WeatherLayerId,
@@ -769,34 +772,47 @@ function bootstrap(): void {
 
   const rankingKey = () => `${selectedDate}/${season}`;
   let rankingRun: AbortController | null = null;
+  /** What the last run was for. */
+  let rankingFor = '';
+  /** Ends when no run loads anything any more. */
+  let rankingDone: Promise<unknown> = Promise.resolve();
+  let rankingPaused = false;
 
   /** Rates all saved tours for the selected day. Results that are still valid come from memory. */
   const rankTours = async () => {
-    if (mode !== 'tour' || videoExporting) return;
+    if (mode !== 'tour' || videoExporting || rankingPaused) return;
     rankingRun?.abort();
     const run = (rankingRun = new AbortController());
+    const key = (rankingFor = rankingKey());
+    const date = selectedDate;
     renderTourPanel();
     // Rated once the bulletins of that day are there. Their loading calls this again.
     const bulletins = layers['avalanche-official'];
-    if (season === 'winter' && bulletins.status !== 'error') {
+    const needsBulletin = season === 'winter' || savedTours.some((t) => isSkiTour(t, season));
+    if (needsBulletin && bulletins.status !== 'error') {
       if (bulletins.status !== 'loading' && loadedAvalancheDate !== selectedDate) void ensureAvalancheLoaded();
       if (bulletins.status === 'loading') return;
     }
     await drivesReady();
     if (run.signal.aborted) return;
     renderTourPanel();
-    const key = rankingKey();
     const show = (tours: RankedTour[]) => {
       if (run.signal.aborted) return;
       ranking = { key, tours };
       renderTourPanel();
     };
     const inputs = savedTours.map((tour) => ({ tour, driveMinutes: driveToTour(tour) }));
+    const forecast = forecastFiles.getCreatedAt();
+    const ranked = tourRanker.rank(inputs, date, season, run.signal, (tours) => {
+      // An older order is better than one that jumps
+      if (ranking.key !== key) show(tours);
+    });
+    rankingDone = Promise.allSettled([rankingDone, ranked]);
     try {
-      show(await tourRanker.rank(inputs, selectedDate, season, run.signal, (tours) => {
-        // An older order is better than one that jumps
-        if (ranking.key !== key) show(tours);
-      }));
+      show(await ranked);
+      // The look after a newer forecast may have ended only now
+      await forecastFiles.refresh();
+      if (!run.signal.aborted && forecastFiles.getCreatedAt() !== forecast) void rankTours();
     } catch (err) {
       if (!run.signal.aborted) console.warn('[tours] ranking failed:', err);
     }
@@ -885,6 +901,7 @@ function bootstrap(): void {
   const addTour = (tour: SavedTour) => {
     savedTours = upsertTour(tour, savedTours);
     void selectTour(tour);
+    if (!saveTours(savedTours)) tourOfflineStatusMsg = 'Storage is full. This tour is lost after a reload.';
     void rankTours();
   };
 
@@ -1029,7 +1046,7 @@ function bootstrap(): void {
       setPinTime(lastInspection);
       void refreshInspectionSlabs(lastInspection);
     }
-    if (ranking.key !== rankingKey()) void rankTours();
+    if (rankingFor !== rankingKey()) void rankTours();
     persistUrl();
   };
 
@@ -1278,14 +1295,13 @@ function bootstrap(): void {
       inspectorCard.render(inspection, season);
     },
     isFavorited: (lng, lat) => isFavorite(lat, lng, favorites),
-    onPlanTour: async ({ dem, placeName, category }) => {
-      const found = await trailNetwork.goalNear(dem.lng, dem.lat).catch(() => null);
+    onPlanTour: ({ dem, placeName, category }) => {
       const elevationM = Math.round(dem.elevation);
       const kind = category === 'peak' || category === 'hut' ? category : 'point';
-      const goal = found ?? { name: placeName ?? `Point ${elevationM} m`, kind, lng: dem.lng, lat: dem.lat, elevationM };
+      const goal: TourGoal = { name: placeName ?? `Point ${elevationM} m`, kind, lng: dem.lng, lat: dem.lat, elevationM };
       clearPin();
       enterTourMode();
-      void tourBuilder.setGoal(goal);
+      void tourBuilder.setGoalNear(goal);
     },
     onPickHour: (hour) => bottomBar.goToHour(hour),
     onShare: ({ placeName }) => shareLink(placeName ?? 'Mountaineering', `https://${APP_ADDRESS}/${buildHash(getLinkState())}`),
@@ -1621,6 +1637,11 @@ function bootstrap(): void {
         throw new Error('The cloud forecast could not be loaded. Please try again while online.');
       }
       signal.throwIfAborted();
+      // A ranking loads forecast files, which the video would take for an update
+      rankingPaused = true;
+      rankingRun?.abort();
+      rankingFor = '';
+      await rankingDone;
       videoGrids = currentGrids();
       // Ends a slider movement that is still going on
       bottomBar.settle();
@@ -1642,6 +1663,7 @@ function bootstrap(): void {
         });
       } finally {
         videoExporting = false;
+        rankingPaused = false;
         mapController.setOverlaysMoving(false);
         // A long video pushes the prepared hours of the selected day out of memory
         preparedClouds.date = '';

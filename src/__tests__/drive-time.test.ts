@@ -111,7 +111,9 @@ describe('drive times', () => {
     drives.setHome(MUNICH);
     const old = drives.prepare(SUMMER);
     const latest = drives.prepare(WINTER);
-    await Promise.all([old, latest]);
+    await old;
+    expect(drives.ready, 'the older call waits for the latest').toBe(true);
+    await latest;
     const pass = reference.closedPasses[0];
     expect(drives.minutes(pass.lng, pass.lat)).toBeNull();
   });

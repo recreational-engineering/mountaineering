@@ -31,12 +31,15 @@ function safeGetItem(key: string): string | null {
   }
 }
 
-function safeSetItem(key: string, value: string): void {
-  if (typeof localStorage === 'undefined') return;
+/** Whether it was stored. */
+function safeSetItem(key: string, value: string): boolean {
+  if (typeof localStorage === 'undefined') return false;
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch {
-    // Ignore storage quota / private mode errors
+    // Storage is full, or private mode
+    return false;
   }
 }
 
@@ -219,8 +222,9 @@ export function loadSavedTours(): SavedTour[] {
   return createSeedTours();
 }
 
-export function saveTours(tours: SavedTour[]): void {
-  safeSetItem(TOURS_STORAGE_KEY, JSON.stringify(tours));
+/** False when the browser has no room for them. */
+export function saveTours(tours: SavedTour[]): boolean {
+  return safeSetItem(TOURS_STORAGE_KEY, JSON.stringify(tours));
 }
 
 export function upsertTour(
@@ -233,7 +237,7 @@ export function upsertTour(
     // Built again for an export, because storage in the browser is small
     gpxXml:
       tour.gpxXml ??
-      (!tour.route && tour.waypoints.length > 0
+      (!tour.route && !tour.way && tour.waypoints.length > 0
         ? exportTourToGpx(tour.waypoints, tour.name)
         : undefined),
   };

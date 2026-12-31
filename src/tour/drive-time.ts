@@ -330,6 +330,7 @@ export class DriveTimes {
   private seconds: Int32Array | null = null;
   private readonly cache = new Map<string, Promise<Int32Array>>();
   private request = 0;
+  private latest: Promise<void> | null = null;
 
   constructor(private readonly load: () => Promise<ArrayBuffer> = fetchRoads) {}
 
@@ -349,8 +350,21 @@ export class DriveTimes {
   /**
    * Finds the drive times for a day (YYYY-MM-DD), which decides on passes with a winter closure.
    * Rejects when the road data cannot be loaded. The next call then tries again.
+   * An earlier call that is still open waits for the latest one.
    */
   async prepare(date: string): Promise<void> {
+    let run = (this.latest = this.find(date));
+    for (;;) {
+      const isLatest = () => run === this.latest;
+      await run.catch((err: unknown) => {
+        if (isLatest()) throw err;
+      });
+      if (isLatest()) return;
+      run = this.latest;
+    }
+  }
+
+  private async find(date: string): Promise<void> {
     const home = this.home;
     if (!home) return;
     const request = ++this.request;

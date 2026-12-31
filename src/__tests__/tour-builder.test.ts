@@ -84,10 +84,37 @@ describe('Adding a tour without a GPX file', () => {
     expect(long).toBeGreaterThan(20);
     b.undo();
     expect(b.line.length).toBeLessThan(long);
-    await b.backToStart();
+    const closing = b.backToStart();
+    expect(b.isConnecting).toBe(true);
+    expect(b.build('Loop', ['hike']), 'without its last part').toBeNull();
+    await closing;
+    expect(b.isConnecting).toBe(false);
     const [first, last] = [b.line[0], b.line.at(-1)!];
     expect(Math.hypot(first[0] - last[0], first[1] - last[1])).toBeLessThan(0.001);
-    expect(b.build('Loop', ['hike'])!.route).toBeUndefined();
+    const tour = b.build('Loop', ['hike'])!;
+    expect(tour.route).toBeUndefined();
+    expect(tour.way).toMatchObject({ hasFerrata: false, hasGlacier: false });
+    expect(tour.way!.offTrailM).toBeLessThan(100);
+  });
+
+  it('keeps the routes on their way when a start is tapped early', async () => {
+    const b = builder('summer');
+    const [hut] = await searchGoals('Watzmannhaus');
+    const search = b.setGoal(hut);
+    const tap = b.tapMap(hut.lng + 0.01, hut.lat);
+    await Promise.all([search, tap]);
+    expect(b.options.length).toBeGreaterThan(1);
+  });
+
+  it('shows a goal from a pin at once and then names it', async () => {
+    const b = builder('summer');
+    const [hut] = await searchGoals('Watzmannhaus');
+    const done = b.setGoalNear({ ...hut, name: 'Point', kind: 'point' });
+    expect(b.goal?.name).toBe('Point');
+    expect(b.note).not.toBe('');
+    await done;
+    expect(b.goal?.name).toBe('Watzmannhaus');
+    expect(b.build()?.name).toBe('Watzmannhaus');
   });
 
   it('drops the results of a goal that is no longer wanted', async () => {

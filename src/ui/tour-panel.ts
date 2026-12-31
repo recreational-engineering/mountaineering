@@ -16,6 +16,7 @@ import type {
   TourGroup,
   TourProfilePoint,
   TourScore,
+  TourWay,
   TourWaypoint,
 } from '../types';
 import { escapeHtml } from '../utils/html';
@@ -131,15 +132,20 @@ function scoreMarkup(evaluation: TourScore | null): string {
     : `<span class="tour-score-badge ${GRADE_CLASS[grade]}" title="${grade}">${score}</span>`;
 }
 
+/** What to know about a way before taking it. */
+function warningMarkup(way: TourWay | undefined, isSki: boolean): string {
+  if (!way) return '';
+  const text = facts(
+    isSki && way.skiShare < 0.5 && 'Summer path, no mapped ski route',
+    way.hasFerrata && 'Via ferrata',
+    way.hasGlacier && 'Glacier',
+    way.offTrailM > 50 && `${Math.round(way.offTrailM / 10) * 10} m without trail`
+  );
+  return text && `<span class="note warn">${escapeHtml(text)}</span>`;
+}
+
 function optionMarkup(option: TourOption, i: number, isChosen: boolean, driveMinutes: number | null, isSki: boolean): string {
   const { plan, minutes } = option;
-  const isMostlySummerPath = isSki && plan.skiShare < 0.5;
-  const warnings = facts(
-    isMostlySummerPath && 'Summer path, no mapped ski route',
-    plan.hasFerrata && 'Via ferrata',
-    plan.hasGlacier && 'Glacier',
-    plan.offTrailM > 50 && `${Math.round(plan.offTrailM / 10) * 10} m without trail`
-  );
   return `
     <button type="button" class="tour-card${isChosen ? ' selected' : ''}" data-option="${i}" aria-pressed="${isChosen}">
       <span class="row">
@@ -154,7 +160,7 @@ function optionMarkup(option: TourOption, i: number, isChosen: boolean, driveMin
           !isSki && plan.sacGrade > 0 && `T${plan.sacGrade}`
         )
       )}</span>
-      ${warnings ? `<span class="note warn">${escapeHtml(warnings)}</span>` : ''}
+      ${warningMarkup(plan, isSki)}
     </button>`;
 }
 
@@ -209,7 +215,8 @@ export class TourPanel {
   }
 
   private tapMarkup(builder: TourBuilder, season: SeasonMode): string {
-    const { taps, note, waypoints } = builder;
+    const { taps, waypoints, isConnecting } = builder;
+    const note = builder.note || (isConnecting ? 'Finding the way…' : '');
     const isSki = season === 'winter';
     if (this.draftAttrs.size === 0) this.draftAttrs.add(isSki ? 'ski' : 'hike');
     const stats = computeTourStats(waypoints, [], { isSki });
@@ -222,7 +229,7 @@ export class TourPanel {
         </div>
         ${
           waypoints.length >= 2
-            ? `<div class="note">${facts(`${stats.totalDistanceKm.toFixed(1)} km`, `+${stats.totalAscentM} m`, formatDrive(stats.estimatedMinutes))}</div>${buildMiniProfileSvg(profile)}`
+            ? `<div class="note">${facts(`${stats.totalDistanceKm.toFixed(1)} km`, `+${stats.totalAscentM} m`, formatDrive(stats.estimatedMinutes))}</div>${warningMarkup(builder.way, isSki)}${buildMiniProfileSvg(profile)}`
             : '<p class="note">Tap points on the map. The line follows the trails.</p>'
         }
         ${note ? `<p class="note warn" role="status">${escapeHtml(note)}</p>` : ''}
@@ -233,7 +240,7 @@ export class TourPanel {
               `<button type="button" class="attr-chip${this.draftAttrs.has(a) ? ' active' : ''}" data-draft-attr="${a}">${a}</button>`
           ).join('')}
         </div>
-        <button type="button" class="btn primary" id="tour-add-btn" ${waypoints.length < 2 ? 'disabled' : ''}>Add to my tours</button>
+        <button type="button" class="btn primary" id="tour-add-btn" ${waypoints.length < 2 || isConnecting ? 'disabled' : ''}>Add to my tours</button>
       </div>`;
   }
 
@@ -307,6 +314,7 @@ export class TourPanel {
             `Max ${stats.maxElevationM} m`,
             formatDrive(evaluation?.durationMin || stats.estimatedMinutes)
           )}</div>
+          ${warningMarkup(tour.route ?? tour.way, isSkiTour(tour, season))}
           ${buildMiniProfileSvg(selectedProfile)}
           ${
             selectedPack
