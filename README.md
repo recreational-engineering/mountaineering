@@ -52,7 +52,9 @@ VITE_BASE_PATH=/mountaineering/ npm run build
 
 `omfiles`, which reads the archive, is licensed under GPL-2.0-only. It runs only in this script and is not part of the app.
 
-The deployment runs every 3 hours and prepares new files. It publishes them only if all overlay checks pass with their raw data, and keeps the last checked forecast if the weather services cannot be reached.
+GitHub has not been starting scheduled runs here, so `.github/workflows/forecast-timer.yml` starts the deployment every 3 hours. It needs a wait timer of 180 minutes on the `forecast-timer` environment in the repository settings.
+
+The deployment prepares new files. It publishes them only if all overlay checks pass with their raw data, and keeps the last checked forecast if the weather services cannot be reached.
 
 GitHub pauses scheduled runs after 60 days without a commit. After 30 quiet days, `scripts/refresh-test-data.sh` therefore commits the latest checked forecast to `main` as new test data.
 
