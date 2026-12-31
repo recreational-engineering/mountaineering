@@ -95,7 +95,6 @@ import { describeTour, encodeTour } from './tour/tour-code';
 import { DEFAULT_TOUR_LIST_STATE, visibleTours, type TourListItem, type TourListState } from './tour/tour-list';
 import { TourListPanel } from './ui/tour-list-panel';
 import { loadHutViews, planFor, similarHuts, tourOfHut } from './tour/similar-huts';
-import { loadNavigation, RouteNavigator, saveNavigation } from './tour/navigation';
 import { loadNavigation, RouteNavigator, saveNavigation, type WalkLog } from './tour/navigation';
 import { TourBuilder } from './tour/tour-builder';
 import { TrailNetwork } from './tour/trail-network';
