@@ -316,6 +316,51 @@ test('adds a tour by its goal and rates it without internet', async () => {
   await expect(card).toContainText(/Drive \d+ min/);
 });
 
+test('plans a route over own points and shows the own place on it without internet', async () => {
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: SPOT.lat, longitude: SPOT.lng, accuracy: 8 });
+  await open(12);
+  const panel = page.locator('#tour-panel');
+  await page.locator('#tool-tour-btn').click();
+  await page.locator('#tour-new-btn').click();
+  await page.locator('#tour-by-tap-btn').click();
+  await page.locator('#draw-locate-btn').click();
+  await expect(panel.locator('.route-points li')).toHaveCount(1);
+  await expect(panel.locator('.route-points')).toContainText('My location');
+  await page.locator('#tour-goal-input').fill('Pfeishütte');
+  await page.locator('#tour-goal-results button').first().click();
+  await expect(panel.locator('.route-points li')).toHaveCount(2);
+  await page.locator('#tour-add-btn').click();
+  await expect(panel.locator('.tour-card.selected')).toContainText('Pfeishütte');
+
+  await page.locator('#tour-navigate-btn').click();
+  await expect(page.locator('#nav-altitude')).toHaveText(/\d+ m/);
+  await expect(page.locator('#nav-distance')).toHaveText(/[1-9]\d*\.\d km/);
+  await expect(page.locator('#nav-arrival')).toHaveText(/\d\d:\d\d/);
+  await expect(page.locator('#nav-section')).toContainText('0%');
+  await expect(page.locator('#nav-stop-btn')).toBeInViewport();
+  const time = await page.locator('#nav-time').textContent();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('navigation.png') });
+
+  await page.locator('#tool-settings-btn').click();
+  await page.locator('#pace-skiUp').evaluate((el: HTMLInputElement) => {
+    el.value = '1000';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page.locator('#pace-skiUp-val')).toHaveText('1000 m/h');
+  await page.locator('#pace-skiUp').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('pace.png') });
+  await page.locator('#tool-tour-btn').click();
+  await expect(page.locator('#nav-time')).not.toHaveText(time!);
+
+  // Phones end apps in the background
+  await open(12);
+  await expect(page.locator('#nav-distance')).toHaveText(/km/);
+  await page.locator('#nav-stop-btn').click();
+  await expect(page.locator('#tour-navigate-btn')).toBeVisible();
+});
+
 test('shows the day at the pin, and keeps the pin and the view when opened again', async () => {
   await open(13, 'temp');
   const { width, height } = page.viewportSize()!;

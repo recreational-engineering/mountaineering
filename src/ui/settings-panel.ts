@@ -6,15 +6,19 @@ import type {
   OfflineDownloadProgress,
   OfflineMapPack,
   OfflineStorageStats,
+  PaceSettings,
   SeasonMode,
 } from '../types';
 import { escapeHtml } from '../utils/html';
 import { PROGRESS_MARKUP, replacePanel, showProgress } from './panel-markup';
 import { afterPaint } from './slider-activity';
+import { attachTouchSlider } from './touch-slider';
+import { DEFAULT_PACE } from '../tour/planner';
 
 export interface SettingsPanelCallbacks {
   onClose: () => void;
   onChangeHome: (home: HomeLocation) => void;
+  onChangePace: (pace: PaceSettings) => void;
   onSearchHome: (query: string) => Promise<HomePlace[]>;
   onChangeSeason: (season: SeasonMode) => void;
   onToggle3D: (enabled: boolean) => void;
@@ -34,6 +38,14 @@ export interface SettingsPanelCallbacks {
 function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+const PACE_ROWS: Array<{ key: keyof PaceSettings; label: string; min: number; max: number; step: number; text: (v: number) => string }> = [
+  { key: 'hikeUp', label: 'Climb', min: 200, max: 1000, step: 25, text: (v) => `${v} m/h` },
+  { key: 'hikeDown', label: 'Descent', min: 300, max: 1500, step: 50, text: (v) => `${v} m/h` },
+  { key: 'skiUp', label: 'Ski climb', min: 200, max: 1000, step: 25, text: (v) => `${v} m/h` },
+  { key: 'flat', label: 'Along the way', min: 2000, max: 7000, step: 250, text: (v) => `${(v / 1000).toFixed(2)} km/h` },
+  { key: 'breakMin', label: 'Break every 2 h', min: 0, max: 45, step: 5, text: (v) => `${v} min` },
+];
 
 export class SettingsPanel {
   private readonly container: HTMLElement;
@@ -109,6 +121,22 @@ export class SettingsPanel {
             </div>
             <input type="search" id="settings-home-input" class="text-input" placeholder="Town or postcode" aria-label="Start of the drive to a tour" autocomplete="off" />
             <ul class="search-results" id="settings-home-results" role="listbox"></ul>
+          </div>
+
+          <div class="panel-section" id="settings-pace">
+            <div class="row">
+              <p class="section-label">Tour time</p>
+              <button type="button" class="btn" id="settings-pace-reset">Reset</button>
+            </div>
+            <p class="note">Estimates too long? Raise the speeds. Too short? Lower them.</p>
+            ${PACE_ROWS.map(
+              ({ key, label, min, max, step, text }) => `
+                <div class="slider-row pace-row">
+                  <label class="layer-item-label" for="pace-${key}">${label}</label>
+                  <div class="slider-hit in-panel"><input type="range" id="pace-${key}" min="${min}" max="${max}" step="${step}" value="${settings.pace[key]}" /></div>
+                  <span class="mono" id="pace-${key}-val">${text(settings.pace[key])}</span>
+                </div>`
+            ).join('')}
           </div>
 
           <div class="panel-section">
@@ -191,11 +219,32 @@ export class SettingsPanel {
       this.builtHtml = html;
       replacePanel(this.container, html);
       this.bind(offlineStats.packs);
+      this.bindPace(settings.pace);
     }
     this.container.querySelector('#settings-offline-total')!.textContent = formatMb(
       offlineStats.totalBytes
     );
     showProgress(this.container, offlineStats.progress);
+  }
+
+  private bindPace(pace: PaceSettings): void {
+    for (const { key, text } of PACE_ROWS) {
+      const input = this.container.querySelector<HTMLInputElement>(`#pace-${key}`)!;
+      attachTouchSlider(input.parentElement!, input, { scrolls: true });
+      input.addEventListener('input', () => {
+        pace = { ...pace, [key]: Number(input.value) };
+        this.container.querySelector(`#pace-${key}-val`)!.textContent = text(pace[key]);
+        this.callbacks.onChangePace(pace);
+      });
+    }
+    this.container.querySelector('#settings-pace-reset')!.addEventListener('click', () => {
+      this.callbacks.onChangePace({ ...DEFAULT_PACE });
+      for (const { key } of PACE_ROWS) {
+        const input = this.container.querySelector<HTMLInputElement>(`#pace-${key}`)!;
+        input.value = String(DEFAULT_PACE[key]);
+        input.dispatchEvent(new Event('input'));
+      }
+    });
   }
 
   showStationsNote(text: string): void {
