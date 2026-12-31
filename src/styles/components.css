@@ -1372,6 +1372,62 @@ button.tour-card {
   display: block;
 }
 
+/* Own place on a tour */
+.nav-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.value-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-active);
+  overflow: hidden;
+}
+
+.value-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--ok);
+}
+
+.route-points {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.route-points li {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.route-points .icon-btn:disabled {
+  opacity: 0.3;
+}
+
+#draw-note:empty {
+  display: none;
+}
+
+.pace-row {
+  font-size: 12.5px;
+}
+
+.pace-row .layer-item-label {
+  width: 96px;
+}
+
+.pace-row .mono {
+  min-width: 74px;
+  color: var(--ink);
+}
+
 /* Map markers */
 .pin-marker {
   width: 30px;

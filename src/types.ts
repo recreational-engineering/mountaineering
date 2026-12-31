@@ -352,6 +352,20 @@ export interface RoutePlan extends TourRoute {
   descentM: number;
 }
 
+/** Speeds behind the time estimate of a tour. */
+export interface PaceSettings {
+  /** Metres of climb per hour on foot. */
+  hikeUp: number;
+  /** Metres of descent per hour on foot. */
+  hikeDown: number;
+  /** Metres of climb per hour on skis. */
+  skiUp: number;
+  /** Metres per hour along the way. */
+  flat: number;
+  /** Minutes of rest after every two hours. */
+  breakMin: number;
+}
+
 export interface HomeLocation {
   name: string;
   lng: number;
@@ -476,6 +490,8 @@ export interface AppSettings {
   showNewSnow: boolean;
   /** Where drives to a tour begin. */
   home: HomeLocation;
+  /** How fast tours are walked. */
+  pace: PaceSettings;
 }
 
 export interface AppUrlState {

@@ -76,6 +76,7 @@ import {
   isDeviceOnline,
   onConnectivityChange,
   shareLink,
+  type GpsPosition,
 } from './platform/ios';
 import { APP_ADDRESS } from './config/brand';
 import { UserLocation } from './platform/user-location';
@@ -84,7 +85,8 @@ import { searchGoals } from './data/goal-search';
 import { searchHomePlaces } from './data/home-search';
 import { DriveTimes } from './tour/drive-time';
 import { filterToursByAttributes, TourRanker, type RankedTour } from './tour/ranking';
-import { isSkiTour } from './tour/planner';
+import { isOutAndBack, isSkiTour, setPace } from './tour/planner';
+import { loadNavigation, RouteNavigator, saveNavigation } from './tour/navigation';
 import { TourBuilder } from './tour/tour-builder';
 import { TrailNetwork } from './tour/trail-network';
 import type {
@@ -157,6 +159,7 @@ function bootstrap(): void {
   void registerOfflineSw(import.meta.env.BASE_URL);
 
   const settings: AppSettings = loadSettings();
+  setPace(settings.pace);
   const urlState = readUrlState();
   if (Object.keys(urlState).length === 0) {
     const { season: lastSeason, layers: lastLayers, ...lastView } = readLastView();
@@ -987,6 +990,11 @@ function bootstrap(): void {
 
     tourPanel.render({
       season,
+      navigation: navigation && {
+        ...navigation,
+        status: navigation.route.status(),
+        hasWayBack: navigation.route.hasWayBack,
+      },
       entries,
       activeFilters: tourFilters,
       selectedTourId,
@@ -1025,7 +1033,66 @@ function bootstrap(): void {
     else mapController.setTourWaypoints(tour.waypoints, tour.waypoints.length > 10 || tour.route ? tourEnds(tour.waypoints) : tour.waypoints);
   };
 
+  /** The tour that is being walked. */
+  let navigation: {
+    tourId: string;
+    route: RouteNavigator;
+    altitudeM: number | null;
+    message: string;
+    isFollowing: boolean;
+    /** Whether the marker was on the map before. */
+    hadLocation: boolean;
+  } | null = null;
+
+  /** Asks for the position right away, because browsers tie the question to the tap. */
+  const startNavigation = (tour: SavedTour, furthestM = 0) => {
+    const isSki = isSkiTour(tour, season);
+    const route = new RouteNavigator(tour.waypoints, isOutAndBack(tour.waypoints, tour.route), isSki, furthestM);
+    const mine = (navigation = {
+      tourId: tour.id,
+      route,
+      altitudeM: null,
+      message: '',
+      isFollowing: true,
+      hadLocation: settings.showLocation,
+    });
+    saveNavigation({ tourId: tour.id, furthestM });
+    userLocation.locate().catch((err: unknown) => {
+      if (navigation !== mine) return;
+      mine.message = err instanceof Error ? err.message : 'Location unavailable';
+      renderTourPanel();
+    });
+    renderTourPanel();
+  };
+
+  const stopNavigation = () => {
+    if (!navigation) return;
+    if (!navigation.hadLocation) userLocation.switchOff();
+    navigation = null;
+    saveNavigation(null);
+  };
+
+  const navigateTo = (pos: GpsPosition) => {
+    const nav = navigation;
+    if (!nav) return;
+    const { route } = nav;
+    const before = route.furthestM;
+    route.update(pos);
+    if (route.furthestM !== before) saveNavigation({ tourId: nav.tourId, furthestM: route.furthestM });
+    if (nav.isFollowing && mode === 'tour') {
+      mapController.showPosition(pos.lng, pos.lat);
+    }
+    renderTourPanel();
+    // The ground is more exact than the altitude of the satellites, and known in downloaded areas
+    void elevationAt(pos.lng, pos.lat).then((elevation) => {
+      if (navigation !== nav) return;
+      nav.altitudeM = elevation ?? pos.altitudeM ?? null;
+      renderTourPanel();
+    });
+  };
+
   const selectTour = async (tour: SavedTour) => {
+    if (navigation && navigation.tourId !== tour.id) stopNavigation();
     const tSeq = ++tourSelectSeq;
     selectedTourId = tour.id;
     selectedTourProfile = [];
@@ -1506,6 +1573,7 @@ function bootstrap(): void {
     onSelectTour: (tour) => void selectTour(tour),
     onDeleteTour: (tourId) => {
       savedTours = deleteTour(tourId, savedTours);
+      if (navigation?.tourId === tourId) stopNavigation();
       if (selectedTourId === tourId) {
         selectedTourId = null;
         selectedTourProfile = [];
@@ -1572,12 +1640,41 @@ function bootstrap(): void {
       tourOfflineStatusMsg = 'Offline map removed.';
       renderTourPanel();
     },
+    onStartNavigation: (tour) => startNavigation(tour),
+    onStopNavigation: () => {
+      stopNavigation();
+      renderTourPanel();
+    },
+    onSetWayBack: (isWayBack) => {
+      if (!navigation) return;
+      navigation.route.setWayBack(isWayBack);
+      saveNavigation({ tourId: navigation.tourId, furthestM: navigation.route.furthestM });
+      renderTourPanel();
+    },
+    onCenterPosition: () => {
+      if (!navigation || !lastPosition) return;
+      navigation.isFollowing = true;
+      mapController.showPosition(lastPosition.lng, lastPosition.lat);
+      renderTourPanel();
+    },
+    onAddMyLocation: async () => {
+      const { lng, lat } = await userLocation.locate();
+      if (tourBuilder.mode === 'tap') void tourBuilder.addPoint({ lng, lat, name: 'My location' });
+    },
     onStartAdding: (adding) => tourBuilder.start(adding),
     onSearchGoal: (query) => {
       const { lng, lat } = mapController.map.getCenter();
       return searchGoals(query, { lng, lat });
     },
     onPickGoal: (goal) => {
+      if (tourBuilder.mode === 'tap') {
+        // Between far points the whole route is what matters
+        if (tourBuilder.taps.length === 0) mapController.flyTo(goal.lng, goal.lat, 12);
+        void tourBuilder.addPoint({ lng: goal.lng, lat: goal.lat, name: goal.name }).then(() => {
+          if (tourBuilder.mode === 'tap' && tourBuilder.line.length > 1) mapController.fitTour(tourBuilder.waypoints);
+        });
+        return;
+      }
       mapController.flyTo(goal.lng, goal.lat, 12);
       void tourBuilder.setGoal(goal);
     },
@@ -1589,6 +1686,7 @@ function bootstrap(): void {
     },
   });
 
+  let cancelPaceRanking: (() => void) | null = null;
   const settingsPanel = new SettingsPanel(sideDrawerMount, {
     onClose: () => {
       settingsOpen = false;
@@ -1603,6 +1701,14 @@ function bootstrap(): void {
       drives.setHome(home);
       void renderSettingsPanel();
       void rankTours();
+    },
+    onChangePace: (pace) => {
+      settings.pace = pace;
+      saveSettings(settings);
+      setPace(pace);
+      navigation?.route.updateTimes();
+      cancelPaceRanking?.();
+      cancelPaceRanking = whenSlidersRest(() => void rankTours(), 300);
     },
     onSearchHome: (query) => searchHomePlaces(query),
     onChangeSeason: (next) => applySeason(next, true),
@@ -1891,15 +1997,38 @@ function bootstrap(): void {
     },
   });
 
+  let lastPosition: GpsPosition | null = null;
   const userLocation = new UserLocation({
-    onPosition: (pos) => mapController.setUserLocation(pos),
-    onState: (state) => layerCard.setLocation(state),
+    onPosition: (pos) => {
+      lastPosition = pos;
+      mapController.setUserLocation(pos);
+      if (pos) navigateTo(pos);
+    },
+    onState: (state) => {
+      layerCard.setLocation(state);
+      if (!navigation || state.message === 'Locating…') return;
+      navigation.message = state.message;
+      renderTourPanel();
+    },
     onRemember: (on) => {
       settings.showLocation = on;
       saveSettings(settings);
     },
   });
-  if (settings.showLocation) void userLocation.locate().catch(() => undefined);
+  mapController.map.on('dragstart', () => {
+    if (!navigation?.isFollowing) return;
+    navigation.isFollowing = false;
+    renderTourPanel();
+  });
+  const walked = loadNavigation();
+  const walkedTour = walked && savedTours.find((t) => t.id === walked.tourId);
+  if (walkedTour) {
+    mode = 'tour';
+    void selectTour(walkedTour);
+    startNavigation(walkedTour, walked.furthestM);
+  } else if (settings.showLocation) {
+    void userLocation.locate().catch(() => undefined);
+  }
 
   // Initial UI Sync
   topBar.syncMode(mode, settingsOpen);

@@ -1023,6 +1023,17 @@ export class MapController {
     }
   }
 
+  /** Moves the own position into the part of the map that no panel covers. */
+  showPosition(lng: number, lat: number): void {
+    const { top, left, right, bottom } = this.panelPadding();
+    this.map.easeTo({
+      center: [lng, lat],
+      zoom: Math.max(14, this.map.getZoom()),
+      offset: [(left - right) / 2, (top - bottom) / 2],
+      duration: 600,
+    });
+  }
+
   fitBbox(bbox: [number, number, number, number]): void {
     this.map.fitBounds(
       [
