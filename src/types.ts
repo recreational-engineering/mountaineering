@@ -341,6 +341,8 @@ export interface SearchSuggestion {
 export interface PointInspection {
   dem: DemSample;
   weather: WeatherPointSample | null;
+  /** All hours of the selected day, empty while unknown. */
+  day?: WeatherPointSample[];
   avalanche: AvalancheRegionData | null;
   slabs: SlabsBreakdown | null;
   weatherLoading: boolean;
@@ -383,6 +385,7 @@ export interface AppUrlState {
   date?: string;
   hour?: number;
   layers?: LayerId[];
+  pin?: { lng: number; lat: number; name?: string };
 }
 
 export type GeoJsonGeometry =

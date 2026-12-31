@@ -926,6 +926,101 @@ input[type='range']::-moz-range-thumb {
   cursor: default;
 }
 
+.icon-btn.done {
+  color: var(--ok);
+}
+
+/* The day at the pin. Hours are columns behind all rows. */
+.day-chart {
+  display: grid;
+  grid-template-columns: 104px 1fr;
+  gap: 0 10px;
+}
+
+.day-label {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 34px;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--ink-muted);
+}
+
+.day-label strong {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.day-plot {
+  position: relative;
+}
+
+.day-plot svg {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 26px;
+  margin: 4px 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.day-plot svg + svg {
+  margin-top: 8px;
+}
+
+.day-plot polyline {
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.day-plot rect {
+  fill: var(--ink-2);
+}
+
+.day-axis {
+  position: relative;
+  z-index: 1;
+  height: 14px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.day-axis span {
+  position: absolute;
+  width: calc(100% / 24);
+  text-align: center;
+}
+
+.day-hour {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: calc(100% / 24);
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.day-hour:hover {
+  background: var(--bg-hover);
+}
+
+.day-hour[aria-pressed='true'] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
 /* Label over value pairs */
 .metrics-grid,
 .kv-grid {
