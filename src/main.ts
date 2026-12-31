@@ -10,6 +10,7 @@ import {
   getDefaultSeason,
   getDefaultTomorrowNoon,
   getForecastDays,
+  NEW_SNOW_LAYERS,
   WINTER_ONLY_LAYERS,
 } from './config/alps';
 import { setContourOnlineStatus } from './data/contour-protocol';
@@ -211,11 +212,11 @@ function bootstrap(): void {
       status: 'idle',
     },
     'new-snow-24': {
-      visible: season === 'winter' && initialLayerSet.has('new-snow-24'),
+      visible: season === 'winter' && settings.showNewSnow && initialLayerSet.has('new-snow-24'),
       status: 'idle',
     },
     'satellite-snow': {
-      visible: initialLayerSet.has('satellite-snow'),
+      visible: season === 'winter' && initialLayerSet.has('satellite-snow'),
       status: 'loading',
     },
     zones: {
@@ -224,7 +225,7 @@ function bootstrap(): void {
       detail: 'May have gaps',
     },
     'new-snow-72': {
-      visible: season === 'winter' && initialLayerSet.has('new-snow-72'),
+      visible: season === 'winter' && settings.showNewSnow && initialLayerSet.has('new-snow-72'),
       status: 'idle',
     },
   };
@@ -1151,6 +1152,13 @@ function bootstrap(): void {
     }
   };
 
+  const hideLayers = (ids: LayerId[]) => {
+    for (const id of ids) {
+      layers[id].visible = false;
+      mapController.setLayerVisibility(id, false, settings.windArrows);
+    }
+  };
+
   const applySeason = (nextSeason: SeasonMode, persistManual = false) => {
     season = nextSeason;
     if (persistManual) {
@@ -1161,12 +1169,7 @@ function bootstrap(): void {
     mapController.setSeason(season);
 
     if (season === 'summer') {
-      for (const wl of WINTER_ONLY_LAYERS) {
-        if (layers[wl].visible) {
-          layers[wl].visible = false;
-          mapController.setLayerVisibility(wl, false, settings.windArrows);
-        }
-      }
+      hideLayers(WINTER_ONLY_LAYERS);
     } else {
       void ensureAvalancheLoaded();
     }
@@ -1334,7 +1337,9 @@ function bootstrap(): void {
     },
   });
 
-  const syncScale = () => mapEl.parentElement!.classList.toggle('show-scale', settings.showScale);
+  // Out of the map's own corner, so that on phones it stays above the legend and the panels
+  document.getElementById('map-scale-mount')!.append(mapEl.querySelector('.maplibregl-ctrl-scale')!);
+  const syncScale = () => mapEl.parentElement!.classList.toggle('show-scale', settings.distanceScale);
   syncScale();
   const applyOverlayOpacity = () => {
     for (const id of Object.keys(layers) as LayerId[]) mapController.setLayerOpacity(id, overlayOpacity);
@@ -1344,14 +1349,14 @@ function bootstrap(): void {
   const syncContinuous = () =>
     bottomBar.setContinuous(layers.sun.visible || layers.cloud.visible || visibleSurfaceLayers().length > 0);
 
-  const layerCard = new LayerCard(layerCardMount, settings.showScale, overlayOpacity, {
+  const layerCard = new LayerCard(layerCardMount, settings.distanceScale, overlayOpacity, settings.showNewSnow, {
     onToggleLocation: (visible) => {
       if (visible) void userLocation.locate().catch(() => undefined);
       else userLocation.switchOff();
     },
     onResetNorth: () => mapController.map.easeTo({ bearing: 0 }),
     onToggleScale: (visible) => {
-      settings.showScale = visible;
+      settings.distanceScale = visible;
       saveSettings(settings);
       syncScale();
     },
@@ -1362,13 +1367,7 @@ function bootstrap(): void {
       persistUrl();
     },
     onToggleLayer: (id, visible) => {
-      if (visible) {
-        for (const other of Object.keys(layers) as LayerId[]) {
-          if (other === id) continue;
-          layers[other].visible = false;
-          mapController.setLayerVisibility(other, false, settings.windArrows);
-        }
-      }
+      if (visible) hideLayers((Object.keys(layers) as LayerId[]).filter((other) => other !== id));
       layers[id].visible = visible;
       mapController.setLayerVisibility(id, visible, settings.windArrows);
       syncContinuous();
@@ -1631,6 +1630,16 @@ function bootstrap(): void {
       settings.showStations = enabled;
       saveSettings(settings);
       void syncStations();
+    },
+    onToggleNewSnow: (enabled) => {
+      settings.showNewSnow = enabled;
+      saveSettings(settings);
+      layerCard.setNewSnow(enabled);
+      if (!enabled) hideLayers(NEW_SNOW_LAYERS);
+      syncContinuous();
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncLegends();
+      persistUrl();
     },
     onDownloadViewportOffline: async (includeBothBasemaps) => {
       const c = mapController.map.getCenter();

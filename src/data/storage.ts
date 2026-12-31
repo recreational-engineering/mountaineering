@@ -18,9 +18,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hillshade: true,
   snowlineMask: false,
   windArrows: true,
-  showScale: false,
+  distanceScale: false,
   showLocation: false,
   showStations: false,
+  showNewSnow: false,
   home: { name: 'Munich', lng: 11.5755, lat: 48.1374 },
 };
 

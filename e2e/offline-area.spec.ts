@@ -156,6 +156,7 @@ for (const zoom of [12, 15.5]) {
     await page.mouse.click(width / 2, height * 0.6);
     await expect(page.locator('#point-inspector')).toContainText(/\d+ m/);
     const plain = await picture();
+    await setNewSnow(true);
 
     for (const [id, value] of Object.entries(LAYERS)) {
       await toggle(id);
@@ -163,6 +164,7 @@ for (const zoom of [12, 15.5]) {
       await expect
         .poll(async () => changed(plain, await picture()), { message: `${id} on the map` })
         .toBeGreaterThan(0.2);
+      await expect(page.locator('#legend-bar-mount > *'), `legend of ${id}`).toBeVisible();
       const full = strength(plain, await picture());
       await setOpacity(15);
       await expect
@@ -172,6 +174,11 @@ for (const zoom of [12, 15.5]) {
       await toggle(id);
       await expect.poll(async () => changed(plain, await picture()), { message: `${id} switched off` }).toBeLessThan(0.1);
     }
+    await expect(page.locator('#legend-bar-mount > *')).toHaveCount(0);
+    await setNewSnow(false);
+    await page.locator('#layer-card-toggle').click();
+    await expect(page.locator('[id^="layer-toggle-new-snow"]')).toHaveCount(0);
+    await page.locator('#layer-card-close').click();
   });
 }
 
@@ -191,6 +198,13 @@ function strength(a: PNG, b: PNG): number {
     sum += distance([...a.data.subarray(i, i + 3)], [...b.data.subarray(i, i + 3)]);
   }
   return sum / (a.data.length / 4);
+}
+
+/** Lists the new snow layers in the menu. */
+async function setNewSnow(on: boolean): Promise<void> {
+  await page.locator('#tool-settings-btn').click();
+  await page.locator('#settings-new-snow-cb').setChecked(on);
+  await page.locator('#settings-close-btn').click();
 }
 
 /** Moves the one slider that all overlays share. */
@@ -229,6 +243,11 @@ test('shows one overlay at a time without internet', async () => {
 
   // What the layer shows and the state of its data are on a card of its own
   await page.locator('#layer-card-toggle').click();
+  const bar = page.locator('.maplibregl-ctrl-scale');
+  await expect(bar).toBeHidden();
+  await page.locator('#scale-toggle').setChecked(true);
+  await expect(bar).toBeVisible();
+  await page.locator('#scale-toggle').setChecked(false);
   await page.locator('#layer-info-temp').click();
   await expect(page.locator('#layer-info-card')).toContainText(/2 m above the ground.*Data/s);
   await page.locator('#layer-info-close').click();

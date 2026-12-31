@@ -412,7 +412,7 @@ export const LAYER_LEGENDS: Record<LayerId, LayerLegendSpec> = {
   },
   sun: {
     id: 'sun',
-    title: 'Sun & Shadow',
+    title: 'Shadow',
     unit: '',
     gradientCss: `linear-gradient(90deg, ${toHex(SHADOW_RGBA)} 0% 50%, ${toHex(SUN_RGBA)} 50% 100%)`,
     lowLabel: 'Shadow',

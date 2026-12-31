@@ -218,7 +218,7 @@ describe('layer card', () => {
     ) as Record<LayerId, LayerState>;
     const onToggleLayer = vi.fn();
     const onChangeOpacity = vi.fn();
-    const card = new LayerCard(container as unknown as HTMLElement, false, 0.7, {
+    const card = new LayerCard(container as unknown as HTMLElement, false, 0.7, true, {
       onChangeBasemap: vi.fn(),
       onToggleLayer,
       onChangeOpacity,
@@ -258,5 +258,14 @@ describe('layer card', () => {
     expect(toggle.checked).toBe(false);
     expect(ids.filter((id) => layers[id].visible)).toEqual(['slope']);
     expect(builds).toBe(2);
+
+    card.setNewSnow(false);
+    card.sync('winter', 'satellite', layers, true);
+    expect(markup).not.toContain('new-snow');
+    expect(markup.match(/id="layer-item-[a-z0-9-]+/g)!.map((m) => m.slice(15))).toEqual([
+      'cloud', 'wind', 'temp', 'precip', 'sun',
+      'avalanche-detail', 'avalanche-official', 'slope', 'snow-height', 'snow-quality', 'satellite-snow',
+      'zones',
+    ]);
   });
 });

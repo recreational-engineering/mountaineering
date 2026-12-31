@@ -1,4 +1,4 @@
-import { ACCESS_LAYERS, ALWAYS_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
+import { ACCESS_LAYERS, ALWAYS_LAYERS, NEW_SNOW_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
 import { LAYER_INFO } from '../config/layer-info';
 import { LAYER_LEGENDS } from '../config/scales';
 import type { BasemapId, LayerId, LayerState, SeasonMode } from '../types';
@@ -20,7 +20,7 @@ export interface LayerCardCallbacks {
 }
 
 const LAYER_LABELS: Record<LayerId, string> = {
-  sun: 'Sun & Shadow',
+  sun: 'Shadow',
   cloud: 'Cloud Cover',
   wind: 'Wind Strength',
   temp: 'Ground Temp',
@@ -73,6 +73,7 @@ export class LayerCard {
     container: HTMLElement,
     showScale: boolean,
     private opacity: number,
+    private showNewSnow: boolean,
     callbacks: LayerCardCallbacks
   ) {
     this.showScale = showScale;
@@ -112,7 +113,7 @@ export class LayerCard {
   }
 
   private markupKey(): string {
-    return this.expanded ? `expanded ${this.season}` : `compact ${this.countActive()}`;
+    return this.expanded ? `expanded ${this.season} ${this.showNewSnow}` : `compact ${this.countActive()}`;
   }
 
   private countActive(): number {
@@ -140,9 +141,18 @@ export class LayerCard {
     this.render();
   }
 
+  /** Lists the new snow layers or leaves them out, from the next sync on. */
+  setNewSnow(show: boolean): void {
+    this.showNewSnow = show;
+  }
+
+  private winterLayers(): LayerId[] {
+    return this.showNewSnow ? WINTER_ONLY_LAYERS : WINTER_ONLY_LAYERS.filter((id) => !NEW_SNOW_LAYERS.includes(id));
+  }
+
   private getVisibleIds(): LayerId[] {
     return this.season === 'winter'
-      ? [...ALWAYS_LAYERS, ...WINTER_ONLY_LAYERS, ...ACCESS_LAYERS]
+      ? [...ALWAYS_LAYERS, ...this.winterLayers(), ...ACCESS_LAYERS]
       : [...ALWAYS_LAYERS, ...ACCESS_LAYERS];
   }
 
@@ -250,7 +260,7 @@ export class LayerCard {
               <span class="mono" id="layer-opacity-val">${pct}%</span>
             </div>
             <div class="layer-item-row">
-              <label class="layer-item-label" for="scale-toggle">Legend</label>
+              <label class="layer-item-label" for="scale-toggle">Scale</label>
               <span class="switch">
                 <input type="checkbox" id="scale-toggle" ${this.showScale ? 'checked' : ''} />
                 <span class="switch-track"></span>
@@ -266,7 +276,7 @@ export class LayerCard {
             <p class="note location-note" id="location-note" role="status">${escapeHtml(this.location.message)}</p>
           </div>
           ${renderGroup('Weather', ALWAYS_LAYERS)}
-          ${this.season === 'winter' ? renderGroup('Winter', WINTER_ONLY_LAYERS) : ''}
+          ${this.season === 'winter' ? renderGroup('Winter', this.winterLayers()) : ''}
           ${renderGroup('Access', ACCESS_LAYERS)}
         </div>
       </aside>
