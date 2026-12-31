@@ -5,12 +5,16 @@ import { aspectDegToCardinal } from '../data/dem';
 import type { PinValue } from '../data/pin-values';
 import type { AvalancheRegionData, LayerId, PointInspection, SeasonMode, SlabsBreakdown } from '../types';
 import { escapeHtml, sanitizeHttpUrl } from '../utils/html';
+import { buildDayChartHtml } from './day-chart';
 import { replacePanel } from './panel-markup';
 
 export interface InspectorCallbacks {
   onClose: () => void;
   onAddFavorite: (inspection: PointInspection) => void;
   isFavorited: (lng: number, lat: number) => boolean;
+  onPickHour: (hour: number) => void;
+  /** True when the link was copied, because this browser cannot share. */
+  onShare: (inspection: PointInspection) => Promise<boolean>;
 }
 
 const ROSE_SECTORS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
@@ -180,6 +184,9 @@ function renderOfficialBulletin(avy: AvalancheRegionData | null): string {
 const CHEVRON_DOWN_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
 const CHEVRON_UP_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>`;
 
+const SHARE_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 12v8h14v-8"/></svg>`;
+const SHARE_BUTTON = `<button type="button" class="icon-btn" id="inspector-share-btn" title="Share this place" aria-label="Share this place">${SHARE_SVG}</button>`;
+
 function favButton(saved: boolean): string {
   const label = saved ? 'Saved in favorites' : 'Add to favorites';
   return `<button type="button" class="icon-btn inspector-fav-icon${saved ? ' saved' : ''}" id="inspector-fav-btn" title="${label}" aria-label="${label}" ${saved ? 'disabled' : ''}><svg width="16" height="16" viewBox="0 0 24 24" fill="${saved ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z"/></svg></button>`;
@@ -279,6 +286,7 @@ export function buildExpandedInspectorHtml(
             <div class="note">${dem.lat.toFixed(4)}°N, ${dem.lng.toFixed(4)}°E</div>
           </div>
           <div class="panel-actions">
+            ${SHARE_BUTTON}
             ${favButton(alreadyFav)}
             <button type="button" class="icon-btn" id="inspector-collapse-btn" aria-expanded="true" title="Collapse details" aria-label="Collapse location details">${CHEVRON_UP_SVG}</button>
             <button type="button" class="icon-btn" id="inspector-close-btn" title="Clear pin" aria-label="Clear pin and close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
@@ -306,6 +314,7 @@ export function buildExpandedInspectorHtml(
 
           <div class="panel-section">
             <p class="section-label">Conditions</p>
+            ${data.day ? buildDayChartHtml(data.day, weather ? Number(weather.time.slice(11, 13)) : -1) : ''}
             ${
               weather
                 ? `
@@ -432,6 +441,23 @@ export class InspectorCard {
         this.reset();
         this.callbacks.onClose();
       });
+
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('.day-hour')) {
+      btn.addEventListener('click', () => this.callbacks.onPickHour(Number(btn.dataset.hour)));
+    }
+
+    this.container.querySelector<HTMLButtonElement>('#inspector-share-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      if (!(await this.callbacks.onShare(data).catch(() => false))) return;
+      btn.classList.add('done');
+      btn.title = 'Link copied';
+      btn.setAttribute('aria-label', 'Link copied');
+      window.setTimeout(() => {
+        btn.classList.remove('done');
+        btn.title = 'Share this place';
+        btn.setAttribute('aria-label', 'Share this place');
+      }, 2000);
+    });
 
     const favBtn = this.container.querySelector<HTMLButtonElement>('#inspector-fav-btn');
     favBtn?.addEventListener('click', () => {

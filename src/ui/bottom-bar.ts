@@ -214,6 +214,11 @@ export class BottomBar {
     return this.scrubber.position;
   }
 
+  /** Moves the slider to an hour that was chosen somewhere else. */
+  goToHour(hour: number): void {
+    this.move(() => this.scrubber.glideTo(hour, performance.now()));
+  }
+
   /** Ends a drag or glide at once on its full hour. */
   settle(): void {
     this.scrubber.jumpTo(this.scrubber.hour);

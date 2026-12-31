@@ -65,7 +65,9 @@ import {
   initNativePlatform,
   isDeviceOnline,
   onConnectivityChange,
+  shareLink,
 } from './platform/ios';
+import { APP_ADDRESS } from './config/brand';
 import { UserLocation } from './platform/user-location';
 import { preventPageZoom } from './platform/page-zoom';
 import { filterToursByAttributes, rankToursByConditions } from './tour/ranking';
@@ -100,7 +102,7 @@ import { TopBar } from './ui/top-bar';
 import { showProgress } from './ui/panel-markup';
 import { TourPanel } from './ui/tour-panel';
 import { VideoPanel } from './ui/video-panel';
-import { readUrlState, writeUrlState } from './ui/url-state';
+import { buildHash, readLastView, readUrlState, writeUrlState, type ViewLinkState } from './ui/url-state';
 import { runInIdleTime } from './utils/idle-jobs';
 import { buildVideoNotes } from './video/composer';
 import { renderVideo } from './video/render-video';
@@ -119,6 +121,9 @@ function isWeatherLayer(id: LayerId): id is WeatherLayerId {
   return (WEATHER_LAYERS as string[]).includes(id);
 }
 
+/** New forecasts are published every 3 hours. */
+const REFRESH_AFTER_MS = 3 * 3600_000;
+
 function bootstrap(): void {
   const topMount = document.getElementById('top-bar-mount')!;
   const mapEl = document.getElementById('map')!;
@@ -132,8 +137,14 @@ function bootstrap(): void {
   setDemOnlineChecker(isDeviceOnline);
   void registerOfflineSw(import.meta.env.BASE_URL);
 
-  const urlState = readUrlState();
   const settings: AppSettings = loadSettings();
+  const urlState = readUrlState();
+  if (Object.keys(urlState).length === 0) {
+    const { season: lastSeason, layers: lastLayers, ...lastView } = readLastView();
+    Object.assign(urlState, lastView);
+    // In another season, its own layers are the better start
+    if (lastSeason === (settings.seasonOverride ?? getDefaultSeason())) urlState.layers = lastLayers;
+  }
   let season: SeasonMode = urlState.season ?? settings.seasonOverride ?? getDefaultSeason();
   let mode: AppMode = urlState.mode ?? 'location';
   let settingsOpen = false;
@@ -239,20 +250,24 @@ function bootstrap(): void {
   const getSurfaceTime = (): string =>
     `${selectedDate}T${String(selectedHour).padStart(2, '0')}:00`;
 
+  const getLinkState = (): ViewLinkState => ({
+    ...mapController.getViewState(),
+    basemap,
+    season,
+    mode,
+    date: selectedDate,
+    hour: selectedHour,
+    layers: getActiveLayerIds(),
+    pin: lastInspection
+      ? { lng: lastInspection.dem.lng, lat: lastInspection.dem.lat, name: lastInspection.placeName }
+      : undefined,
+  });
+
   const persistUrl = () => {
     if (persistUrlTimer !== null) window.clearTimeout(persistUrlTimer);
     persistUrlTimer = window.setTimeout(() => {
       persistUrlTimer = null;
-      const view = mapController.getViewState();
-      writeUrlState({
-        ...view,
-        basemap,
-        season,
-        mode,
-        date: selectedDate,
-        hour: selectedHour,
-        layers: getActiveLayerIds(),
-      });
+      writeUrlState(getLinkState());
     }, 350);
   };
 
@@ -514,9 +529,12 @@ function bootstrap(): void {
       const grid = await weatherService.ensureBaseGrid(forceRefresh);
       const dates = weatherService.getAvailableDates();
       if (dates.length > 0 && !dates.includes(selectedDate)) {
-        selectedDate = dates.includes(defaultSchedule.dateStr)
-          ? defaultSchedule.dateStr
+        const tomorrow = getDefaultTomorrowNoon().dateStr;
+        selectedDate = dates.includes(tomorrow)
+          ? tomorrow
           : dates[Math.min(1, dates.length - 1)];
+        if (lastInspection) setPinTime(lastInspection);
+        persistUrl();
       }
       bottomBar.setSchedule(dates, selectedDate, selectedHour);
 
@@ -624,6 +642,26 @@ function bootstrap(): void {
     }
   };
 
+  /** The forecast at the pin for the selected time. */
+  const setPinTime = (inspection: PointInspection) => {
+    const { lng, lat, elevation } = inspection.dem;
+    inspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, elevation);
+    inspection.day = weatherService.pointDayAt(lng, lat, selectedDate, elevation);
+  };
+
+  const loadPinWeather = async (inspection: PointInspection) => {
+    try {
+      await weatherService.loadPointWeather(inspection.dem.lng, inspection.dem.lat);
+    } catch {
+      // The card says that there is none
+    }
+    if (lastInspection !== inspection) return;
+    inspection.weatherLoading = false;
+    // The time may have changed since the request
+    setPinTime(inspection);
+    await refreshInspectionSlabs(inspection);
+  };
+
   const inspectPinLocation = async (
     lng: number,
     lat: number,
@@ -672,14 +710,16 @@ function bootstrap(): void {
 
     const inspection: PointInspection = {
       dem,
-      weather: weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, dem.elevation),
+      weather: null,
       avalanche: avy,
       slabs: null,
       weatherLoading: true,
       placeName,
       category,
     };
+    setPinTime(inspection);
     lastInspection = inspection;
+    persistUrl();
     surfacePoint = new SurfacePoint(
       lng,
       lat,
@@ -693,22 +733,7 @@ function bootstrap(): void {
 
     void refreshInspectionSlabs(inspection);
 
-    try {
-      await weatherService.loadPointWeather(lng, lat);
-      if (seq === inspectSeq && lastInspection === inspection) {
-        // The time may have changed since the request
-        inspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, dem.elevation);
-        inspection.weatherLoading = false;
-        await refreshInspectionSlabs(inspection);
-      }
-    } catch {
-      if (seq === inspectSeq && lastInspection === inspection) {
-        inspection.weatherLoading = false;
-        if (mode === 'location' && !settingsOpen) {
-          inspectorCard.render(inspection, season);
-        }
-      }
-    }
+    await loadPinWeather(inspection);
   };
 
   const clearPin = () => {
@@ -717,6 +742,7 @@ function bootstrap(): void {
     surfacePoint = null;
     mapController.setPin(null, null);
     inspectorCard.reset();
+    persistUrl();
   };
 
   const renderTourPanel = () => {
@@ -897,8 +923,7 @@ function bootstrap(): void {
       pushSlabsWorkerState();
     }
     if (lastInspection) {
-      const { lng, lat, elevation } = lastInspection.dem;
-      lastInspection.weather = weatherService.pointWeatherAt(lng, lat, selectedDate, selectedHour, elevation);
+      setPinTime(lastInspection);
       void refreshInspectionSlabs(lastInspection);
     }
     if (mode === 'tour' && !settingsOpen) {
@@ -1212,6 +1237,8 @@ function bootstrap(): void {
       inspectorCard.render(inspection, season);
     },
     isFavorited: (lng, lat) => isFavorite(lat, lng, favorites),
+    onPickHour: (hour) => bottomBar.goToHour(hour),
+    onShare: ({ placeName }) => shareLink(placeName ?? 'Mountaineering', `https://${APP_ADDRESS}/${buildHash(getLinkState())}`),
   });
 
   const tourPanel = new TourPanel(sideDrawerMount, {
@@ -1454,10 +1481,21 @@ function bootstrap(): void {
 
   const refreshLiveData = () => {
     void ensureWeatherLoaded(undefined, true);
+    weatherService.forgetPoints();
+    if (lastInspection) void loadPinWeather(lastInspection);
     if (season === 'winter') {
       void ensureAvalancheLoaded(true);
     }
   };
+
+  // An app that stayed open in the background would show an old forecast, or a day that has passed
+  let refreshedAt = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || Date.now() - refreshedAt < REFRESH_AFTER_MS || !isDeviceOnline()) return;
+    refreshedAt = Date.now();
+    if (videoExporting) refreshAfterVideo = true;
+    else refreshLiveData();
+  });
 
   // Connectivity listener: strict live-first refresh on offline -> online transition
   let lastOnline = isDeviceOnline();
@@ -1667,7 +1705,10 @@ function bootstrap(): void {
   }
   if (mode === 'tour') {
     renderTourPanel();
+  } else if (urlState.pin) {
+    void inspectPinLocation(urlState.pin.lng, urlState.pin.lat, urlState.pin.name);
   }
+  persistUrl();
 }
 
 bootstrap();

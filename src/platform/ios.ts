@@ -166,6 +166,20 @@ export async function exportGpxFile(filename: string, xml: string): Promise<void
   URL.revokeObjectURL(url);
 }
 
+/** Opens the share sheet with a link, or copies it where there is none. True if it was copied. */
+export async function shareLink(title: string, url: string): Promise<boolean> {
+  if (isNativeApp()) {
+    await Share.share({ title, url, dialogTitle: 'Share place' });
+    return false;
+  }
+  if (typeof navigator.share === 'function') {
+    await navigator.share({ title, url });
+    return false;
+  }
+  await navigator.clipboard.writeText(url);
+  return true;
+}
+
 /** True if this device can hand a video file to other apps. */
 export function canShareVideo(file: File): boolean {
   if (isNativeApp()) return true;
