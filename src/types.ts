@@ -4,7 +4,7 @@ import type { SeenSnow } from './data/snow-map';
 
 export type SeasonMode = 'winter' | 'summer';
 
-export type AppMode = 'location' | 'tour';
+export type AppMode = 'location' | 'list' | 'tour';
 
 export type BasemapId = 'topo' | 'satellite';
 
