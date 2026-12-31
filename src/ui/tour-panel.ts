@@ -289,9 +289,10 @@ export class TourPanel {
     offlinePacks: OfflineMapPack[];
     offlineProgress: OfflineDownloadProgress | null;
     offlineStatus?: string;
+    notice?: string;
   }): void {
     const { season, entries, activeFilters, selectedTourId, selectedProfile, builder } = opts;
-    const { offlinePacks, offlineProgress, offlineStatus } = opts;
+    const { offlinePacks, offlineProgress, offlineStatus, notice } = opts;
     const isAdding = builder.mode !== 'off';
     const packOf = (tour: SavedTour) =>
       offlinePacks.find((p) => p.tourId === tour.id || p.id === `tour-${tour.id}`) ?? null;
@@ -378,6 +379,7 @@ export class TourPanel {
                         `<button type="button" class="attr-chip${activeFilters.includes(a) ? ' active' : ''}" id="tour-filter-${a}" data-filter-attr="${a}">${a}</button>`
                     ).join('')}
                   </div>
+                  ${notice ? `<p class="note warn" role="status">${escapeHtml(notice)}</p>` : ''}
                 </div>
                 <div class="tour-list">${listMarkup()}</div>`
           }
