@@ -26,6 +26,8 @@ import {
   putTileRecord,
   saveOfflinePack,
 } from './offline-store';
+import { driveFileUrl } from '../tour/drive-time';
+import { trailTileUrls } from '../tour/trail-network';
 import { BUNDLED_MAX_ZOOM, BUNDLED_MIN_ZOOM, bundledTileUrls, saveBundledTile } from './bundled-tiles';
 
 export const MAX_OFFLINE_TILES = 120;
@@ -339,6 +341,9 @@ export function computeTourOfflinePlan(opts: {
   };
 }
 
+/** Trails are saved a little further than the map, because a tour to a place in it can start outside. */
+const TRAIL_MARGIN_DEG = 0.1;
+
 /**
  * Explicitly downloads and pins a map section (tiles + optional weather & avalanche snapshots)
  * into IndexedDB so the iOS & web apps can run 100% offline on-device.
@@ -370,12 +375,17 @@ export async function downloadOfflinePack(opts: {
   // Without this, browsers may delete the saved map when space runs low
   void navigator.storage?.persist?.().catch(() => false);
 
+  const [west, south, east, north] = plan.bbox;
   const bundled = isNativeApp()
     ? []
-    : bundledTileUrls(
-        ['ski', 'hiking'],
-        computeTileListForBbox(plan.bbox, [BUNDLED_MIN_ZOOM, 9, 10, BUNDLED_MAX_ZOOM], 2000)
-      );
+    : [
+        ...bundledTileUrls(
+          ['ski', 'hiking'],
+          computeTileListForBbox(plan.bbox, [BUNDLED_MIN_ZOOM, 9, 10, BUNDLED_MAX_ZOOM], 2000)
+        ),
+        ...trailTileUrls([west - TRAIL_MARGIN_DEG, south - TRAIL_MARGIN_DEG, east + TRAIL_MARGIN_DEG, north + TRAIL_MARGIN_DEG]),
+        driveFileUrl(),
+      ];
   const total = plan.tiles.length + bundled.length;
   let done = 0;
   let cached = 0;

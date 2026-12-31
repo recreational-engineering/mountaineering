@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   windArrows: true,
   showScale: false,
   showLocation: false,
+  home: { name: 'Munich', lng: 11.5755, lat: 48.1374 },
 };
 
 function safeGetItem(key: string): string | null {
@@ -30,12 +31,15 @@ function safeGetItem(key: string): string | null {
   }
 }
 
-function safeSetItem(key: string, value: string): void {
-  if (typeof localStorage === 'undefined') return;
+/** Whether it was stored. */
+function safeSetItem(key: string, value: string): boolean {
+  if (typeof localStorage === 'undefined') return false;
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch {
-    // Ignore storage quota / private mode errors
+    // Storage is full, or private mode
+    return false;
   }
 }
 
@@ -207,7 +211,8 @@ export function loadSavedTours(): SavedTour[] {
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      // An empty list stays empty, so the examples can be deleted
+      if (Array.isArray(parsed)) {
         return parsed as SavedTour[];
       }
     } catch {
@@ -217,8 +222,9 @@ export function loadSavedTours(): SavedTour[] {
   return createSeedTours();
 }
 
-export function saveTours(tours: SavedTour[]): void {
-  safeSetItem(TOURS_STORAGE_KEY, JSON.stringify(tours));
+/** False when the browser has no room for them. */
+export function saveTours(tours: SavedTour[]): boolean {
+  return safeSetItem(TOURS_STORAGE_KEY, JSON.stringify(tours));
 }
 
 export function upsertTour(
@@ -228,9 +234,10 @@ export function upsertTour(
   const list = current ? [...current] : loadSavedTours();
   const normalizedTour: SavedTour = {
     ...tour,
+    // Built again for an export, because storage in the browser is small
     gpxXml:
       tour.gpxXml ??
-      (tour.waypoints.length > 0
+      (!tour.route && !tour.way && tour.waypoints.length > 0
         ? exportTourToGpx(tour.waypoints, tour.name)
         : undefined),
   };

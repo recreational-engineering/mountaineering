@@ -611,6 +611,7 @@ export class AvalancheService {
   private lastRequestedDate: string | undefined;
   private loadedFromCache = false;
   private loadSeq = 0;
+  private version = 0;
   private loadingDate: string | undefined;
   private loadPromise: Promise<{
     geojson: GeoJsonFeatureCollection<GeoJsonGeometry, EawsRegionProperties>;
@@ -692,6 +693,7 @@ export class AvalancheService {
       const isCurrent = seq === this.loadSeq;
       if (isCurrent) {
         this.bulletins = bulletins;
+        this.version += 1;
         this.loadedFromCache = fromCache;
         this.lastRequestedDate = dateStr;
       }
@@ -812,6 +814,11 @@ export class AvalancheService {
       if (day) days.add(day);
     }
     return [...days].sort();
+  }
+
+  /** Changes whenever other bulletins are loaded. */
+  getVersion(): number {
+    return this.version;
   }
 
   getAllBulletins(): AvalancheRegionData[] {

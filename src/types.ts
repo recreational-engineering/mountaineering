@@ -302,6 +302,57 @@ export interface TourStats {
   estimatedMinutes: number;
 }
 
+/** A place that a tour can lead to. */
+export interface TourGoal {
+  name: string;
+  kind: 'peak' | 'hut' | 'bivy' | 'saddle' | 'lake' | 'point';
+  lng: number;
+  lat: number;
+  elevationM: number;
+}
+
+export interface TourStart {
+  /** Name of the parking place or of the place next to it. */
+  name: string;
+  lng: number;
+  lat: number;
+  elevationM: number;
+}
+
+/** What the trail network knows about a route that it found. */
+/** What a route leads over. */
+export interface TourWay {
+  hasFerrata: boolean;
+  hasGlacier: boolean;
+  /** Metres that follow no mapped trail. */
+  offTrailM: number;
+  /** Share of the route on mapped ski tour lines, pistes and roads, 0 to 1. */
+  skiShare: number;
+}
+
+export interface TourRoute extends TourWay {
+  start: TourStart;
+  goal: TourGoal;
+  /** The same way back. False for loops, which already end at the start, and for one-way routes. */
+  isOutAndBack: boolean;
+  /** Highest grade on the SAC hiking scale, 1 to 6, or 0 where no part has a grade. */
+  sacGrade: number;
+}
+
+export interface RoutePlan extends TourRoute {
+  /** From start to goal, or the whole way of a loop. [lng, lat, elevation in m] */
+  line: Array<[number, number, number]>;
+  distanceM: number;
+  ascentM: number;
+  descentM: number;
+}
+
+export interface HomeLocation {
+  name: string;
+  lng: number;
+  lat: number;
+}
+
 export interface SavedTour {
   id: string;
   name: string;
@@ -311,23 +362,53 @@ export interface SavedTour {
   gpxXml?: string;
   createdAt: number;
   isSeed?: boolean;
+  /** Missing on tours that were drawn freely or imported. */
+  route?: TourRoute;
+  /** Of tours that were tapped along the trails. */
+  way?: TourWay;
+}
+
+/** Tours of a later group are always listed below those of an earlier one. */
+export type TourGroup = 'Rated' | 'No bulletin' | 'Too long today' | 'No forecast';
+
+export interface TourChip {
+  text: string;
+  tone: 'good' | 'warn' | 'bad' | 'plain';
 }
 
 export interface TourScore {
   tourId: string;
   score: number; // 0..100
-  grade: 'Excellent' | 'Good' | 'Fair' | 'Poor';
-  summary: string;
-  warnings: string[];
+  grade: 'Best fit' | 'OK' | 'Weak' | 'Poor';
+  group: TourGroup;
+  /** At most 3, the one that limits the score first. */
+  chips: TourChip[];
+  /** Best time on tour in local hours, 7.25 is 07:15. Null where no time fits or without a forecast. */
+  window: { startHour: number; endHour: number } | null;
+  /** With breaks and the way back. */
+  durationMin: number;
   metrics: {
+    /** Strongest wind at the top, with the effect of the terrain as on the map. */
     windKmh?: number;
+    /** Mean at the top. */
     cloudPct?: number;
+    /** Sum during the tour. */
     precipMm?: number;
+    /** Highest air temperature on the way up. */
     tempC?: number;
+    windChillC?: number;
+    /** At the start of a ski tour, the most on the way of a hike. */
     snowDepthCm?: number;
     snowQuality?: number;
+    newSnow24hCm?: number;
+    /** Climb without enough snow to ski. */
+    carrySkisM?: number;
+    /** Of the official bulletin, missing where there is none. */
     dangerLevel?: number;
+    /** 0 to 1 on the riskiest part, missing without a bulletin. */
     slabsExposure?: number;
+    /** Steepest slope on or next to the route. */
+    steepestDeg?: number;
   };
 }
 
@@ -377,6 +458,8 @@ export interface AppSettings {
   showScale: boolean;
   /** Marker at the device position. */
   showLocation: boolean;
+  /** Where drives to a tour begin. */
+  home: HomeLocation;
 }
 
 export interface AppUrlState {

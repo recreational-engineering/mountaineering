@@ -49,6 +49,7 @@ import {
   loadSavedTours,
   loadSettings,
   saveSettings,
+  saveTours,
   upsertTour,
 } from './data/storage';
 import { ForecastFiles } from './data/forecast-files';
@@ -72,7 +73,13 @@ import {
 import { APP_ADDRESS } from './config/brand';
 import { UserLocation } from './platform/user-location';
 import { preventPageZoom } from './platform/page-zoom';
-import { filterToursByAttributes, rankToursByConditions } from './tour/ranking';
+import { searchGoals } from './data/goal-search';
+import { searchHomePlaces } from './data/home-search';
+import { DriveTimes } from './tour/drive-time';
+import { filterToursByAttributes, TourRanker, type RankedTour } from './tour/ranking';
+import { isSkiTour } from './tour/planner';
+import { TourBuilder } from './tour/tour-builder';
+import { TrailNetwork } from './tour/trail-network';
 import type {
   AppMode,
   AppSettings,
@@ -88,6 +95,7 @@ import type {
   SeasonMode,
   TourAttribute,
   TourProfilePoint,
+  TourGoal,
   TourWaypoint,
   WeatherGrid,
   WeatherLayerId,
@@ -221,9 +229,7 @@ function bootstrap(): void {
   let tourFilters: TourAttribute[] = [];
   let selectedTourId: string | null = null;
   let selectedTourProfile: TourProfilePoint[] = [];
-  let drawMode = false;
-  let drawWaypoints: TourWaypoint[] = [];
-  let drawProfile: TourProfilePoint[] = [];
+  let ranking: { key: string; tours: RankedTour[] } = { key: '', tours: [] };
   let tourOfflineStatusMsg = '';
   let settingsOfflineStatusMsg = '';
   let offlinePacks: OfflineMapPack[] = [];
@@ -257,10 +263,34 @@ function bootstrap(): void {
   /** Overlay tiles are prepared on the page's own thread, one by one between the user's actions. */
   const whenPageIsFree = () => (videoExporting ? Promise.resolve() : untilSlidersRest());
   const cloudStore = new CloudForecastStore(forecastFiles);
+  const elevationAt = (lng: number, lat: number) =>
+    demCache.samplePoint(lng, lat, 13).then((p) => p.elevation, () => null);
+  const trailNetwork = new TrailNetwork(undefined, elevationAt);
+  const tourRanker = new TourRanker({
+    files: forecastFiles,
+    surface: surfaceStore,
+    dem: demCache,
+    avalanche: avalancheService,
+  });
+  const drives = new DriveTimes();
+  drives.setHome(settings.home);
+  const driveMinutes = (lng: number, lat: number) => (drives.ready ? drives.minutes(lng, lat) : null);
+  const drivesReady = () =>
+    drives.prepare(selectedDate).catch((err) => console.warn('[drive] no drive times:', err));
+  const tourBuilder = new TourBuilder({
+    network: trailNetwork,
+    season: () => season,
+    drivesReady,
+    driveMinutes,
+    elevationAt,
+    onChange: () => {
+      showBuiltTour();
+      renderTourPanel();
+    },
+  });
   let cancelScheduleRefresh: (() => void) | null = null;
   let persistUrlTimer: number | null = null;
 
-  const getCurrentHourIdx = (): number => weatherService.findHourIndex(selectedDate, selectedHour);
   const getCurrentPeriod = (): 'am' | 'pm' => (selectedHour < 12 ? 'am' : 'pm');
 
   const getActiveLayerIds = (): LayerId[] =>
@@ -578,10 +608,9 @@ function bootstrap(): void {
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
       renderWeatherLayers();
       syncSlabsSnow();
-      if (mode === 'tour' && !settingsOpen) {
-        renderTourPanel();
-      }
+      void rankTours();
     } catch {
+      void rankTours();
       if (layers.cloud.status === 'loading') {
         const hasFiles = cloudStore.hasFiles(selectedDate);
         layers.cloud.status = hasFiles ? 'live' : 'error';
@@ -629,9 +658,7 @@ function bootstrap(): void {
       if (lastInspection) {
         await refreshInspectionSlabs(lastInspection);
       }
-      if (mode === 'tour' && !settingsOpen) {
-        renderTourPanel();
-      }
+      void rankTours();
     } catch {
       if (reqSeq !== avalancheRequestSeq) return;
       layers['avalanche-official'].status = 'error';
@@ -640,6 +667,7 @@ function bootstrap(): void {
       layers['avalanche-detail'].detail = 'Error';
       layerCard.sync(season, basemap, layers, settings.snowlineMask);
       syncPinValues();
+      void rankTours();
     }
   };
 
@@ -708,10 +736,7 @@ function bootstrap(): void {
     const wasTour = mode === 'tour';
     settingsOpen = false;
     mode = 'location';
-    drawMode = false;
-    drawWaypoints = [];
-    drawProfile = [];
-    mapEl.classList.remove('cursor-plan');
+    tourBuilder.stop();
     if (wasTour) {
       mapController.setTourWaypoints([]);
     }
@@ -787,43 +812,139 @@ function bootstrap(): void {
     persistUrl();
   };
 
+  const rankingKey = () => `${selectedDate}/${season}`;
+  let rankingRun: AbortController | null = null;
+  /** What the last run was for. */
+  let rankingFor = '';
+  /** Ends when no run loads anything any more. */
+  let rankingDone: Promise<unknown> = Promise.resolve();
+  let rankingPaused = false;
+
+  /** Rates all saved tours for the selected day. Results that are still valid come from memory. */
+  const rankTours = async () => {
+    if (mode !== 'tour' || videoExporting || rankingPaused) return;
+    rankingRun?.abort();
+    const run = (rankingRun = new AbortController());
+    const key = (rankingFor = rankingKey());
+    const date = selectedDate;
+    renderTourPanel();
+    // Rated once the bulletins of that day are there. Their loading calls this again.
+    const bulletins = layers['avalanche-official'];
+    const needsBulletin = season === 'winter' || savedTours.some((t) => isSkiTour(t, season));
+    if (needsBulletin && bulletins.status !== 'error') {
+      if (bulletins.status !== 'loading' && loadedAvalancheDate !== selectedDate) void ensureAvalancheLoaded();
+      if (bulletins.status === 'loading') return;
+    }
+    await drivesReady();
+    if (run.signal.aborted) return;
+    renderTourPanel();
+    const show = (tours: RankedTour[]) => {
+      if (run.signal.aborted) return;
+      ranking = { key, tours };
+      renderTourPanel();
+    };
+    const inputs = savedTours.map((tour) => ({ tour, driveMinutes: driveToTour(tour) }));
+    const forecast = forecastFiles.getCreatedAt();
+    const ranked = tourRanker.rank(inputs, date, season, run.signal, (tours) => {
+      // An older order is better than one that jumps
+      if (ranking.key !== key) show(tours);
+    });
+    rankingDone = Promise.allSettled([rankingDone, ranked]);
+    try {
+      show(await ranked);
+      // The look after a newer forecast may have ended only now
+      await forecastFiles.refresh();
+      if (!run.signal.aborted && forecastFiles.getCreatedAt() !== forecast) void rankTours();
+    } catch (err) {
+      if (!run.signal.aborted) console.warn('[tours] ranking failed:', err);
+    }
+  };
+
+  const driveToTour = ({ waypoints: [start] }: SavedTour) => (start ? driveMinutes(start.lng, start.lat) : null);
+
   const renderTourPanel = () => {
     if (mode !== 'tour' || settingsOpen) return;
-    const filtered = filterToursByAttributes(savedTours, tourFilters);
-    const hourIdx = getCurrentHourIdx();
-
-    const ranked = rankToursByConditions(filtered, season, (tour) => {
-      const mid = tour.waypoints[Math.floor(tour.waypoints.length / 2)] ?? tour.waypoints[0];
-      const maxElev = tour.waypoints.reduce((m, w) => Math.max(m, w.elevation), 0);
-      if (!mid) return { summitElevM: maxElev };
-      const w = weatherService.sampleFromGrid(mid.lng, mid.lat, hourIdx, maxElev);
-      const avy = avalancheService.lookupAtPoint(mid.lng, mid.lat);
-      return {
-        summitElevM: maxElev,
-        windKmh: w?.windSpeedKmh,
-        cloudPct: w?.cloudTotal,
-        cloudAltitudeM: w?.cloudAltitudeM,
-        precipMm: w?.precipMm,
-        tempC: w?.temperatureC,
-        snowDepthCm: w?.snowDepthCm,
-        snowQuality: w?.snowQuality,
-        dangerLevel: avy?.maxLevel,
-      };
-    });
+    const rated = ranking.key === rankingKey() ? ranking.tours : [];
+    const place = new Map(rated.map((r, i) => [r.tour.id, { i, evaluation: r.evaluation }]));
+    const entries = filterToursByAttributes(savedTours, tourFilters)
+      .map((tour) => ({
+        tour,
+        evaluation: place.get(tour.id)?.evaluation ?? null,
+        driveMinutes: driveToTour(tour),
+      }))
+      .sort((a, b) => (place.get(a.tour.id)?.i ?? Infinity) - (place.get(b.tour.id)?.i ?? Infinity) || 0);
 
     tourPanel.render({
       season,
-      rankedTours: ranked,
+      entries,
       activeFilters: tourFilters,
       selectedTourId,
       selectedProfile: selectedTourProfile,
-      drawMode,
-      drawWaypoints,
-      drawProfile,
+      builder: tourBuilder,
       offlinePacks,
       offlineProgress,
       offlineStatus: tourOfflineStatusMsg,
     });
+  };
+
+  let fittedOptions: unknown = null;
+  /** Draws the tour that is being added. */
+  const showBuiltTour = () => {
+    const { mode: adding, goal, options, taps, waypoints, otherLines } = tourBuilder;
+    mapEl.classList.toggle('cursor-plan', adding !== 'off');
+    if (adding === 'off') {
+      const tour = mode === 'tour' ? savedTours.find((t) => t.id === selectedTourId) : undefined;
+      showTourLine(tour);
+      return;
+    }
+    const marks = adding === 'tap' ? taps : options.length > 0 ? tourEnds(waypoints) : goal ? [goal] : [];
+    mapController.setTourWaypoints(waypoints, marks, otherLines);
+    if (options.length > 0 && options !== fittedOptions) {
+      mapController.fitTour([...waypoints, ...otherLines.flat().map(([lng, lat]) => ({ lng, lat }))]);
+    }
+    fittedOptions = options;
+  };
+
+  const tourEnds = (waypoints: TourWaypoint[]) => [waypoints[0], waypoints[waypoints.length - 1]];
+
+  const showTourLine = (tour?: SavedTour) => {
+    if (!tour) mapController.setTourWaypoints([]);
+    // Lines along trails have too many points to mark each of them
+    else mapController.setTourWaypoints(tour.waypoints, tour.waypoints.length > 40 || tour.route ? tourEnds(tour.waypoints) : tour.waypoints);
+  };
+
+  const selectTour = async (tour: SavedTour) => {
+    const tSeq = ++tourSelectSeq;
+    selectedTourId = tour.id;
+    selectedTourProfile = [];
+    tourOfflineStatusMsg = '';
+    showTourLine(tour);
+    mapController.fitTour(tour.waypoints);
+    renderTourPanel();
+    const profile = await demCache.sampleRouteProfile(tour.waypoints, 80).catch(() => []);
+    if (tSeq !== tourSelectSeq || selectedTourId !== tour.id) return;
+    selectedTourProfile = profile;
+    renderTourPanel();
+  };
+
+  const enterTourMode = () => {
+    inspectSeq++;
+    mode = 'tour';
+    settingsOpen = false;
+    topBar.syncMode('tour', false);
+    settingsPanel.hide();
+    inspectorCard.hide();
+    if (!weatherService.getActiveGrid()) void ensureWeatherLoaded();
+    showBuiltTour();
+    void rankTours();
+    persistUrl();
+  };
+
+  const addTour = (tour: SavedTour) => {
+    savedTours = upsertTour(tour, savedTours);
+    void selectTour(tour);
+    if (!saveTours(savedTours)) tourOfflineStatusMsg = 'Storage is full. This tour is lost after a reload.';
+    void rankTours();
   };
 
   const renderSettingsPanel = async () => {
@@ -943,11 +1064,10 @@ function bootstrap(): void {
     if (lastInspection) {
       void refreshInspectionSlabs(lastInspection);
     }
-    if (mode === 'tour' && !settingsOpen) {
-      renderTourPanel();
-    } else if (settingsOpen) {
-      void renderSettingsPanel();
-    }
+    // Routes for the other season take other ways
+    tourBuilder.stop();
+    void rankTours();
+    if (settingsOpen) void renderSettingsPanel();
   };
 
   const handleScheduleChange = () => {
@@ -968,9 +1088,7 @@ function bootstrap(): void {
       setPinTime(lastInspection);
       void refreshInspectionSlabs(lastInspection);
     }
-    if (mode === 'tour' && !settingsOpen) {
-      renderTourPanel();
-    }
+    if (rankingFor !== rankingKey()) void rankTours();
     persistUrl();
   };
 
@@ -1003,37 +1121,8 @@ function bootstrap(): void {
     {
       onMapClick: (lng, lat) => {
         if (document.body.classList.contains('video-mode')) return;
-        if (mode === 'tour' && drawMode) {
-          void (async () => {
-            const dem = await demCache.samplePoint(lng, lat, 13).catch(() => ({
-              lng,
-              lat,
-              elevation: 0,
-              slopeDeg: 0,
-              aspectDeg: 0,
-              aspectCardinal: '—',
-            }));
-            if (mode !== 'tour' || !drawMode) return;
-            drawWaypoints = [
-              ...drawWaypoints,
-              {
-                id: `wp-${Date.now()}-${drawWaypoints.length}`,
-                lng,
-                lat,
-                elevation: dem.elevation,
-                slopeDeg: dem.slopeDeg,
-                label: `WP ${drawWaypoints.length + 1}`,
-              },
-            ];
-            mapController.setTourWaypoints(drawWaypoints);
-            const profile =
-              drawWaypoints.length >= 2
-                ? await demCache.sampleRouteProfile(drawWaypoints, 80).catch(() => [])
-                : [];
-            if (mode !== 'tour' || !drawMode) return;
-            drawProfile = profile;
-            renderTourPanel();
-          })();
+        if (mode === 'tour' && tourBuilder.mode !== 'off') {
+          void tourBuilder.tapMap(lng, lat);
         } else {
           void inspectPinLocation(lng, lat);
         }
@@ -1061,17 +1150,9 @@ function bootstrap(): void {
       settingsPanel.hide();
 
       if (mode === 'tour') {
-        inspectSeq++;
-        inspectorCard.hide();
-        mapEl.classList.toggle('cursor-plan', drawMode);
-        if (!weatherService.getActiveGrid()) void ensureWeatherLoaded();
-        if (season === 'winter') {
-          void ensureAvalancheLoaded();
-        }
-        renderTourPanel();
+        enterTourMode();
       } else {
-        drawMode = false;
-        mapEl.classList.remove('cursor-plan');
+        tourBuilder.stop();
         mapController.setTourWaypoints([]);
         tourPanel.hide();
         if (lastInspection) inspectorCard.render(lastInspection, season);
@@ -1098,33 +1179,9 @@ function bootstrap(): void {
       if (s.kind === 'tour' && s.tourId) {
         const tour = savedTours.find((t) => t.id === s.tourId);
         if (tour) {
-          inspectSeq++;
-          const tSeq = ++tourSelectSeq;
-          mode = 'tour';
-          settingsOpen = false;
-          drawMode = false;
-          selectedTourId = tour.id;
-          selectedTourProfile = [];
-          topBar.syncMode('tour', false);
-          settingsPanel.hide();
-          inspectorCard.hide();
-          mapController.setTourWaypoints(tour.waypoints);
-          mapController.fitTour(tour.waypoints);
-          if (!weatherService.getActiveGrid()) void ensureWeatherLoaded();
-          if (season === 'winter') void ensureAvalancheLoaded();
-          renderTourPanel();
-          persistUrl();
-          void demCache
-            .sampleRouteProfile(tour.waypoints, 80)
-            .then((p) => {
-              if (tSeq !== tourSelectSeq || selectedTourId !== tour.id) return;
-              selectedTourProfile = p;
-              renderTourPanel();
-            })
-            .catch(() => {
-              if (tSeq !== tourSelectSeq || selectedTourId !== tour.id) return;
-              renderTourPanel();
-            });
+          tourBuilder.stop();
+          enterTourMode();
+          void selectTour(tour);
         }
       } else if (s.lat !== undefined && s.lng !== undefined) {
         mode = 'location';
@@ -1132,6 +1189,7 @@ function bootstrap(): void {
         topBar.syncMode('location', false);
         settingsPanel.hide();
         tourPanel.hide();
+        tourBuilder.stop();
         mapController.setTourWaypoints([]);
         mapController.flyTo(s.lng, s.lat, s.kind === 'city' ? 11.4 : 12.8);
         void inspectPinLocation(
@@ -1280,6 +1338,14 @@ function bootstrap(): void {
       inspectorCard.render(inspection, season);
     },
     isFavorited: (lng, lat) => isFavorite(lat, lng, favorites),
+    onPlanTour: ({ dem, placeName, category }) => {
+      const elevationM = Math.round(dem.elevation);
+      const kind = category === 'peak' || category === 'hut' ? category : 'point';
+      const goal: TourGoal = { name: placeName ?? `Point ${elevationM} m`, kind, lng: dem.lng, lat: dem.lat, elevationM };
+      clearPin();
+      enterTourMode();
+      void tourBuilder.setGoalNear(goal);
+    },
     onPickHour: (hour) => bottomBar.goToHour(hour),
     onShare: ({ placeName }) => shareLink(placeName ?? 'Mountaineering', `https://${APP_ADDRESS}/${buildHash(getLinkState())}`),
   });
@@ -1287,8 +1353,7 @@ function bootstrap(): void {
   const tourPanel = new TourPanel(sideDrawerMount, {
     onClose: () => {
       mode = 'location';
-      drawMode = false;
-      mapEl.classList.remove('cursor-plan');
+      tourBuilder.stop();
       mapController.setTourWaypoints([]);
       topBar.syncMode('location', false);
       tourPanel.hide();
@@ -1299,19 +1364,7 @@ function bootstrap(): void {
       else tourFilters = [...tourFilters, attr];
       renderTourPanel();
     },
-    onSelectTour: async (tour) => {
-      const tSeq = ++tourSelectSeq;
-      selectedTourId = tour.id;
-      selectedTourProfile = [];
-      tourOfflineStatusMsg = '';
-      mapController.setTourWaypoints(tour.waypoints);
-      mapController.fitTour(tour.waypoints);
-      renderTourPanel();
-      const profile = await demCache.sampleRouteProfile(tour.waypoints, 80).catch(() => []);
-      if (tSeq !== tourSelectSeq || selectedTourId !== tour.id) return;
-      selectedTourProfile = profile;
-      renderTourPanel();
-    },
+    onSelectTour: (tour) => void selectTour(tour),
     onDeleteTour: (tourId) => {
       savedTours = deleteTour(tourId, savedTours);
       if (selectedTourId === tourId) {
@@ -1324,36 +1377,25 @@ function bootstrap(): void {
     onImportGpxFile: async (xml, filename) => {
       const pts = parseGpxWaypoints(xml);
       if (pts.length < 2) return;
-      const stride = pts.length > 36 ? Math.ceil(pts.length / 36) : 1;
-      const picked = pts.filter((_, i) => i === 0 || i === pts.length - 1 || i % stride === 0);
-      const wps: TourWaypoint[] = picked.map((p, i) => ({
-        id: `gpx-${Date.now()}-${i}`,
-        lng: p.lng,
-        lat: p.lat,
-        elevation: p.elevation ?? 0,
-        slopeDeg: 0,
-        label: `WP ${i + 1}`,
-      }));
-      const cleanName = filename.replace(/\.gpx$/i, '').slice(0, 60) || 'Imported GPX Tour';
-      const newTour: SavedTour = {
+      const stride = Math.ceil(pts.length / 300);
+      const picked = pts.filter((_, i) => i === pts.length - 1 || i % stride === 0);
+      const waypoints = await Promise.all(
+        picked.map(async (p, i) => ({
+          id: String(i),
+          lng: p.lng,
+          lat: p.lat,
+          elevation: p.elevation ?? (await elevationAt(p.lng, p.lat)) ?? 0,
+          slopeDeg: 0,
+        }))
+      );
+      addTour({
         id: `tour-${Date.now()}`,
-        name: cleanName,
+        name: filename.replace(/\.gpx$/i, '').slice(0, 60) || 'Imported tour',
         attributes: [season === 'winter' ? 'ski' : 'hike'],
-        waypoints: wps,
+        waypoints,
         gpxXml: xml,
         createdAt: Date.now(),
-      };
-      const tSeq = ++tourSelectSeq;
-      savedTours = upsertTour(newTour, savedTours);
-      selectedTourId = newTour.id;
-      selectedTourProfile = [];
-      mapController.setTourWaypoints(wps);
-      mapController.fitTour(wps);
-      renderTourPanel();
-      const profile = await demCache.sampleRouteProfile(wps, 80).catch(() => []);
-      if (tSeq !== tourSelectSeq || selectedTourId !== newTour.id) return;
-      selectedTourProfile = profile;
-      renderTourPanel();
+      });
     },
     onExportTourGpx: (tour) => {
       const xml = tour.gpxXml ?? exportTourToGpx(tour.waypoints, tour.name);
@@ -1386,51 +1428,20 @@ function bootstrap(): void {
       tourOfflineStatusMsg = 'Offline map removed.';
       renderTourPanel();
     },
-    onStartDrawTour: () => {
-      drawMode = true;
-      drawWaypoints = [];
-      drawProfile = [];
-      mapEl.classList.add('cursor-plan');
-      mapController.setTourWaypoints([]);
-      renderTourPanel();
+    onStartAdding: (adding) => tourBuilder.start(adding),
+    onSearchGoal: (query) => {
+      const { lng, lat } = mapController.map.getCenter();
+      return searchGoals(query, { lng, lat });
     },
-    onCancelDrawTour: () => {
-      drawMode = false;
-      drawWaypoints = [];
-      drawProfile = [];
-      mapEl.classList.remove('cursor-plan');
-      mapController.setTourWaypoints([]);
-      renderTourPanel();
+    onPickGoal: (goal) => {
+      mapController.flyTo(goal.lng, goal.lat, 12);
+      void tourBuilder.setGoal(goal);
     },
-    onUndoDrawPoint: async () => {
-      drawWaypoints = drawWaypoints.slice(0, -1);
-      mapController.setTourWaypoints(drawWaypoints);
-      const profile =
-        drawWaypoints.length >= 2
-          ? await demCache.sampleRouteProfile(drawWaypoints, 80).catch(() => [])
-          : [];
-      if (mode !== 'tour' || !drawMode) return;
-      drawProfile = profile;
-      renderTourPanel();
-    },
-    onSaveDrawnTour: (name, attributes) => {
-      if (drawWaypoints.length < 2) return;
-      const newTour: SavedTour = {
-        id: `tour-${Date.now()}`,
-        name,
-        attributes,
-        waypoints: drawWaypoints,
-        gpxXml: exportTourToGpx(drawWaypoints, name),
-        createdAt: Date.now(),
-      };
-      savedTours = upsertTour(newTour, savedTours);
-      selectedTourId = newTour.id;
-      selectedTourProfile = drawProfile;
-      drawMode = false;
-      drawWaypoints = [];
-      drawProfile = [];
-      mapEl.classList.remove('cursor-plan');
-      renderTourPanel();
+    onAddTour: (name, attributes) => {
+      const tour = tourBuilder.build(name, attributes);
+      if (!tour) return;
+      tourBuilder.stop();
+      addTour(tour);
     },
   });
 
@@ -1442,6 +1453,14 @@ function bootstrap(): void {
       if (mode === 'tour') renderTourPanel();
       else if (lastInspection) inspectorCard.render(lastInspection, season);
     },
+    onChangeHome: (home) => {
+      settings.home = home;
+      saveSettings(settings);
+      drives.setHome(home);
+      void renderSettingsPanel();
+      void rankTours();
+    },
+    onSearchHome: (query) => searchHomePlaces(query),
     onChangeSeason: (next) => applySeason(next, true),
     onToggle3D: (enabled) => set3D(enabled),
     onToggleHillshade: (enabled) => {
@@ -1665,6 +1684,11 @@ function bootstrap(): void {
         throw new Error('The cloud forecast could not be loaded. Please try again while online.');
       }
       signal.throwIfAborted();
+      // A ranking loads forecast files, which the video would take for an update
+      rankingPaused = true;
+      rankingRun?.abort();
+      rankingFor = '';
+      await rankingDone;
       videoGrids = currentGrids();
       // Ends a slider movement that is still going on
       bottomBar.settle();
@@ -1686,6 +1710,7 @@ function bootstrap(): void {
         });
       } finally {
         videoExporting = false;
+        rankingPaused = false;
         mapController.setOverlaysMoving(false);
         // A long video pushes the prepared hours of the selected day out of memory
         preparedClouds.date = '';
@@ -1751,7 +1776,7 @@ function bootstrap(): void {
     void ensureAvalancheLoaded();
   }
   if (mode === 'tour') {
-    renderTourPanel();
+    void rankTours();
   } else if (urlState.pin) {
     void inspectPinLocation(urlState.pin.lng, urlState.pin.lat, urlState.pin.name);
   }

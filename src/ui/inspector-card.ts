@@ -12,6 +12,7 @@ export interface InspectorCallbacks {
   onClose: () => void;
   onAddFavorite: (inspection: PointInspection) => void;
   isFavorited: (lng: number, lat: number) => boolean;
+  onPlanTour: (inspection: PointInspection) => void;
   onPickHour: (hour: number) => void;
   /** True when the link was copied, because this browser cannot share. */
   onShare: (inspection: PointInspection) => Promise<boolean>;
@@ -184,6 +185,8 @@ function renderOfficialBulletin(avy: AvalancheRegionData | null): string {
 const CHEVRON_DOWN_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
 const CHEVRON_UP_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>`;
 
+const TOUR_BUTTON =
+  '<button type="button" class="icon-btn" id="inspector-tour-btn" title="Tour to this place" aria-label="Tour to this place"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="5" r="2.5"/><path d="M7.5 18C12 16 11 8 16.5 6"/></svg></button>';
 const SHARE_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 12v8h14v-8"/></svg>`;
 const SHARE_BUTTON = `<button type="button" class="icon-btn" id="inspector-share-btn" title="Share this place" aria-label="Share this place">${SHARE_SVG}</button>`;
 
@@ -252,7 +255,8 @@ export function buildCompactInspectorHtml(
           </div>
         </button>
         <div class="inspector-compact-actions">
-          ${favButton(alreadyFav)}
+          ${TOUR_BUTTON}
+            ${favButton(alreadyFav)}
           <button type="button" class="icon-btn" id="inspector-close-btn" title="Clear pin" aria-label="Clear pin and close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
         </div>
       </aside>
@@ -286,6 +290,7 @@ export function buildExpandedInspectorHtml(
             <div class="note">${dem.lat.toFixed(4)}°N, ${dem.lng.toFixed(4)}°E</div>
           </div>
           <div class="panel-actions">
+            ${TOUR_BUTTON}
             ${SHARE_BUTTON}
             ${favButton(alreadyFav)}
             <button type="button" class="icon-btn" id="inspector-collapse-btn" aria-expanded="true" title="Collapse details" aria-label="Collapse location details">${CHEVRON_UP_SVG}</button>
@@ -443,6 +448,9 @@ export class InspectorCard {
         this.callbacks.onClose();
       });
 
+    this.container
+      .querySelector<HTMLButtonElement>('#inspector-tour-btn')
+      ?.addEventListener('click', () => this.callbacks.onPlanTour(data));
     for (const btn of this.container.querySelectorAll<HTMLButtonElement>('.day-hour')) {
       btn.addEventListener('click', () => this.callbacks.onPickHour(Number(btn.dataset.hour)));
     }

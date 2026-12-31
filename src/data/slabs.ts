@@ -199,11 +199,23 @@ function angularDifferenceDeg(a: number, b: number): number {
   return Math.abs(diff);
 }
 
+export type WarningWeather = Pick<
+  WeatherPointSample,
+  | 'freshSnow24hCm'
+  | 'windSpeedKmh'
+  | 'windGustsKmh'
+  | 'windDirectionDeg'
+  | 'rainMm'
+  | 'snowDepthCm'
+  | 'temperatureC'
+  | 'freezingLevelM'
+>;
+
 /**
  * Post-bulletin weather warning flags for avalanche terrain planning.
  */
 export function computeAvalancheWarningFlags(
-  weather: WeatherPointSample | null,
+  weather: WarningWeather | null,
   dem: DemSample,
   bulletin: AvalancheRegionData | null
 ): WarningFlag[] {

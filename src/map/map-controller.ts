@@ -425,14 +425,17 @@ export class MapController {
           type: 'line',
           source: 'tour-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: { 'line-color': '#000000', 'line-width': 6, 'line-opacity': 0.75 },
+          paint: { 'line-color': '#000000', 'line-width': ['case', ['get', 'isOther'], 4, 6], 'line-opacity': 0.75 },
         },
         {
           id: 'tour-line-core',
           type: 'line',
           source: 'tour-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: { 'line-color': '#ff3ec8', 'line-width': 3 },
+          paint: {
+            'line-color': ['case', ['get', 'isOther'], '#b9a5b4', '#ff3ec8'],
+            'line-width': ['case', ['get', 'isOther'], 2, 3],
+          },
         },
         // Labels. The map gives space to the last one first, so towns win over peaks.
         PEAK_LABEL_LAYER,
@@ -932,38 +935,41 @@ export class MapController {
     }
   }
 
-  setTourWaypoints(waypoints: TourWaypoint[]): void {
+  /** Draws a tour, with markers at some places and thin lines for the other routes on offer. */
+  setTourWaypoints(
+    waypoints: TourWaypoint[],
+    marks: Array<{ lng: number; lat: number }> = waypoints,
+    others: number[][][] = []
+  ): void {
     for (const m of this.waypointMarkers) m.remove();
     this.waypointMarkers = [];
 
-    const coords = waypoints.map((w) => [w.lng, w.lat]);
-    const fc: GeoJsonFeatureCollection =
-      coords.length >= 2
-        ? {
-            type: 'FeatureCollection',
-            features: [
-              {
-                type: 'Feature',
-                geometry: { type: 'LineString', coordinates: coords },
-                properties: {},
-              },
-            ],
-          }
-        : EMPTY_FC;
+    const lineOf = (coordinates: number[][], isOther: boolean) => ({
+      type: 'Feature' as const,
+      geometry: { type: 'LineString' as const, coordinates },
+      properties: { isOther },
+    });
+    const fc: GeoJsonFeatureCollection = {
+      type: 'FeatureCollection',
+      features: [
+        ...others.map((line) => lineOf(line.map(([lng, lat]) => [lng, lat]), true)),
+        ...(waypoints.length >= 2 ? [lineOf(waypoints.map((w) => [w.lng, w.lat]), false)] : []),
+      ],
+    };
 
     this.whenReady(() => {
       const src = this.map.getSource('tour-line') as GeoJSONSource | undefined;
       src?.setData(fc as unknown as Parameters<GeoJSONSource['setData']>[0]);
     });
 
-    waypoints.forEach((wp, i) => {
+    const isNumbered = marks.length > 2;
+    marks.forEach(({ lng, lat }, i) => {
       const el = document.createElement('div');
       el.className = 'wp-marker';
-      if (i === 0) el.classList.add('start');
-      else if (i === waypoints.length - 1 && waypoints.length > 1) el.classList.add('end');
-      el.textContent = String(i + 1);
-      const marker = new Marker({ element: el }).setLngLat([wp.lng, wp.lat]).addTo(this.map);
-      this.waypointMarkers.push(marker);
+      if (i === 0 && marks.length > 1) el.classList.add('start');
+      else if (i === marks.length - 1) el.classList.add('end');
+      if (isNumbered) el.textContent = String(i + 1);
+      this.waypointMarkers.push(new Marker({ element: el }).setLngLat([lng, lat]).addTo(this.map));
     });
   }
 
@@ -998,7 +1004,7 @@ export class MapController {
       : { top: 70, left: 70, right: 410, bottom: 70 };
   }
 
-  fitTour(waypoints: TourWaypoint[]): void {
+  fitTour(waypoints: Array<{ lng: number; lat: number }>): void {
     if (waypoints.length === 0) return;
     if (waypoints.length === 1) {
       this.flyTo(waypoints[0].lng, waypoints[0].lat, 12.8);

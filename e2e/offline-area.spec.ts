@@ -210,6 +210,28 @@ test('changes hour and day, searches and shows tours without internet', async ()
   await expect(page.locator('#tour-panel [data-tour-id]').first()).toBeVisible();
 });
 
+test('adds a tour by its goal and rates it without internet', async () => {
+  await open(12);
+  await page.locator('#tool-tour-btn').click();
+  await page.locator('#tour-new-btn').click();
+  await page.locator('#tour-goal-input').fill('Pfeishütte');
+  await page.locator('#tour-goal-results button').first().click();
+  const route = page.locator('#tour-panel [data-option]').first();
+  await expect(route).toContainText(/Drive 1 h \d+/);
+  await expect(route).toContainText(/\+\d+ m/);
+  await page.locator('#tour-add-btn').click();
+  const card = page.locator('#tour-panel .tour-card.selected');
+  await expect(card).toContainText('Pfeishütte');
+  await expect(card.locator('.tour-score-badge')).not.toHaveText('…', { timeout: 20_000 });
+
+  await page.locator('#tool-settings-btn').click();
+  await page.locator('#settings-home-input').fill('Innsbruck');
+  await page.locator('#settings-home-results button').first().click();
+  await expect(page.locator('#settings-home-name')).toHaveText('Innsbruck');
+  await page.locator('#tool-tour-btn').click();
+  await expect(card).toContainText(/Drive \d+ min/);
+});
+
 test('shows the day at the pin, and keeps the pin and the view when opened again', async () => {
   await open(13, 'temp');
   const { width, height } = page.viewportSize()!;

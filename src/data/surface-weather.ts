@@ -130,7 +130,7 @@ function toSeries(
 }
 
 /** Open-Meteo reports snowfall in cm and counts 0.7 cm for each mm of water. */
-const SNOW_CM_PER_MM = 0.7;
+export const SNOW_CM_PER_MM = 0.7;
 /** WMO codes from 95 on are thunderstorms. */
 const THUNDERSTORM_CODE = 95;
 /** Energy for thunderclouds (J/kg) from which Open-Meteo itself calls rain a convective shower. */

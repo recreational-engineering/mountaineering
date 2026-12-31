@@ -1229,17 +1229,57 @@ input[type='range']::-moz-range-thumb {
   flex-shrink: 0;
 }
 
-.tour-score-badge.Excellent,
-.tour-score-badge.Good {
+.tour-score-badge.best,
+.tour-score-badge.ok {
   color: var(--ok);
 }
 
-.tour-score-badge.Fair {
+.tour-score-badge.weak {
   color: var(--warn);
 }
 
-.tour-score-badge.Poor {
+.tour-score-badge.poor {
   color: var(--danger);
+}
+
+.tour-list > .panel-section {
+  border-bottom: 1px solid var(--border);
+}
+
+button.tour-card {
+  width: 100%;
+  border-width: 0 0 1px;
+  background: transparent;
+  text-align: left;
+}
+
+.tour-group {
+  padding: 12px 12px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tour-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.tour-reasons .good {
+  color: var(--ok);
+}
+
+.tour-reasons .warn {
+  color: var(--warn);
+}
+
+.tour-reasons .bad {
+  color: var(--danger);
+}
+
+.panel-section .search-results {
+  margin: 0 -12px;
 }
 
 .profile-svg {

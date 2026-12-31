@@ -1,27 +1,569 @@
-import type { SavedTour, SeasonMode, TourAttribute, TourScore } from '../types';
+import type { DemTileCache } from '../data/dem';
+import type { SavedTour, SeasonMode, TourAttribute, TourChip, TourGroup, TourScore } from '../types';
+import { dayLimits, startHours } from './day-window';
+import { Pacer } from './pacer';
+import { isOutAndBack, isSkiTour, scheduleTour, type TourSchedule } from './planner';
+import {
+  assessTourDanger,
+  exposureOnTour,
+  type ExposureOnTour,
+  type RankingAvalanche,
+  type TourDanger,
+} from './tour-avalanche';
+import { RULES } from './tour-rules';
+import { analyseTourTerrain, type TourTerrain } from './tour-terrain';
+import {
+  atHour,
+  loadTourWeather,
+  tempAt,
+  type RankingFiles,
+  type RankingSurface,
+  type TourWeather,
+} from './tour-weather';
 
-export interface TourConditionInput {
-  windKmh?: number;
-  cloudPct?: number;
-  cloudAltitudeM?: number | null;
-  summitElevM: number;
-  precipMm?: number;
-  tempC?: number;
-  snowDepthCm?: number;
-  snowQuality?: number;
-  dangerLevel?: number;
-  slabsExposure?: number;
+export interface TourDayInput {
+  tour: SavedTour;
+  /** Null where it is not known. The start is then not held back by the drive. */
+  driveMinutes: number | null;
 }
 
-function clamp(val: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, val));
+export interface RankedTour {
+  tour: SavedTour;
+  evaluation: TourScore;
 }
 
-function scoreToGrade(score: number): TourScore['grade'] {
-  if (score >= 78) return 'Excellent';
-  if (score >= 60) return 'Good';
-  if (score >= 40) return 'Fair';
-  return 'Poor';
+export interface RankerDeps {
+  files: RankingFiles;
+  surface: RankingSurface;
+  dem: Pick<DemTileCache, 'getTile'>;
+  avalanche: RankingAvalanche;
+}
+
+/** Conditions from the start to the end of a tour. NaN where the forecast has nothing. */
+export interface TourConditions {
+  isSki: boolean;
+  /** Null for summer hikes, where avalanches are not looked at. */
+  avalanche: ExposureOnTour | null;
+  precipMm: number;
+  maxPrecipMmh: number;
+  snowMm: number;
+  topWindKmh: number;
+  topCloudPct: number;
+  hottestC: number;
+  windChillC: number;
+  thunder: 'none' | 'possible' | 'storm' | 'unknown';
+  /** The most on the way. */
+  pathSnowCm: number;
+  startSnowCm: number;
+  /** Climb up to enough snow to ski. Infinity where the whole tour has too little, 0 where nothing has to be carried. */
+  carrySkisM: number;
+  /** Mean where there is snow, 0 without any. */
+  snowQuality: number;
+  /** NaN where it snowed before the forecast starts, and nobody knows how much. */
+  newSnowCm: number;
+  warning: 'wind_loading' | 'rain_on_snow' | 'wet_snow' | 'fresh_snow' | null;
+}
+
+/** One reason for a score. */
+interface Factor {
+  weight: number;
+  /** 0 to 1. */
+  quality: number;
+  /** Highest score it leaves. */
+  cap: number;
+  text: string | null;
+  /** Shown when it takes nothing from the score. */
+  goodText?: string | null;
+  isAlwaysShown?: boolean;
+}
+
+const MAX_CHIPS = 3;
+/** Points of the score that a condition has to take to be named. */
+const NAMED_FROM = 5;
+const WARNING_TEXT = {
+  wind_loading: 'Wind-loaded slopes',
+  rain_on_snow: 'Rain on snow',
+  wet_snow: 'Wet snow',
+  fresh_snow: 'New snow',
+};
+const GROUPS: Record<TourGroup, number> = { Rated: 0, 'No bulletin': 1, 'Too long today': 2, 'No forecast': 2 };
+
+/** Straight line between full marks and none. Nothing known gives none. */
+function quality(value: number, [best, worst]: number[]): number {
+  return Number.isNaN(value) ? 0 : Math.min(1, Math.max(0, (worst - value) / (worst - best)));
+}
+
+/** The highest score that a value leaves. `sign` is -1 where low values are the bad ones. */
+function capOf(value: number, steps: number[][], sign = 1): number {
+  return steps.find(([from]) => sign * value >= sign * from)?.[1] ?? 100;
+}
+
+function exposureCap(exposure: number): number {
+  const steps = RULES.cap.exposure;
+  if (exposure < steps[0][0]) return 100;
+  const i = Math.max(1, steps.findIndex(([from]) => exposure <= from));
+  const [[from, high], [to, low]] = [steps[i - 1], steps[i]];
+  return high - (high - low) * Math.min(1, (exposure - from) / (to - from));
+}
+
+const whole = (v: number) => (Math.round(v) + 0).toString().replace('-', '−');
+
+function thunderFactor(c: TourConditions): Factor {
+  // Hardly any in winter, so a gap says nothing there
+  const thunder = c.avalanche && c.thunder === 'unknown' ? 'none' : c.thunder;
+  const cap = { none: 100, possible: RULES.cap.thunderPossible, unknown: RULES.cap.thunderPossible, storm: RULES.cap.thunderstorm };
+  const text = { none: null, possible: 'Thunder possible', unknown: 'Thunder not known', storm: 'Thunderstorms' };
+  return { weight: 0, quality: 1, cap: cap[thunder], text: text[thunder] };
+}
+
+function skyFactor({ topCloudPct: pct }: TourConditions, weight: number): Factor {
+  return {
+    weight,
+    quality: quality(pct, RULES.scale.cloudPct),
+    cap: 100,
+    text: pct >= 70 ? 'Cloudy' : `Clouds ${whole(pct)}%`,
+    goodText: pct <= 25 ? 'Clear' : null,
+  };
+}
+
+function windFactor({ topWindKmh: kmh }: TourConditions, weight: number, scale: number[], caps: number[][]): Factor {
+  return {
+    weight,
+    quality: quality(kmh, scale),
+    cap: capOf(kmh, caps),
+    text: `Wind ${whole(kmh)} km/h`,
+    goodText: kmh <= scale[0] ? 'Light wind' : null,
+  };
+}
+
+function hikeFactors(c: TourConditions): Factor[] {
+  const { scale, cap } = RULES;
+  const weight = RULES.weight.hike;
+  const heat = quality(c.hottestC, scale.heatC);
+  const chill = quality(c.windChillC, scale.windChillC);
+  return [
+    {
+      weight: weight.rain,
+      quality: quality(c.precipMm, scale.hikeRainMm),
+      cap: capOf(c.maxPrecipMmh, cap.hikeRainMmh),
+      text: `${c.snowMm > c.precipMm / 2 ? 'Snowfall' : 'Rain'} ${c.precipMm < 1 ? '<1' : whole(c.precipMm)} mm`,
+      goodText: c.precipMm < 0.2 ? 'Dry' : null,
+    },
+    windFactor(c, weight.wind, scale.hikeWindKmh, cap.hikeWindKmh),
+    skyFactor(c, weight.sky),
+    {
+      weight: weight.temperature,
+      quality: Math.min(heat, chill),
+      cap: capOf(c.windChillC, cap.windChillC, -1),
+      text: heat < chill ? `Hot, ${whole(c.hottestC)} °C` : `Feels ${whole(c.windChillC)} °C`,
+    },
+    {
+      weight: weight.pathSnow,
+      quality: quality(c.pathSnowCm, scale.pathSnowCm),
+      cap: capOf(c.pathSnowCm, cap.pathSnowCm),
+      text: Number.isNaN(c.pathSnowCm) ? 'Snow not known' : 'Snow on path',
+    },
+    thunderFactor(c),
+  ];
+}
+
+function skiFactors(c: TourConditions): Factor[] {
+  const { scale, cap } = RULES;
+  const weight = RULES.weight.ski;
+  return [
+    {
+      weight: weight.snowQuality,
+      quality: quality(c.snowQuality, scale.snowQuality),
+      cap: 100,
+      text: c.snowQuality < 35 ? 'Old snow' : null,
+      goodText: c.snowQuality >= 75 ? 'Fresh snow' : null,
+    },
+    {
+      weight: weight.startSnow,
+      quality: quality(c.startSnowCm, scale.startSnowCm),
+      cap: capOf(c.carrySkisM, cap.carrySkisM),
+      text:
+        c.carrySkisM === Infinity
+          ? 'Too little snow'
+          : c.carrySkisM >= cap.carrySkisM[1][0]
+            ? `Carry skis ${whole(c.carrySkisM / 10)}0 m`
+            : 'Little snow at start',
+    },
+    windFactor(c, weight.wind, scale.skiWindKmh, cap.skiWindKmh),
+    skyFactor(c, weight.sky),
+    {
+      weight: weight.rain,
+      quality: quality(c.precipMm, scale.skiPrecipMm),
+      cap: 100,
+      text: c.snowMm > c.precipMm / 2 ? 'Snowfall' : `Rain ${whole(c.precipMm)} mm`,
+    },
+    {
+      weight: weight.temperature,
+      quality: quality(c.windChillC, scale.windChillC),
+      cap: capOf(c.windChillC, cap.windChillC, -1),
+      text: `Feels ${whole(c.windChillC)} °C`,
+    },
+    thunderFactor(c),
+  ];
+}
+
+function avalancheFactors(c: TourConditions, a: ExposureOnTour): Factor[] {
+  const { cap } = RULES;
+  const caps = [a.hasBulletin ? exposureCap(a.exposure) : a.hasSteep ? cap.noBulletinSteep : cap.noBulletin];
+  if (a.steepAtLevel >= 3) caps.push(cap.tooSteepForLevel);
+  else if (a.steepAtLevel === 2) caps.push(cap.steepAtModerate);
+  if (a.level >= 5) caps.push(cap.level5);
+  else if (a.level === 4) caps.push(a.hasSteep ? cap.level4Steep : cap.level4);
+  const level = a.hasBulletin ? `Level ${a.officialLevel}` : 'No bulletin';
+  const heavy = c.newSnowCm >= RULES.snow.newSnowCm;
+  const isSnowUnknown = Number.isNaN(c.newSnowCm);
+  const isWarned = heavy || isSnowUnknown || c.warning !== null;
+  return [
+    {
+      weight: RULES.weight.avalanche,
+      quality: quality(a.exposure, RULES.scale.exposure),
+      cap: Math.min(...caps),
+      text: `${level}, ${a.steepest ?? 'below 30°'}`,
+      isAlwaysShown: true,
+    },
+    {
+      weight: 0,
+      quality: 1,
+      cap: isWarned ? cap.newSnowOrWarning : 100,
+      text: heavy ? `${whole(c.newSnowCm)} cm new snow` : c.warning ? WARNING_TEXT[c.warning] : isSnowUnknown ? 'New snow, amount not known' : null,
+    },
+  ];
+}
+
+export function gradeOf(score: number): TourScore['grade'] {
+  const { best, ok, weak } = RULES.grade;
+  return score >= best ? 'Best fit' : score >= ok ? 'OK' : score >= weak ? 'Weak' : 'Poor';
+}
+
+function chipsOf(factors: Factor[]): TourChip[] {
+  const total = factors.reduce((sum, f) => sum + f.weight, 0);
+  const named = factors
+    .map((f) => ({ ...f, takes: Math.max(100 - f.cap, (100 * f.weight * (1 - f.quality)) / total) }))
+    .flatMap((f): Array<{ takes: number; isAlwaysShown: boolean; chip: TourChip }> => {
+      const isAlwaysShown = f.isAlwaysShown ?? false;
+      if (f.text && (f.takes >= NAMED_FROM || isAlwaysShown)) {
+        const tone = f.cap <= 40 ? 'bad' : f.takes >= NAMED_FROM ? 'warn' : 'plain';
+        return [{ takes: f.takes, isAlwaysShown, chip: { text: f.text, tone } }];
+      }
+      return f.goodText ? [{ takes: -1, isAlwaysShown, chip: { text: f.goodText, tone: 'good' } }] : [];
+    })
+    .sort((a, b) => b.takes - a.takes);
+  const shown = named.slice(0, MAX_CHIPS);
+  const missing = named.slice(MAX_CHIPS).find((n) => n.isAlwaysShown);
+  if (missing) shown[MAX_CHIPS - 1] = missing;
+  return shown.map((n) => n.chip);
+}
+
+/** Score of a tour from its conditions. Worse conditions never give a higher one. */
+export function rateConditions(c: TourConditions): { score: number; chips: TourChip[] } {
+  const factors = [
+    ...(c.avalanche ? avalancheFactors(c, c.avalanche) : []),
+    ...(c.isSki ? skiFactors(c) : hikeFactors(c)),
+  ];
+  const total = factors.reduce((sum, f) => sum + f.weight, 0);
+  const sum = factors.reduce((s, f) => s + f.weight * f.quality, 0);
+  const score = Math.round(Math.min((100 * sum) / total, ...factors.map((f) => f.cap)));
+  return { score, chips: chipsOf(factors) };
+}
+
+/** Wind chill in the formula of the weather services. */
+export function windChill(tempC: number, kmh: number): number {
+  if (tempC > 10 || kmh < 4.8) return tempC;
+  const v = kmh ** 0.16;
+  return Math.min(tempC, 13.12 + 0.6215 * tempC - 11.37 * v + 0.3965 * tempC * v);
+}
+
+/** Everything about a tour on a day that does not depend on when it starts. */
+interface TourDay {
+  terrain: TourTerrain;
+  schedule: TourSchedule;
+  weather: TourWeather;
+  danger: TourDanger | null;
+  isSki: boolean;
+}
+
+function conditionsAt(day: TourDay, startHour: number): TourConditions {
+  const { terrain, schedule, weather, danger, isSki } = day;
+  const { points, stationOf, topIndex } = terrain;
+  const topM = points[topIndex].elevation;
+  const hourAt = (minute: number) => Math.min(24, startHour + minute / 60);
+  const c: TourConditions = {
+    isSki,
+    avalanche: danger && exposureOnTour(danger, terrain, (i) => hourAt(schedule.lastPassMin[i]) >= 12),
+    precipMm: 0,
+    maxPrecipMmh: 0,
+    snowMm: 0,
+    topWindKmh: 0,
+    topCloudPct: 0,
+    hottestC: -Infinity,
+    windChillC: Infinity,
+    thunder: 'none',
+    pathSnowCm: 0,
+    startSnowCm: atHour(weather.stations[0].depthCm, startHour),
+    carrySkisM: 0,
+    snowQuality: 0,
+    newSnowCm: 0,
+    warning: null,
+  };
+  // Math.max and Math.min keep NaN, so a gap in the forecast stays visible
+  let cloudSteps = 0;
+  let snowSteps = 0;
+  const { thunder } = RULES;
+  const top = weather.stations[stationOf[topIndex]];
+  schedule.steps.forEach(({ minute, index, isBeforeTop }, k) => {
+    const hour = hourAt(minute);
+    const s = weather.stations[stationOf[index]];
+    const hours = ((schedule.steps[k + 1]?.minute ?? minute) - minute) / 60;
+    const mmh = atHour(s.precipMmh, hour);
+    c.precipMm += mmh * hours;
+    c.snowMm += atHour(s.snowMmh, hour) * hours;
+    c.maxPrecipMmh = Math.max(c.maxPrecipMmh, mmh);
+    c.pathSnowCm = Math.max(c.pathSnowCm, atHour(s.depthCm, hour));
+    if (isBeforeTop) c.hottestC = Math.max(c.hottestC, tempAt(s, points[index].elevation, hour));
+    if (points[index].elevation >= topM - RULES.way.topZoneM) {
+      const kmh = atHour(weather.topWindKmh, hour);
+      c.topWindKmh = Math.max(c.topWindKmh, kmh);
+      c.windChillC = Math.min(c.windChillC, windChill(tempAt(top, topM, hour), kmh));
+      c.topCloudPct += atHour(top.cloudPct, hour);
+      cloudSteps++;
+    }
+    const lightning = atHour(s.lightning, hour);
+    if (Number.isNaN(lightning)) {
+      if (c.thunder === 'none') c.thunder = 'unknown';
+    } else if (lightning >= thunder.share) {
+      if (mmh >= thunder.rainMmh) c.thunder = 'storm';
+      else if (hour >= thunder.dryFromHour && c.thunder !== 'storm') c.thunder = 'possible';
+    }
+    const score = atHour(s.quality, hour);
+    if (score > 0) {
+      c.snowQuality += score;
+      snowSteps++;
+    }
+    c.newSnowCm = Math.max(c.newSnowCm, atHour(s.newSnowCm, hour));
+  });
+  c.topCloudPct /= cloudSteps;
+  c.snowQuality /= Math.max(1, snowSteps);
+
+  if (c.startSnowCm < RULES.snow.carryBelowCm) {
+    const at = points.findIndex(
+      (_, i) => i <= topIndex && atHour(weather.stations[stationOf[i]].depthCm, startHour) >= RULES.snow.skiFromCm
+    );
+    c.carrySkisM = at < 0 ? Infinity : Math.max(0, points[at].elevation - points[0].elevation);
+  }
+  const lastHour = Math.min(24, Math.ceil(hourAt(schedule.totalMin)));
+  for (const { warnings } of weather.stations) {
+    for (let h = Math.floor(startHour); h <= lastHour; h++) c.warning ??= warnings[h] ?? null;
+  }
+  return c;
+}
+
+/** Whether the forecast has all that the season needs. */
+function isForecastKnown(c: TourConditions): boolean {
+  const needed = [c.precipMm, c.topWindKmh, c.windChillC, c.hottestC, c.topCloudPct];
+  if (c.isSki || c.avalanche) needed.push(c.pathSnowCm, c.startSnowCm);
+  return needed.every((v) => !Number.isNaN(v));
+}
+
+const byRank = (a: RankedTour, b: RankedTour) =>
+  GROUPS[a.evaluation.group] - GROUPS[b.evaluation.group] ||
+  b.evaluation.score - a.evaluation.score ||
+  a.tour.name.localeCompare(b.tour.name);
+
+const known = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? v : undefined);
+
+function evaluationOf(
+  tour: SavedTour,
+  group: TourGroup,
+  durationMin: number,
+  rated: { score: number; chips: TourChip[]; window: TourScore['window']; conditions: TourConditions; steepestDeg?: number } | null
+): TourScore {
+  const { cap } = RULES;
+  const score = rated ? (group === 'Too long today' ? Math.min(cap.tooLong, rated.score) : rated.score) : 0;
+  const isShort = group === 'Too long today' || group === 'No forecast';
+  const chips = isShort
+    ? [{ text: group, tone: 'plain' as const }, ...(rated?.chips ?? [])].slice(0, MAX_CHIPS)
+    : (rated?.chips ?? []);
+  const c = rated?.conditions;
+  const a = c?.avalanche;
+  const grade = gradeOf(score);
+  return {
+    tourId: tour.id,
+    score,
+    grade,
+    group,
+    chips,
+    window: rated?.window ?? null,
+    durationMin: Math.round(durationMin),
+    metrics: c
+      ? {
+          windKmh: known(c.topWindKmh),
+          cloudPct: known(c.topCloudPct),
+          precipMm: known(c.precipMm),
+          tempC: known(c.hottestC),
+          windChillC: known(c.windChillC),
+          snowDepthCm: known(c.isSki ? c.startSnowCm : c.pathSnowCm),
+          snowQuality: known(c.snowQuality),
+          newSnow24hCm: a ? known(c.newSnowCm) : undefined,
+          carrySkisM: c.isSki ? known(c.carrySkisM) : undefined,
+          dangerLevel: a?.hasBulletin ? a.officialLevel : undefined,
+          slabsExposure: a?.hasBulletin ? a.exposure : undefined,
+          steepestDeg: rated?.steepestDeg,
+        }
+      : {},
+  };
+}
+
+/** Changes when a tour gets another line. */
+function lineKey(tour: SavedTour): string {
+  let hash = 0;
+  for (const p of tour.waypoints) {
+    for (const v of [p.lng * 1e5, p.lat * 1e5, p.elevation]) hash = (Math.imul(hash, 31) + Math.round(v)) | 0;
+  }
+  return `${tour.id}/${tour.waypoints.length}/${hash}`;
+}
+
+/** Keeps results by key. `isFinal` says whether one may be kept, the others are made again next time. */
+class Kept<T> {
+  private readonly held = new Map<string, Promise<T>>();
+
+  constructor(private readonly limit: number, private readonly isFinal: (value: T) => boolean) {}
+
+  get(key: string, make: () => Promise<T>): Promise<T> {
+    const held = this.held.get(key);
+    if (held) {
+      this.held.delete(key);
+      this.held.set(key, held);
+      return held;
+    }
+    const made = make();
+    this.held.set(key, made);
+    const drop = () => {
+      if (this.held.get(key) === made) this.held.delete(key);
+    };
+    made.then((value) => !this.isFinal(value) && drop(), drop);
+    if (this.held.size > this.limit) this.held.delete(this.held.keys().next().value!);
+    return made;
+  }
+}
+
+/** Tours that load their data at the same time. */
+const PARALLEL = 4;
+const UPDATE_EVERY_MS = 300;
+
+/** Ranks tours by the conditions on them on one day. */
+export class TourRanker {
+  private readonly pacer = new Pacer();
+  private readonly terrains = new Kept<TourTerrain>(300, (t) => t.isComplete);
+  private readonly weathers = new Kept<TourWeather>(600, (w) => w.isComplete);
+  private readonly dangers = new Kept<TourDanger>(600, () => true);
+
+  constructor(private readonly deps: RankerDeps) {}
+
+  /**
+   * Best tours first. Terrain, forecast and bulletins of earlier calls are used again, so another
+   * filter or a day seen before takes no loading. Rejects with an AbortError once `signal` aborts.
+   * `onUpdate` gets the tours that are done while others still load.
+   */
+  async rank(
+    inputs: TourDayInput[],
+    date: string,
+    season: SeasonMode,
+    signal?: AbortSignal,
+    onUpdate?: (ranked: RankedTour[]) => void
+  ): Promise<RankedTour[]> {
+    const check = () => {
+      if (signal?.aborted) throw new DOMException('Ranking aborted', 'AbortError');
+    };
+    check();
+    const { files } = this.deps;
+    const refreshed = files.refresh();
+    // A forecast that is there already does not wait for the look after a newer one
+    if (files.finestLevel(date) === null) await refreshed;
+
+    const done: RankedTour[] = [];
+    const sorted = () => [...done].sort(byRank);
+    let next = 0;
+    let updatedAt = performance.now();
+    const work = async () => {
+      while (next < inputs.length) {
+        check();
+        const input = inputs[next++];
+        done.push(await this.evaluate(input, date, season));
+        await this.pacer.rest();
+        check();
+        if (onUpdate && done.length < inputs.length && performance.now() - updatedAt >= UPDATE_EVERY_MS) {
+          updatedAt = performance.now();
+          onUpdate(sorted());
+        }
+      }
+    };
+    // Nothing loads any more once this has ended, also after an abort
+    const ended = await Promise.allSettled(Array.from({ length: PARALLEL }, work));
+    check();
+    const failed = ended.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+    return sorted();
+  }
+
+  private async evaluate({ tour, driveMinutes }: TourDayInput, date: string, season: SeasonMode): Promise<RankedTour> {
+    if (tour.waypoints.length < 2) {
+      return { tour, evaluation: evaluationOf(tour, 'No forecast', 0, null) };
+    }
+    const { files, surface, dem, avalanche } = this.deps;
+    const isSki = isSkiTour(tour, season);
+    const withAvalanche = isSki || season === 'winter';
+    const terrainKey = `${lineKey(tour)}/${withAvalanche}`;
+    const terrain = await this.terrains.get(terrainKey, () => analyseTourTerrain(tour, withAvalanche, dem, this.pacer));
+    const line = terrain.points.map(({ elevation }, i) => ({ lng: terrain.lng[i], lat: terrain.lat[i], elevation }));
+    const schedule = scheduleTour(terrain.points, { isSki, isOutAndBack: isOutAndBack(line, tour.route) });
+    const [weather, danger] = await Promise.all([
+      this.weathers.get(`${terrainKey}/${date}/${files.getCreatedAt()}/${files.finestLevel(date)}`, () =>
+        loadTourWeather(terrain, date, withAvalanche, files, surface, this.pacer)
+      ),
+      withAvalanche
+        ? this.dangers.get(`${terrainKey}/${date}/${avalanche.getVersion()}`, () =>
+            assessTourDanger(terrain, date, avalanche, this.pacer)
+          )
+        : null,
+    ]);
+    await this.pacer.rest();
+    const day: TourDay = { terrain, schedule, weather, danger, isSki };
+
+    const limits = dayLimits(date, tour.waypoints[0], driveMinutes ?? 0, season);
+    const starts = startHours(limits, schedule.totalMin);
+    const isTooLong = starts.length === 0;
+    let best: { score: number; chips: TourChip[]; startHour: number; conditions: TourConditions } | null = null;
+    for (const startHour of isTooLong ? [Math.min(24, limits.earliestStart)] : starts) {
+      const conditions = conditionsAt(day, startHour);
+      await this.pacer.rest();
+      if (!isForecastKnown(conditions)) continue;
+      const rated = rateConditions(conditions);
+      if (!best || rated.score > best.score) best = { ...rated, startHour, conditions };
+    }
+    // Without terrain nobody knows how steep it is
+    const isMissing = !best || !terrain.hasHeights || (withAvalanche && !terrain.hasSlopes);
+    const group: TourGroup = isTooLong
+      ? 'Too long today'
+      : isMissing
+        ? 'No forecast'
+        : danger && !danger.hasBulletin
+          ? 'No bulletin'
+          : 'Rated';
+    const rated = best && !isMissing && {
+      ...best,
+      window: isTooLong ? null : { startHour: best.startHour, endHour: best.startHour + schedule.totalMin / 60 },
+      steepestDeg: danger ? Math.round(danger.steepestDeg) : undefined,
+    };
+    return {
+      tour,
+      evaluation: evaluationOf(tour, group, schedule.totalMin, rated || null),
+    };
+  }
 }
 
 /**
@@ -36,283 +578,4 @@ export function filterToursByAttributes(
   return tours.filter((tour) =>
     selected.every((attr) => tour.attributes.includes(attr))
   );
-}
-
-function evaluateSummer(tour: SavedTour, input: TourConditionInput): TourScore {
-  const warnings: string[] = [];
-  const highlights: string[] = [];
-
-  const precipMm = input.precipMm ?? 0;
-  const windKmh = input.windKmh ?? 12;
-  const cloudPct = clamp(input.cloudPct ?? 30, 0, 100);
-  const tempC = input.tempC ?? 12;
-
-  // 1. Precipitation (max 30 pts)
-  let precipScore: number;
-  if (precipMm <= 0.1) {
-    precipScore = 30;
-    highlights.push('Dry');
-  } else if (precipMm <= 1.0) {
-    precipScore = 22 - ((precipMm - 0.1) / 0.9) * 6;
-  } else if (precipMm <= 4.0) {
-    precipScore = 16 - ((precipMm - 1.0) / 3.0) * 12;
-    warnings.push(`Rain ${precipMm.toFixed(1)} mm/h`);
-  } else {
-    precipScore = 0;
-    warnings.push('Heavy rain');
-  }
-
-  // 2. Wind strength (max 28 pts)
-  let windScore: number;
-  if (windKmh <= 15) {
-    windScore = 28;
-    highlights.push('Light wind');
-  } else if (windKmh <= 30) {
-    windScore = 28 - ((windKmh - 15) / 15) * 8;
-  } else if (windKmh <= 50) {
-    windScore = 20 - ((windKmh - 30) / 20) * 14;
-    if (windKmh >= 40) {
-      warnings.push(`Strong wind ${Math.round(windKmh)} km/h`);
-    }
-  } else {
-    windScore = Math.max(0, 6 - ((windKmh - 50) / 25) * 6);
-    warnings.push(`Strong wind ${Math.round(windKmh)} km/h`);
-  }
-
-  // 3. Cloud cover & altitude relative to summit (max 24 pts + inversion bonus)
-  let cloudScore = 24 - (cloudPct / 100) * 20;
-  if (
-    input.cloudAltitudeM != null &&
-    Number.isFinite(input.cloudAltitudeM) &&
-    cloudPct >= 20
-  ) {
-    const diffM = input.summitElevM - input.cloudAltitudeM;
-    if (diffM >= 100) {
-      // Clouds sit below the summit — clear summit views above cloud sea
-      const bonus = Math.min(14, 6 + (diffM / 500) * 8);
-      cloudScore = Math.min(28, cloudScore + bonus);
-      highlights.unshift('Above cloud deck');
-    } else if (Math.abs(diffM) <= 200 && cloudPct >= 65) {
-      cloudScore = Math.max(0, cloudScore - 4);
-      warnings.push('Summit in clouds');
-    }
-  } else if (cloudPct <= 25) {
-    highlights.push('Clear skies');
-  }
-
-  // 4. Ground temperature (max 18 pts, ideal 4..20 °C)
-  let tempScore: number;
-  if (tempC >= 4 && tempC <= 20) {
-    tempScore = 18;
-  } else if (tempC < 4) {
-    if (tempC >= 0) {
-      tempScore = 12 + (tempC / 4) * 6;
-    } else {
-      tempScore = Math.max(0, 12 + tempC * 1.2);
-      warnings.push(`Freezing ${Math.round(tempC)}°C`);
-    }
-  } else {
-    if (tempC <= 28) {
-      tempScore = 18 - ((tempC - 20) / 8) * 8;
-    } else {
-      tempScore = Math.max(0, 10 - (tempC - 28) * 1.2);
-      warnings.push(`Hot ${Math.round(tempC)}°C`);
-    }
-  }
-
-  const rawScore = precipScore + windScore + cloudScore + tempScore;
-  const score = Math.round(clamp(rawScore, 0, 100));
-  const grade = scoreToGrade(score);
-
-  const summary =
-    warnings.length > 0
-      ? `${grade} · ${warnings[0]}`
-      : highlights.length > 0
-        ? `${grade} · ${highlights.slice(0, 2).join(', ')}`
-        : `${grade} summer conditions`;
-
-  return {
-    tourId: tour.id,
-    score,
-    grade,
-    summary,
-    warnings,
-    metrics: {
-      windKmh: input.windKmh,
-      cloudPct: input.cloudPct,
-      precipMm: input.precipMm,
-      tempC: input.tempC,
-    },
-  };
-}
-
-function evaluateWinter(tour: SavedTour, input: TourConditionInput): TourScore {
-  const warnings: string[] = [];
-  const highlights: string[] = [];
-
-  const dangerLevel = input.dangerLevel;
-  const slabsExposure = input.slabsExposure;
-  const snowDepthCm = input.snowDepthCm;
-  const snowQuality = input.snowQuality;
-  const windKmh = input.windKmh ?? 15;
-  const precipMm = input.precipMm ?? 0;
-
-  // 1. Avalanche danger level (max 35 pts)
-  let avyScore: number;
-  if (dangerLevel == null || dangerLevel <= 0) {
-    avyScore = 22;
-  } else if (dangerLevel <= 1.5) {
-    avyScore = 35;
-    highlights.push('Low avalanche DL 1');
-  } else if (dangerLevel <= 2.5) {
-    avyScore = 30;
-    highlights.push('Moderate avalanche DL 2');
-  } else if (dangerLevel <= 3.5) {
-    avyScore = 16;
-    warnings.push(`Avalanche DL ${Math.round(dangerLevel)}`);
-  } else if (dangerLevel <= 4.5) {
-    avyScore = 3;
-    warnings.push(`Avalanche DL ${Math.round(dangerLevel)}`);
-  } else {
-    avyScore = 0;
-    warnings.push('Avalanche DL 5 (Extreme)');
-  }
-
-  // 2. SLABS exposure (max 15 pts; 0..1 where lower is better)
-  let slabsScore: number;
-  if (slabsExposure == null) {
-    slabsScore = 10;
-  } else {
-    const exp = clamp(slabsExposure, 0, 1);
-    slabsScore = (1 - exp) * 15;
-    if (exp >= 0.65) {
-      warnings.push('High SLABS exposure');
-    }
-  }
-
-  // 3. Snow depth (max 18 pts; >= 50 cm good, >= 80 cm optimal)
-  let depthScore: number;
-  if (snowDepthCm == null) {
-    depthScore = 11;
-  } else if (snowDepthCm >= 80) {
-    depthScore = 18;
-    highlights.push(`${Math.round(snowDepthCm)} cm snow`);
-  } else if (snowDepthCm >= 50) {
-    depthScore = 14 + ((snowDepthCm - 50) / 30) * 4;
-    highlights.push(`${Math.round(snowDepthCm)} cm snow`);
-  } else if (snowDepthCm >= 25) {
-    depthScore = 7 + ((snowDepthCm - 25) / 25) * 7;
-    if (snowDepthCm < 35) {
-      warnings.push('Thin snowpack');
-    }
-  } else {
-    depthScore = (Math.max(0, snowDepthCm) / 25) * 7;
-    warnings.push('Thin snowpack');
-  }
-
-  // 4. Snow quality (max 12 pts; 0..100)
-  let qualityScore: number;
-  if (snowQuality == null) {
-    qualityScore = 7;
-  } else {
-    const q = clamp(snowQuality, 0, 100);
-    qualityScore = (q / 100) * 12;
-    if (q >= 75) {
-      highlights.push('Fresh snow');
-    }
-  }
-
-  // 5. Wind strength (max 12 pts)
-  let windScore: number;
-  if (windKmh <= 15) {
-    windScore = 12;
-  } else if (windKmh <= 40) {
-    windScore = 12 - ((windKmh - 15) / 25) * 8;
-  } else {
-    windScore = Math.max(0, 4 - ((windKmh - 40) / 30) * 4);
-    warnings.push(`Strong wind ${Math.round(windKmh)} km/h`);
-  }
-
-  // 6. Precipitation (max 8 pts)
-  let precipScore: number;
-  if (precipMm <= 0.2) {
-    precipScore = 8;
-  } else if (precipMm <= 3.0) {
-    precipScore = 8 - ((precipMm - 0.2) / 2.8) * 6;
-  } else {
-    precipScore = 0;
-    warnings.push(`Heavy precip ${precipMm.toFixed(1)} mm/h`);
-  }
-
-  let rawScore =
-    avyScore + slabsScore + depthScore + qualityScore + windScore + precipScore;
-
-  // Hard cap on high/extreme avalanche danger so DL 4-5 never ranks as Fair/Good
-  if (dangerLevel != null && dangerLevel >= 4.5) {
-    rawScore = Math.min(rawScore, 18);
-  } else if (dangerLevel != null && dangerLevel >= 3.5) {
-    rawScore = Math.min(rawScore, 35);
-  }
-
-  const score = Math.round(clamp(rawScore, 0, 100));
-  const grade = scoreToGrade(score);
-
-  const summary =
-    warnings.length > 0
-      ? `${grade} · ${warnings[0]}`
-      : highlights.length > 0
-        ? `${grade} · ${highlights.slice(0, 2).join(', ')}`
-        : `${grade} winter conditions`;
-
-  return {
-    tourId: tour.id,
-    score,
-    grade,
-    summary,
-    warnings,
-    metrics: {
-      windKmh: input.windKmh,
-      cloudPct: input.cloudPct,
-      precipMm: input.precipMm,
-      tempC: input.tempC,
-      snowDepthCm: input.snowDepthCm,
-      snowQuality: input.snowQuality,
-      dangerLevel: input.dangerLevel,
-      slabsExposure: input.slabsExposure,
-    },
-  };
-}
-
-export function evaluateTourConditions(
-  tour: SavedTour,
-  season: SeasonMode,
-  input: TourConditionInput
-): TourScore {
-  return season === 'winter'
-    ? evaluateWinter(tour, input)
-    : evaluateSummer(tour, input);
-}
-
-/**
- * Evaluates and ranks saved tours by attractiveness for the active season
- * using the provided per-tour condition sampler.
- */
-export function rankToursByConditions(
-  tours: SavedTour[],
-  season: SeasonMode,
-  getSample: (tour: SavedTour) => TourConditionInput
-): Array<{ tour: SavedTour; evaluation: TourScore }> {
-  const ranked = tours.map((tour) => ({
-    tour,
-    evaluation: evaluateTourConditions(tour, season, getSample(tour)),
-  }));
-
-  ranked.sort((a, b) => {
-    if (b.evaluation.score !== a.evaluation.score) {
-      return b.evaluation.score - a.evaluation.score;
-    }
-    return a.tour.name.localeCompare(b.tour.name);
-  });
-
-  return ranked;
 }

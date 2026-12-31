@@ -16,11 +16,7 @@ import {
   removeFavorite,
   upsertTour,
 } from '../data/storage';
-import {
-  filterToursByAttributes,
-  rankToursByConditions,
-  type TourConditionInput,
-} from '../tour/ranking';
+import { filterToursByAttributes } from '../tour/ranking';
 import {
   computeTileListForBbox,
   getOfflineCacheStats,
@@ -213,7 +209,7 @@ describe('Storage Defaults (Favorites, Seed Tours, Settings)', () => {
   });
 });
 
-describe('Tour Attribute Filtering & Condition-Based Ranking', () => {
+describe('Tour Attribute Filtering', () => {
   it('filters tours with AND semantics and returns all when no attributes selected', () => {
     const tours = loadSavedTours();
     expect(filterToursByAttributes(tours, []).length).toBe(5);
@@ -221,98 +217,6 @@ describe('Tour Attribute Filtering & Condition-Based Ranking', () => {
     expect(filterToursByAttributes(tours, ['hike', 'lake']).length).toBe(2);
     expect(filterToursByAttributes(tours, ['hike', 'lake', 'bivy']).length).toBe(1);
     expect(filterToursByAttributes(tours, ['ski', 'bivy']).length).toBe(0);
-  });
-
-  it('ranks summer tours by low precip, low wind, cloud clearance & inversion bonus', () => {
-    const tours = loadSavedTours().slice(0, 3);
-    const samples: Record<string, TourConditionInput> = {
-      // Stormy, heavy rain & strong wind
-      [tours[0].id]: {
-        summitElevM: 2269,
-        precipMm: 6.5,
-        windKmh: 58,
-        cloudPct: 95,
-        cloudAltitudeM: 2200,
-        tempC: 3,
-      },
-      // Clouds below summit (inversion bonus!) + calm & dry
-      [tours[1].id]: {
-        summitElevM: 2299,
-        precipMm: 0,
-        windKmh: 10,
-        cloudPct: 50,
-        cloudAltitudeM: 1600,
-        tempC: 14,
-      },
-      // Mild overcast & breezy
-      [tours[2].id]: {
-        summitElevM: 2389,
-        precipMm: 0.8,
-        windKmh: 32,
-        cloudPct: 75,
-        cloudAltitudeM: 3200,
-        tempC: 10,
-      },
-    };
-
-    const ranked = rankToursByConditions(tours, 'summer', (t) => samples[t.id]);
-    expect(ranked[0].tour.id).toBe(tours[1].id);
-    expect(ranked[0].evaluation.grade).toBe('Excellent');
-    expect(ranked[0].evaluation.summary).toContain('Above cloud deck');
-
-    expect(ranked[1].tour.id).toBe(tours[2].id);
-
-    expect(ranked[2].tour.id).toBe(tours[0].id);
-    expect(ranked[2].evaluation.grade).toBe('Poor');
-    expect(ranked[2].evaluation.warnings.some((w) => w.includes('Strong wind'))).toBe(true);
-    expect(ranked[2].evaluation.warnings.some((w) => w.includes('Heavy rain'))).toBe(true);
-  });
-
-  it('ranks winter tours by avalanche danger, SLABS exposure, snowpack, and wind', () => {
-    const tours = loadSavedTours().slice(0, 3);
-    const samples: Record<string, TourConditionInput> = {
-      // High avalanche danger DL 4 + high SLABS
-      [tours[0].id]: {
-        summitElevM: 2269,
-        dangerLevel: 4,
-        slabsExposure: 0.85,
-        snowDepthCm: 120,
-        snowQuality: 80,
-        windKmh: 25,
-        precipMm: 0,
-      },
-      // Ideal winter ski day: DL 1, low SLABS, deep fresh powder
-      [tours[1].id]: {
-        summitElevM: 2299,
-        dangerLevel: 1,
-        slabsExposure: 0.15,
-        snowDepthCm: 110,
-        snowQuality: 90,
-        windKmh: 8,
-        precipMm: 0,
-      },
-      // Moderate DL 3 + thin snowpack
-      [tours[2].id]: {
-        summitElevM: 2389,
-        dangerLevel: 3,
-        slabsExposure: 0.45,
-        snowDepthCm: 20,
-        snowQuality: 40,
-        windKmh: 22,
-        precipMm: 0.5,
-      },
-    };
-
-    const ranked = rankToursByConditions(tours, 'winter', (t) => samples[t.id]);
-    expect(ranked[0].tour.id).toBe(tours[1].id);
-    expect(ranked[0].evaluation.grade).toBe('Excellent');
-
-    expect(ranked[1].tour.id).toBe(tours[2].id);
-    expect(ranked[1].evaluation.warnings.some((w) => w.includes('Thin snowpack'))).toBe(true);
-
-    expect(ranked[2].tour.id).toBe(tours[0].id);
-    expect(ranked[2].evaluation.grade).toBe('Poor');
-    expect(ranked[2].evaluation.warnings.some((w) => w.includes('Avalanche DL 4'))).toBe(true);
   });
 });
 

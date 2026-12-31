@@ -133,7 +133,8 @@ export function fileLevelForZoom(zoom: number): number {
   return Math.max(COARSEST_FILE_LEVEL, Math.min(FINEST_LEVEL, Math.floor(zoom) - 1));
 }
 
-function tilesIn(bbox: Bbox, date: string, level: number): FileTileId[] {
+/** The tiles of a level that cover an area. */
+export function tilesIn(bbox: Bbox, date: string, level: number): FileTileId[] {
   const [w, s, e, n] = ALPS_WEATHER_BBOX;
   const step = 1 << (FINEST_LEVEL - level);
   const cols = LATTICE_COLS / step;
@@ -199,6 +200,11 @@ export class ForecastFiles {
 
   getVersion(): number {
     return this.version;
+  }
+
+  /** When the forecast was made. It changes with every new one. */
+  getCreatedAt(): string | null {
+    return this.index?.createdAt ?? null;
   }
 
   getCloudVersion(): number {
