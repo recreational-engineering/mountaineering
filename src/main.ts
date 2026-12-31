@@ -94,7 +94,7 @@ import { issueUrl, proposalLink, tourFromLink } from './tour/shared-tours';
 import { describeTour, encodeTour } from './tour/tour-code';
 import { DEFAULT_TOUR_LIST_STATE, visibleTours, type TourListItem, type TourListState } from './tour/tour-list';
 import { TourListPanel } from './ui/tour-list-panel';
-import { loadNavigation, RouteNavigator, saveNavigation } from './tour/navigation';
+import { loadNavigation, RouteNavigator, saveNavigation, type WalkLog } from './tour/navigation';
 import { TourBuilder } from './tour/tour-builder';
 import { TrailNetwork } from './tour/trail-network';
 import type {
@@ -1172,9 +1172,9 @@ function bootstrap(): void {
   } | null = null;
 
   /** Asks for the position right away, because browsers tie the question to the tap. */
-  const startNavigation = (tour: SavedTour, furthestM = 0) => {
+  const startNavigation = (tour: SavedTour, furthestM = 0, walk?: WalkLog) => {
     const isSki = isSkiTour(tour, season);
-    const route = new RouteNavigator(tour.waypoints, isOutAndBack(tour.waypoints, tour.route), isSki, furthestM);
+    const route = new RouteNavigator(tour.waypoints, isOutAndBack(tour.waypoints, tour.route), isSki, furthestM, walk);
     const mine = (navigation = {
       tourId: tour.id,
       route,
@@ -1183,7 +1183,7 @@ function bootstrap(): void {
       isFollowing: true,
       hadLocation: settings.showLocation,
     });
-    saveNavigation({ tourId: tour.id, furthestM });
+    saveNavigation({ tourId: tour.id, furthestM, walk: route.walk });
     userLocation.locate().catch((err: unknown) => {
       if (navigation !== mine) return;
       mine.message = err instanceof Error ? err.message : 'Location unavailable';
@@ -1203,9 +1203,11 @@ function bootstrap(): void {
     const nav = navigation;
     if (!nav) return;
     const { route } = nav;
-    const before = route.furthestM;
+    const { furthestM, walk: { from } } = route;
     route.update(pos);
-    if (route.furthestM !== before) saveNavigation({ tourId: nav.tourId, furthestM: route.furthestM });
+    if (route.furthestM !== furthestM || route.walk.from !== from) {
+      saveNavigation({ tourId: nav.tourId, furthestM: route.furthestM, walk: route.walk });
+    }
     if (nav.isFollowing && mode === 'tour') {
       mapController.showPosition(pos.lng, pos.lat);
     }
@@ -1774,7 +1776,8 @@ function bootstrap(): void {
     onSetWayBack: (isWayBack) => {
       if (!navigation) return;
       navigation.route.setWayBack(isWayBack);
-      saveNavigation({ tourId: navigation.tourId, furthestM: navigation.route.furthestM });
+      const { furthestM, walk } = navigation.route;
+      saveNavigation({ tourId: navigation.tourId, furthestM, walk });
       renderTourPanel();
     },
     onCenterPosition: () => {
@@ -2249,7 +2252,7 @@ function bootstrap(): void {
     if (!walked || !tour) return false;
     enterTourMode();
     void selectTour(tour);
-    startNavigation(tour, walked.furthestM);
+    startNavigation(tour, walked.furthestM, walked.walk);
     return true;
   };
 

@@ -408,11 +408,14 @@ test('plans a route over own points and shows the own place on it without intern
   await page.screenshot({ path: test.info().outputPath('navigation.png') });
 
   await page.locator('#tool-settings-btn').click();
-  await page.locator('#pace-skiUp').evaluate((el: HTMLInputElement) => {
-    el.value = '1000';
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await expect(page.locator('#pace-skiUp-val')).toHaveText('1000 m/h');
+  const paces = [['skiUp', '1000', '1000 m/h'], ['skiDown', '2000', '2000 m/h'], ['topBreakMin', '60', '60 min']];
+  for (const [key, value, text] of paces) {
+    await page.locator(`#pace-${key}`).evaluate((el: HTMLInputElement, to) => {
+      el.value = to;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
+    await expect(page.locator(`#pace-${key}-val`)).toHaveText(text);
+  }
   await page.locator('#pace-skiUp').scrollIntoViewIfNeeded();
   await page.screenshot({ path: test.info().outputPath('pace.png') });
   await page.locator('#tool-tour-btn').click();
@@ -423,6 +426,8 @@ test('plans a route over own points and shows the own place on it without intern
   await expect(page.locator('#nav-distance')).toHaveText(/km/);
   await page.locator('#nav-stop-btn').click();
   await expect(page.locator('#tour-navigate-btn')).toBeVisible();
+  await page.locator('#tool-settings-btn').click();
+  for (const [key, , text] of paces) await expect(page.locator(`#pace-${key}-val`)).toHaveText(text);
 });
 
 test('shows the day at the pin, and keeps the pin and the view when opened again', async () => {

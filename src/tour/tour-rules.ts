@@ -3,8 +3,8 @@
  * descriptions give, the avalanche limits follow the graphic reduction method. The rest are judgments that may be tuned.
  */
 export const RULES = {
-  /** Metres per hour, up, down or along. */
-  pace: { hikeUp: 400, hikeDown: 600, skiUp: 400, flat: 4000, skiDescentShare: 1 / 3, legM: 200 },
+  /** Metres per hour, up, down or along. Skiing down takes a third of the time that going up takes. */
+  pace: { hikeUp: 400, hikeDown: 600, skiUp: 400, skiDown: 1200, flat: 4000, skiDownFlat: 12_000, legM: 200 },
   breaks: { everyMin: 120, eachMin: 15, atTopMin: 30 },
   day: { leaveHomeHour: 5, getReadyMin: 15, reserveHours: { winter: 2, summer: 1 } },
   way: { loopWithinM: 500, topToleranceM: 30, topZoneM: 200 },

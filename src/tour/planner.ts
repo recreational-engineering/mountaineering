@@ -8,8 +8,10 @@ export const DEFAULT_PACE: PaceSettings = {
   hikeUp: RULES.pace.hikeUp,
   hikeDown: RULES.pace.hikeDown,
   skiUp: RULES.pace.skiUp,
+  skiDown: RULES.pace.skiDown,
   flat: RULES.pace.flat,
   breakMin: RULES.breaks.eachMin,
+  topBreakMin: RULES.breaks.atTopMin,
 };
 
 let pace = DEFAULT_PACE;
@@ -34,6 +36,8 @@ export interface TourSchedule {
   steps: Array<{ minute: number; index: number; isBeforeTop: boolean }>;
   /** Minute at each point of the line, and then at each point of the way back. */
   passMin: Float64Array;
+  /** The same without the breaks. */
+  walkMin: Float64Array;
   /** Minute at which each point is passed for the last time. */
   lastPassMin: Float32Array;
 }
@@ -70,12 +74,12 @@ export function isOutAndBack(
 
 /** The longer one of the times for height and for distance, and half of the other one. */
 export function legMinutes(distanceM: number, climbM: number, isSki: boolean): number {
-  const { hikeUp, hikeDown, skiUp, flat } = pace;
-  const speed = isSki ? skiUp : climbM > 0 ? hikeUp : hikeDown;
+  const isDown = climbM < 0;
+  const speed = isSki ? (isDown ? pace.skiDown : pace.skiUp) : isDown ? pace.hikeDown : pace.hikeUp;
   const height = Math.abs(climbM) / speed;
-  const distance = distanceM / flat;
+  const distance = distanceM / (isSki && isDown ? RULES.pace.skiDownFlat : pace.flat);
   const hours = Math.max(height, distance) + Math.min(height, distance) / 2;
-  return hours * 60 * (isSki && climbM < 0 ? RULES.pace.skiDescentShare : 1);
+  return hours * 60;
 }
 
 /** Minutes of walking up to each point. Short pieces are joined, so that small bumps add no time. */
@@ -97,7 +101,8 @@ function walkMinutes(line: WayPoint[], isSki: boolean): Float64Array {
 
 export function scheduleTour(line: WayPoint[], options: { isSki: boolean; isOutAndBack: boolean }): TourSchedule {
   const { isSki, isOutAndBack: hasWayBack } = options;
-  const { everyMin, atTopMin } = RULES.breaks;
+  const { everyMin } = RULES.breaks;
+  const atTopMin = pace.topBreakMin;
   const n = line.length;
   let topIndex = 0;
   for (let i = 1; i < n; i++) if (line[i].elevation > line[topIndex].elevation) topIndex = i;
@@ -107,8 +112,11 @@ export function scheduleTour(line: WayPoint[], options: { isSki: boolean; isOutA
   const walked = there[n - 1] + (back[n - 1] ?? 0);
   const passes = n + Math.max(0, back.length - 1);
   const lastPassMin = new Float32Array(n);
+  const walkMin = Float64Array.from({ length: passes }, (_, pass) =>
+    pass < n ? there[pass] : there[n - 1] + back[pass - n + 1]
+  );
   const minuteOf = (pass: number) => {
-    const walk = pass < n ? there[pass] : there[n - 1] + back[pass - n + 1];
+    const walk = walkMin[pass];
     // No break right at the end
     const breaks = Math.floor(Math.min(walk, walked - 1) / everyMin);
     return walk + Math.max(0, breaks) * pace.breakMin + (pass > topIndex ? atTopMin : 0);
@@ -126,7 +134,7 @@ export function scheduleTour(line: WayPoint[], options: { isSki: boolean; isOutA
     steps.push({ minute: at, index: indexOf(pass), isBeforeTop: pass <= topIndex });
     if (at === totalMin) break;
   }
-  return { isOutAndBack: hasWayBack, topIndex, totalMin, steps, passMin: minutes, lastPassMin };
+  return { isOutAndBack: hasWayBack, topIndex, totalMin, steps, passMin: minutes, walkMin, lastPassMin };
 }
 
 export function computeTourStats(
