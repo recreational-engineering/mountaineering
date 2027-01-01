@@ -509,16 +509,23 @@ test('shows a weather station beside the forecast without internet, only when sw
   await setStations(false);
 });
 
-test('names the day of the saved avalanche bulletin when another day is selected', async () => {
+/** Goes to a day without a bulletin and back to the one that the notice names. */
+async function checkBulletinDay(): Promise<void> {
   await open(12, 'avalanche-official');
-  await expect(page.locator('#layer-card-toggle')).toBeVisible();
   const notice = page.locator('#bulletin-notice');
   await page.locator('#date-next-btn').click();
   await expect(notice).toBeInViewport();
-  await expect(notice).toContainText(/bulletin for \w+ \d+ \w+/);
-  await page.locator('#date-prev-btn').click();
+  await expect(notice).toContainText(/bulletin for \w+ \d+ \w+$/);
+  const [, day, month] = (await notice.innerText()).match(/(\d+) (\w+)$/)!;
+  const shownDay = page.locator('#date-display');
+  const isSaved = new RegExp(`${month} ${day}$`);
+  // Two days back instead of one if midnight has passed since the download
+  for (let i = 0; i < 2 && !isSaved.test(await shownDay.innerText()); i++) await page.locator('#date-prev-btn').click();
+  await expect(shownDay).toHaveText(isSaved);
   await expect(notice).toBeHidden();
-});
+}
+
+test('names the day of the saved avalanche bulletin when another day is selected', checkBulletinDay);
 
 test('says so when a download is not possible, and stays usable', async () => {
   await open(13);
@@ -527,4 +534,9 @@ test('says so when a download is not possible, and stays usable', async () => {
   await expect(page.locator('#settings-offline-status')).toContainText('No internet connection');
   await expect(page.locator('#settings-cache-view-btn')).toBeEnabled();
   await expect(page.locator('.offline-pack-item')).toHaveCount(1);
+});
+
+test('names the day of the saved avalanche bulletin on the day after the download', async () => {
+  await context.clock.install({ time: Date.now() + 86_400_000 });
+  await checkBulletinDay();
 });
