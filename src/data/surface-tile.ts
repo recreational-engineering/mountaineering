@@ -253,8 +253,10 @@ export function buildSurfaceDay(params: {
 }): SurfaceDay {
   const { layer, z, x, y, date, store, size = SURFACE_TILE_SIZE } = params;
   const metersPerPixel = metersPerPixelAtLat(tileYToLat(y + 0.5, z), z, size);
+  // The snow ends abruptly at the edge of bare ground. A wider mesh would move that edge by more than a pixel.
+  const finestStep = layer === 'snow-quality' ? 2 : 4;
   const fieldStep = Math.max(
-    4,
+    finestStep,
     Math.min(32, 2 ** Math.floor(Math.log2(FIELD_SPACING_M / metersPerPixel)))
   );
   const pts = Math.ceil(size / fieldStep) + 1;

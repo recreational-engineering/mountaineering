@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LayerId } from '../types';
-import { forecastCheck, mean, PLACES } from './overlay-fixtures';
-import { moveTo, OVERLAYS, readOverlay, SCREENS, startSession, type Screen } from './overlay-readings';
+import { forecastCheck, mean, PLACES, type Place } from './overlay-fixtures';
+import { moveTo, OVERLAYS, readOverlay, SCREENS, startSession, type Screen, type Session } from './overlay-readings';
 
 /**
  * Zooming must not change what an overlay says about a place. This test visits five places with real
@@ -28,8 +28,8 @@ const TOLERANCE: Record<LayerId, [near: number, wide: number]> = {
   wind: [2, 9],
   precip: [0.15, 0.5],
   'snow-height': [4, 25],
-  // Differs a lot from one kilometre to the next, for example where rain has fallen on the snow
-  'snow-quality': [5, 50],
+  // Ends abruptly at bare ground, so it is compared with what lies up to a pixel beside, see `pixelBeside`
+  'snow-quality': [1, 50],
   'new-snow-24': [2, 10],
   'new-snow-72': [3, 15],
   cloud: [0.15, 0.3],
@@ -43,6 +43,18 @@ const TOLERANCE: Record<LayerId, [near: number, wide: number]> = {
   // Every other pixel is left out at each zoom step
   'satellite-snow': [0.1, 0.25],
 };
+
+/** Means at zoom 14 for the place and for the spots one pixel of a zoom beside it. */
+async function pixelBeside(id: LayerId, session: Session, place: Place, zoom: number): Promise<number[]> {
+  const lngStep = 360 / (512 * 2 ** zoom);
+  const latStep = lngStep * Math.cos((place.lat * Math.PI) / 180);
+  const steps = [-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => [i * lngStep, j * latStep]));
+  return Promise.all(
+    steps.map(async ([dLng, dLat]) =>
+      mean(await readOverlay(id, session, { ...place, lng: place.lng + dLng, lat: place.lat + dLat }, 14))
+    )
+  );
+}
 
 describe.each(PLACES)('Zooming at $name', (place) => {
   it.each(Object.keys(SCREENS) as Screen[])('keeps what every overlay shows, on a %s', async (screen) => {
@@ -61,8 +73,12 @@ describe.each(PLACES)('Zooming at $name', (place) => {
       expect(reference, id).not.toBeNaN();
       for (const zoom of ZOOMS) {
         const [near, wide] = TOLERANCE[id];
-        const change = Math.abs(mean(at.get(zoom)!) - reference);
-        expect(change, `${id} at zoom ${zoom}`).toBeLessThanOrEqual(zoom >= 8 ? near : wide);
+        // The terrain speeds the wind up or slows it down by a share of it, so the steps grow with the wind
+        const nearest = id === 'wind' ? Math.max(near, reference * 0.06) : near;
+        const shown = mean(at.get(zoom)!);
+        const finest = id === 'snow-quality' ? await pixelBeside(id, session, place, zoom) : [reference];
+        const change = Math.max(0, shown - Math.max(...finest), Math.min(...finest) - shown);
+        expect(change, `${id} at zoom ${zoom}`).toBeLessThanOrEqual(zoom >= 8 ? nearest : wide);
       }
     }
     // Zooming out again must show the same as zooming in did, and coming back exactly the same
