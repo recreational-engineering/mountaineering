@@ -388,7 +388,12 @@ test('lists the huts, filters and compares them, and plans one without internet'
 
   const known = (catalog.tours as unknown as CatalogTour[]).find((t) => t.id === 'olpererhuette')!;
   const changed = { ...known, line: undefined, hut: { ...known.hut!, food: 3 } };
-  await page.evaluate((hash) => (location.hash = hash), `tour=${encodeTour(JSON.parse(JSON.stringify(changed)))}`);
+  // A map that still moves writes its place into the address before the app hears of the link
+  await page.evaluate((hash) => {
+    const place = location.href;
+    location.hash = hash;
+    history.replaceState(null, '', place);
+  }, `tour=${encodeTour(JSON.parse(JSON.stringify(changed)))}`);
   await expect(page.locator('.tl-sheet .tl-notice')).toContainText('Changed by the link: Food: 3 of 3');
   await expect(page.locator('.tl-sheet .tl-notice')).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: test.info().outputPath('link.png') });

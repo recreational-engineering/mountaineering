@@ -24,6 +24,8 @@ export interface RawCell {
   depth: number;
 }
 
+type RawClouds = Array<[least: number, mean: number, most: number]>;
+
 interface ForecastCheck {
   index: FileIndex;
   date: string;
@@ -34,8 +36,10 @@ interface ForecastCheck {
     checks: Array<{
       hour: number;
       cells: RawCell[];
-      /** Low, middle and high cloud (%) within about 7 km. */
-      cloudsAround: Array<[number, number, number]>;
+      /** Low, middle and high cloud (%) of all model cells that the nearest point of the cloud raster averages. */
+      clouds: RawClouds;
+      /** The same for all raster points around the place. */
+      cloudsWide: RawClouds;
     }>;
     /** Hours up to noon, then the nearest four cells of each model, the most important first, with temperature, height, precipitation, snow limit and depth. */
     history: Array<Array<[number, number | null, number, number | null, number]>>;

@@ -1938,8 +1938,9 @@ function bootstrap(): void {
     listNotice = notice;
     renderTourList();
   };
-  window.addEventListener('hashchange', () => {
-    const tour = tourFromLink(location.hash);
+  window.addEventListener('hashchange', (event) => {
+    // A moving map may have written its place over the link in `location` by now
+    const tour = tourFromLink(new URL(event.newURL).hash);
     if (tour) void openLinkedTour(tour);
   });
 

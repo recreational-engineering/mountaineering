@@ -46,6 +46,13 @@ function expectWithin(value: number, raw: number[], tolerance: number, what: str
   expect(value, what).toBeLessThanOrEqual(Math.max(...raw) + tolerance);
 }
 
+/** Least wind speed on the way from one cell to another, with the wind blended in a straight line. */
+function slowestBetween(a: RawCell, b: RawCell): number {
+  const [du, dv] = [b.u - a.u, b.v - a.v];
+  const t = Math.max(0, Math.min(1, -(a.u * du + a.v * dv) / (du * du + dv * dv || 1)));
+  return Math.hypot(a.u + t * du, a.v + t * dv);
+}
+
 /** One drawn pixel of the finest zoom, and the terrain below it. */
 async function pixel(place: Place, layer: SurfaceLayerId, hour: number) {
   const z = 14;
@@ -98,7 +105,9 @@ const CHECKS: Record<LayerId, Check> = {
     const { value, windFactor } = await pixel(place, 'wind', hour);
     const kmh = value / windFactor(fromDeg);
     const speeds = [...cells.map((c) => Math.hypot(c.u, c.v)), Math.hypot(east, north)];
-    expectWithin(kmh, speeds.map((v) => v * 3.6), 1.5, 'wind speed without the effect of the terrain');
+    // Between two cells with different directions the wind is weaker than in both
+    const between = cells.flatMap((a) => cells.map((b) => slowestBetween(a, b)));
+    expectWithin(kmh, [...speeds, ...between].map((v) => v * 3.6), 1.5, 'wind speed without the effect of the terrain');
     if (Math.hypot(east, north) > 0.7 * Math.max(...speeds)) {
       const raw = (Math.atan2(-east, -north) * 180) / Math.PI;
       const turn = Math.abs(((fromDeg - raw + 540) % 360) - 180);
@@ -147,26 +156,25 @@ const CHECKS: Record<LayerId, Check> = {
   },
   'new-snow-24': (place, _, hour) => (hour === 12 ? checkNewSnow(place, 'new-snow-24', 24) : undefined),
   'new-snow-72': (place, _, hour) => (hour === 12 ? checkNewSnow(place, 'new-snow-72', 72) : undefined),
-  cloud: (place, cells, hour) => {
+  cloud: (place, _, hour) => {
     const field = session.clouds.getField(null, time(hour));
-    const { cloudsAround } = place.checks.find((c) => c.hour === hour)!;
+    const { clouds, cloudsWide } = place.checks.find((c) => c.hour === hour)!;
     const drawn = session.files.cloudColumns(date, hour)!(
       Math.round(((place.lng - 4.5) / 13) * 256),
       Math.round(((place.lat - 43.5) / 5) * 160)
     )!;
-    const kinds = ['low', 'mid', 'high'] as const;
-    // Sorted by distance for each model, so the first ones lie within about 3 km
-    const near = (k: number) => [...cells.map((c) => c[kinds[k]]), ...cloudsAround.filter((_, i) => i % 36 < 9).map((c) => c[k])];
-    kinds.forEach((kind, k) => {
-      expectWithin(drawn[kind] * 100, [...near(k), ...cloudsAround.map((c) => c[k])], 3, `${kind} cloud`);
-      expect(Math.abs(drawn[kind] * 100 - mean(near(k))), `${kind} cloud, compared with the mean`).toBeLessThan(45);
+    (['low', 'mid', 'high'] as const).forEach((kind, k) => {
+      const [least, average, most] = clouds[k];
+      // The file has steps of 4 %
+      expectWithin(drawn[kind] * 100, [least, most], 2.5, `${kind} cloud`);
+      // The app weights near cells more
+      expect(Math.abs(drawn[kind] * 100 - average), `${kind} cloud, compared with the mean`).toBeLessThan(40);
     });
     // Below a closed sky all is red, below a clear one all is green
-    const cover = Math.max(...kinds.map((_, k) => mean([...near(k), ...cloudsAround.map((c) => c[k])])));
     const pins = spotsAround(place, 400, 5).map(([lng, lat]) => cloudPinValue(field, lng, lat, 0)!.color);
     const css = ([r, g, b]: readonly number[]) => `rgb(${r}, ${g}, ${b})`;
-    if (cover > 98) expect(new Set(pins)).toEqual(new Set([css(CLOUD_ABOVE_RED_RGBA)]));
-    if (cover < 1) expect(new Set(pins)).toEqual(new Set([css(CLOUD_CLEAR_GREEN_RGBA)]));
+    if (cloudsWide.some(([least]) => least > 98)) expect(new Set(pins)).toEqual(new Set([css(CLOUD_ABOVE_RED_RGBA)]));
+    if (cloudsWide.every(([, , most]) => most < 1)) expect(new Set(pins)).toEqual(new Set([css(CLOUD_CLEAR_GREEN_RGBA)]));
   },
   sun: async (place, _, hour) => {
     for (const at of new Set([hour, 10, 14.5])) {
@@ -369,11 +377,10 @@ it('has no lasting error in the clouds over all places and hours', async () => {
   await session.clouds.ensureView([PLACES[0].lng, PLACES[0].lat], 10, [date]);
   for (const [k, kind] of (['low', 'mid', 'high'] as const).entries()) {
     const errors = PLACES.flatMap((place) =>
-      place.checks.map(({ hour, cells, cloudsAround }) => {
+      place.checks.map(({ hour, clouds }) => {
         const x = Math.round(((place.lng - 4.5) / 13) * 256);
         const y = Math.round(((place.lat - 43.5) / 5) * 160);
-        const raw = [...cells.map((c) => c[kind]), ...cloudsAround.filter((_, i) => i % 36 < 9).map((c) => c[k])];
-        return session.files.cloudColumns(date, hour)!(x, y)![kind] * 100 - mean(raw);
+        return session.files.cloudColumns(date, hour)!(x, y)![kind] * 100 - clouds[k][1];
       })
     );
     expect(Math.abs(mean(errors)), kind).toBeLessThan(12);
