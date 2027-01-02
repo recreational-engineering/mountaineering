@@ -20,7 +20,7 @@ import { mixCloudFields, type CloudField } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
 import { SatelliteClouds } from './data/satellite-clouds';
 import { SunPointReader } from './data/sun-shadow';
-import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
+import { DemTileCache, haversineMeters, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxTrack, thinTrack } from './data/gpx';
 import {
   clearAllOfflineStorage,
@@ -90,12 +90,12 @@ import { DriveTimes } from './tour/drive-time';
 import { TourRanker, type RankedTour } from './tour/ranking';
 import { computeTourStats, isOutAndBack, isSkiTour, setPace } from './tour/planner';
 import type { CatalogTour } from './tour/catalog';
-import { loadListState, oneWayKm, saveListState, TourBook, type BookEntry } from './tour/tour-book';
+import { loadListState, oneWayKm, saveListState, toRoute, TourBook, type BookEntry } from './tour/tour-book';
 import { issueUrl, proposalLink, tourFromLink } from './tour/shared-tours';
 import { describeTour, encodeTour } from './tour/tour-code';
 import { DEFAULT_TOUR_LIST_STATE, visibleTours, type TourListItem, type TourListState } from './tour/tour-list';
-import { TourListPanel } from './ui/tour-list-panel';
-import { loadHutViews, planFor, similarHuts, tourOfHut } from './tour/similar-huts';
+import { TourListPanel, type TourListView } from './ui/tour-list-panel';
+import { hutViewAt, loadHutViews, planFor, similarHuts, tourOfHut, type PlainHut } from './tour/similar-huts';
 import { loadNavigation, RouteNavigator, saveNavigation, type WalkLog } from './tour/navigation';
 import { TourBuilder } from './tour/tour-builder';
 import { TrailNetwork } from './tour/trail-network';
@@ -977,14 +977,15 @@ function bootstrap(): void {
 
   /** Rates all saved tours for the selected day. Results that are still valid come from memory. */
   const rankTours = async () => {
-    if (mode !== 'list' || videoExporting || rankingPaused) return;
+    if ((mode !== 'list' && !shownHut) || videoExporting || rankingPaused) return;
     rankingRun?.abort();
     void drivesReady().then(renderTourList);
     if (!listState.withWeather) return renderTourList();
     const run = (rankingRun = new AbortController());
     const key = (rankingFor = rankingKey());
     const date = selectedDate;
-    const tours = toursToRank();
+    const only = shownHut && [shownHut.id, ...shownHut.added];
+    const tours = only ? hutEntries().flatMap(({ tour, route }) => (only.includes(tour.id) && route) || []) : toursToRank();
     renderTourList();
     // Rated once the bulletins of that day are there. Their loading calls this again.
     const bulletins = layers['avalanche-official'];
@@ -998,7 +999,9 @@ function bootstrap(): void {
     renderTourList();
     const show = (tours: RankedTour[]) => {
       if (run.signal.aborted) return;
-      ranking = { key, tours };
+      // One hut alone leaves the ratings of the others in place
+      const others = only && ranking.key === key ? ranking.tours.filter((r) => !only.includes(r.tour.id)) : [];
+      ranking = { key, tours: [...others, ...tours] };
       renderTourList();
     };
     const inputs = tours.map((tour) => ({ tour, driveMinutes: driveToTour(tour) }));
@@ -1028,6 +1031,16 @@ function bootstrap(): void {
   };
 
   const listEntries = (): BookEntry[] => tourBook.entries(savedTours, driveFromMunich);
+  /** The hut shown over the map. `own` is for one that is not in the list, `added` are similar ones added from it. */
+  let shownHut: { id: string; own: BookEntry | null; added: string[]; isLoading: boolean } | null = null;
+  const hutEntries = (): BookEntry[] => [...listEntries(), ...(shownHut?.own ? [shownHut.own] : [])];
+  /** Entries that stand for a hut and not for a tour that only leads past or to one. */
+  const listedHuts = (): BookEntry[] =>
+    listEntries().filter(({ tour, route }) => {
+      if (!tour.hut) return false;
+      const isOwnTour = savedTours.some((t) => t.id === tour.id);
+      return !isOwnTour || route?.route?.goal.name === tour.name;
+    });
   const findTour = (id: string | null | undefined): SavedTour | undefined =>
     savedTours.find((t) => t.id === id) ?? listEntries().find((e) => e.tour.id === id)?.route ?? undefined;
 
@@ -1050,10 +1063,10 @@ function bootstrap(): void {
   };
   const TOUR_GROUPS: TourGroup[] = ['Rated', 'No bulletin', 'Too long today', 'No forecast'];
 
-  const listItems = (): TourListItem[] => {
+  const listItems = (entries = listEntries()): TourListItem[] => {
     const rated = new Map((ranking.key === rankingKey() ? ranking.tours : []).map((r) => [r.tour.id, r.evaluation]));
     const isMunich = isHomeMunich();
-    return listEntries().map(({ tour, route, isPending }) => {
+    return entries.map(({ tour, route, isPending }) => {
       const { hut, goal } = tour;
       const facts = route && factsOf(route);
       const evaluation = route && rated.get(route.id);
@@ -1073,7 +1086,7 @@ function bootstrap(): void {
         ]
           .filter(Boolean)
           .join(' · '),
-        isRating: route !== null && !evaluation,
+        isRating: (route !== null && !evaluation) || (shownHut?.isLoading === true && shownHut.id === tour.id),
         driveMinutes: drive,
         climbM: hut?.climbM ?? facts?.climbM ?? null,
         distanceKm: hut?.distanceKm ?? facts?.distanceKm ?? null,
@@ -1091,17 +1104,78 @@ function bootstrap(): void {
   };
 
   const renderTourList = () => {
-    if (mode !== 'list' || settingsOpen) return;
+    if ((mode !== 'list' && !shownHut) || settingsOpen) return;
     const { label, canPrev, canNext } = bottomBar.day;
-    tourListPanel.render({
-      items: listItems(),
+    const view: TourListView = {
+      items: listItems(hutEntries()),
       state: listState,
       dateLabel: label,
       canPrev,
       canNext,
       homeName: settings.home.name,
       notice: listNotice,
-    });
+    };
+    if (shownHut) tourListPanel.renderHut(view, shownHut.id);
+    else tourListPanel.render(view);
+  };
+
+  const isListId = (id: string) => listEntries().some((e) => e.tour.id === id);
+  /** A hut that is not in the list as an entry of it. Without the trails of that area it has no line. */
+  const entryOfHut = async (hut: PlainHut): Promise<CatalogTour> => {
+    const goal: TourGoal = { name: hut.name, kind: 'hut', lng: hut.lng, lat: hut.lat, elevationM: hut.ele };
+    const fromMunich = await summerDrives(DEFAULT_SETTINGS.home);
+    const plans = await trailNetwork.routesTo(goal, { season: 'summer', driveMinutes: fromMunich }).catch(() => []);
+    return tourOfHut(hut, planFor(hut, plans), hut.start ? fromMunich(...hut.start) : null, isListId);
+  };
+
+  const metersTo = (a: { lng: number; lat: number }, b: { lng: number; lat: number }) =>
+    haversineMeters(a.lat, a.lng, b.lat, b.lng);
+
+  /** Opens the view that the tour list has of a hut, if there is a hut at the place. */
+  const openHutAt = async (place: { lng: number; lat: number; name?: string; isHut: boolean }) => {
+    const seq = inspectSeq;
+    await placesReady;
+    const mapped = places.hutNear(place.lng, place.lat, place.isHut ? 150 : 30);
+    if (!mapped && !place.isHut) return;
+    const spot = mapped ?? place;
+    const isShelter = mapped?.kind === 'shelter';
+    const nearest = (withinM: number) =>
+      listedHuts()
+        .map((entry) => ({ entry, m: metersTo(entry.tour.goal, spot) }))
+        .filter(({ m }) => m <= withinM)
+        .sort((a, b) => a.m - b.m)[0]?.entry;
+    let listed = nearest(60);
+    let hut: PlainHut | null = null;
+    if (!listed) {
+      if (isShelter) return;
+      const rated = await loadHutViews().catch(() => []);
+      hut = hutViewAt(rated, spot);
+      // Two sources can place the same hut 300 m apart, and two huts can be that close
+      const near = nearest(300);
+      if (near && (!hut || hutViewAt(rated, near.tour.goal) === hut)) listed = near;
+    }
+    if (seq !== inspectSeq || mode !== 'location' || settingsOpen) return;
+    listNotice = '';
+    if (listed) {
+      shownHut = { id: listed.tour.id, own: null, added: [], isLoading: false };
+      renderTourList();
+      return void rankTours();
+    }
+    if (!hut) {
+      const name = mapped?.name ?? place.name;
+      if (!name) return;
+      const ele = mapped?.ele ?? Math.round((await elevationAt(spot.lng, spot.lat)) ?? 0);
+      if (seq !== inspectSeq || mode !== 'location' || settingsOpen) return;
+      hut = { name, lng: spot.lng, lat: spot.lat, ele, website: mapped?.website };
+    }
+    const own: BookEntry = { tour: tourOfHut(hut, null, null, isListId), route: null, isPending: false };
+    const shown = (shownHut = { id: own.tour.id, own, added: [], isLoading: true });
+    renderTourList();
+    const tour = { ...(await entryOfHut(hut).catch(() => own.tour)), id: own.tour.id };
+    if (shownHut !== shown) return;
+    shownHut = { ...shown, own: { ...own, tour, route: toRoute(tour) }, isLoading: false };
+    renderTourList();
+    void rankTours();
   };
 
   /** Marks the open tool and shows the list only in its mode. */
@@ -1459,6 +1533,7 @@ function bootstrap(): void {
           void tourBuilder.tapMap(lng, lat);
         } else {
           void inspectPinLocation(lng, lat, place?.name, place?.kind);
+          void openHutAt({ lng, lat, name: place?.name, isHut: place?.kind === 'hut' });
         }
       },
       onViewChange: () => {
@@ -1532,9 +1607,14 @@ function bootstrap(): void {
           s.name,
           s.kind === 'peak' || s.kind === 'hut' || s.kind === 'city' ? s.kind : 'point'
         );
+        if (s.kind === 'hut') void openHutAt({ lng: s.lng, lat: s.lat, name: s.name, isHut: true });
       }
     },
-    getTours: () => listEntries().flatMap(({ route }) => route ?? []),
+    getTours: () => {
+      const huts = new Set(listedHuts().map((e) => e.tour.id));
+      return listEntries().flatMap(({ tour, route }) => (route && !huts.has(tour.id) ? route : []));
+    },
+    getHuts: () => listedHuts().map(({ tour }) => ({ name: tour.name, ...tour.goal })),
     getFavorites: () => favorites,
     onLocate: async () => {
       const pos = await userLocation.locate();
@@ -1550,6 +1630,7 @@ function bootstrap(): void {
           ? fav.category
           : 'point'
       );
+      if (fav.category === 'hut') void openHutAt({ lng: fav.lng, lat: fav.lat, name: fav.name, isHut: true });
     },
   });
 
@@ -1707,6 +1788,7 @@ function bootstrap(): void {
       void tourBuilder.setGoalNear(goal);
     },
     onPickHour: (hour) => bottomBar.goToHour(hour),
+    onOpenHut: ({ lng, lat, name }) => void openHutAt({ lng, lat, name, isHut: true }),
     onShare: ({ placeName }) => shareLink(placeName ?? 'Mountaineering', `https://${APP_ADDRESS}/${buildHash(getLinkState())}`),
   });
 
@@ -1848,6 +1930,8 @@ function bootstrap(): void {
     },
     onPlan: ({ tour }) => {
       const route = findTour(tour.id);
+      // From a hut on the map
+      if (mode === 'location') clearPin();
       enterTourMode();
       if (route) return void selectTour(route);
       const kind = tour.attributes.includes('hut') ? 'hut' : 'peak';
@@ -1892,21 +1976,23 @@ function bootstrap(): void {
       return found.map((s) => ({ ...s, driveMinutes: s.hut.start ? driveMinutes(...s.hut.start) : null }));
     },
     onAddSimilar: async ({ hut }) => {
-      const goal: TourGoal = { name: hut.name, kind: 'hut', lng: hut.lng, lat: hut.lat, elevationM: hut.ele };
-      const fromMunich = await summerDrives(DEFAULT_SETTINGS.home);
-      // Without the trails of that area it is added without its line
-      const plans = await trailNetwork.routesTo(goal, { season: 'summer', driveMinutes: fromMunich }).catch(() => []);
       let id: string | null = null;
-      await tryInList(() => {
-        const minutes = hut.start ? fromMunich(...hut.start) : null;
-        const tour = tourOfHut(hut, planFor(hut, plans), minutes, (taken) => listEntries().some((e) => e.tour.id === taken));
+      await tryInList(async () => {
+        const tour = await entryOfHut(hut);
         if (!tourBook.keep(tour)) throw new Error('No room in this browser');
         id = tour.id;
       });
-      if (id !== null) void rankTours();
+      if (id !== null) {
+        shownHut?.added.push(id);
+        void rankTours();
+      }
       return id;
     },
     onClose: () => enterTourMode(),
+    onLeaveHut: () => {
+      shownHut = null;
+      if (mode !== 'list') rankingRun?.abort();
+    },
   });
   const tryInList = async (run: () => void | Promise<void>) => {
     listNotice = '';
