@@ -1,36 +1,37 @@
 import { describe, expect, it } from 'vitest';
 import indexHtml from '../../index.html?raw';
 import mainTs from '../main?raw';
-import { preventPageZoom, unzoomTransform } from '../platform/page-zoom';
+import { preventPageZoom } from '../platform/page-zoom';
 import tokensCss from '../styles/tokens.css?raw';
 
 describe('page zoom on touch screens', () => {
-  it('cancels Safari pinch gestures and leaves touches to the map', () => {
-    const target = new EventTarget();
-    preventPageZoom([target]);
-    const cancelled = (type: string) => !target.dispatchEvent(new Event(type, { cancelable: true }));
+  const cancelled = (type: string, fingers?: number, scale = 1) => {
+    const page = new EventTarget();
+    preventPageZoom(page, () => scale);
+    const event = new Event(type, { cancelable: true });
+    if (fingers !== undefined) Object.assign(event, { touches: { length: fingers } });
+    return !page.dispatchEvent(event);
+  };
 
+  it('cancels every pinch, also when the second finger lands later or during a scroll', () => {
+    expect(cancelled('touchstart', 2)).toBe(true);
+    expect(cancelled('touchmove', 2)).toBe(true);
     expect(cancelled('gesturestart')).toBe(true);
     expect(cancelled('gesturechange')).toBe(true);
-    expect(cancelled('touchstart')).toBe(false);
-    expect(cancelled('touchmove')).toBe(false);
   });
 
-  it('puts no gesture listener on anything that scrolls, which would stall scrolling in Safari', () => {
-    // The panels, the layer card and the search list are outside these two
-    expect(mainTs.match(/preventPageZoom\(.*\)/g)).toEqual(['preventPageZoom([mapEl, bottomMount])']);
+  it('leaves a single finger alone, so panels scroll', () => {
+    expect(cancelled('touchstart', 1)).toBe(false);
+    expect(cancelled('touchmove', 1)).toBe(false);
   });
 
-  it('shows the interface unchanged if Safari zooms the page anyway', () => {
-    const view = { scale: 2.5, offsetLeft: 120, offsetTop: 300 };
-    expect(unzoomTransform(view)).toEqual({
-      transform: 'translate(120px, 300px) scale(0.4)',
-      transformOrigin: '0px 0px',
-    });
-    // A dialog shrinks around the corner of the screen, not around its own
-    expect(unzoomTransform(view, 0, 200)?.transformOrigin).toBe('0px -200px');
-    expect(unzoomTransform({ scale: 1, offsetLeft: 0, offsetTop: 0 })).toBeNull();
-    expect(mainTs).toContain('undoPageZoom();');
+  it('lets a pinch undo a zoom that Safari restored', () => {
+    expect(cancelled('touchstart', 2, 2.5)).toBe(false);
+    expect(cancelled('gesturestart', undefined, 2.5)).toBe(false);
+  });
+
+  it('covers the whole page, not only the bars and the map', () => {
+    expect(mainTs).toContain('preventPageZoom(document,');
   });
 
   it('allows scrolling but no pinch or double-tap zoom on the page', () => {
