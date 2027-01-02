@@ -119,6 +119,14 @@ test('opens without internet and shows the satellite view at every zoom', async 
   await internet.cut();
   await open(12, '&base=satellite');
   await expect(page.locator('#top-offline-pill')).toBeVisible();
+  // The name of the app stays beside the logo on narrow phones
+  const size = page.viewportSize()!;
+  for (const width of [320, 375, 390]) {
+    await page.setViewportSize({ ...size, width });
+    await expect(page.locator('.top-brand-title')).toBeVisible();
+    await expect(page.locator('#tool-settings-btn')).toBeInViewport({ ratio: 1 });
+  }
+  await page.setViewportSize(size);
   // Tiles are half the size of the map's own, so the view shows one level more than its zoom
   for (const [zoom, level] of [[10, 11], [13, 14], [15, 16], [17, 16]]) {
     await open(zoom, '&base=satellite');

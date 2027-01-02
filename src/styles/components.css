@@ -145,6 +145,12 @@
   flex-shrink: 0;
 }
 
+.offline-pill svg {
+  display: none;
+  width: 16px;
+  height: 16px;
+}
+
 /* Search */
 .search-popover {
   position: absolute;
@@ -1858,8 +1864,20 @@ body.video-mode .wp-marker {
     width: 100vw;
   }
 
-  .top-bar:has(.offline-pill:not(.hidden)) .top-brand-title {
-    display: none;
+  /* The name of the app stays readable beside the word Offline */
+  .top-bar:has(.offline-pill:not(.hidden)) {
+    .top-brand-title {
+      font-size: 10px;
+    }
+
+    .top-tool-btn {
+      width: 36px;
+    }
+
+    .offline-pill {
+      padding: 0 4px;
+      font-size: 11px;
+    }
   }
 
   .date-display {
@@ -1880,8 +1898,25 @@ body.video-mode .wp-marker {
   }
 }
 
-@media (max-width: 385px) {
+@media (max-width: 374px) {
+  .top-brand {
+    gap: 5px;
+    padding: 0 5px;
+  }
+
   .top-brand-title {
+    font-size: 10px;
+  }
+
+  .top-bar .top-tool-btn {
+    width: 34px;
+  }
+
+  .offline-pill svg {
+    display: block;
+  }
+
+  .offline-pill span {
     display: none;
   }
 }
