@@ -95,6 +95,7 @@ import { issueUrl, proposalLink, tourFromLink } from './tour/shared-tours';
 import { describeTour, encodeTour } from './tour/tour-code';
 import { DEFAULT_TOUR_LIST_STATE, visibleTours, type TourListItem, type TourListState } from './tour/tour-list';
 import { TourListPanel, type TourListView } from './ui/tour-list-panel';
+import { HutPhotos } from './tour/hut-photos';
 import { hutViewAt, loadHutViews, planFor, similarHuts, tourOfHut, type PlainHut } from './tour/similar-huts';
 import { loadNavigation, RouteNavigator, saveNavigation, type WalkLog } from './tour/navigation';
 import { TourBuilder } from './tour/tour-builder';
@@ -1037,6 +1038,7 @@ function bootstrap(): void {
   };
 
   const listEntries = (): BookEntry[] => tourBook.entries(savedTours, driveFromMunich);
+  const hutPhotos = new HutPhotos(() => renderTourList());
   /** The hut shown over the map. `own` is for one that is not in the list, `added` are similar ones added from it. */
   let shownHut: { id: string; own: BookEntry | null; added: string[]; isLoading: boolean } | null = null;
   const hutEntries = (): BookEntry[] => [...listEntries(), ...(shownHut?.own ? [shownHut.own] : [])];
@@ -1081,6 +1083,7 @@ function bootstrap(): void {
       const { window: hours, chips = [] } = evaluation ?? {};
       return {
         tour,
+        photo: hut && !hut.photo ? hutPhotos.of({ name: tour.name, ...goal }) : null,
         weather: evaluation && group !== 'No forecast' ? evaluation.score : null,
         weatherGroup: TOUR_GROUPS.indexOf(group),
         weatherReason: [
@@ -1982,6 +1985,7 @@ function bootstrap(): void {
       return id;
     },
     onClose: () => enterTourMode(),
+    photoOf: (hut) => hutPhotos.of(hut),
     onLeaveHut: () => {
       shownHut = null;
       if (mode !== 'list') rankingRun?.abort();

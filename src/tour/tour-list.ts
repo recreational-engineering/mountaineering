@@ -1,8 +1,11 @@
 import type { TourAttribute } from '../types';
 import { costBenefit, type CatalogTour } from './catalog';
+import type { HutPhoto } from './hut-photos';
 
 export interface TourListItem {
   tour: CatalogTour;
+  /** For a hut without an own photo. Missing while none is known. */
+  photo?: HutPhoto | null;
   /** 0 to 100 for the chosen day. Null while not known. */
   weather: number | null;
   /** Better places first, for tours that cannot be compared by the number alone. 0 for a full rating. */
