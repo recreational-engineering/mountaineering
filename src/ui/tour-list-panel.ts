@@ -1,5 +1,6 @@
 import { costBenefit, type CatalogTour, type HutFacts } from '../tour/catalog';
 import { wayFacts } from '../tour/tour-code';
+import type { HutPhoto, PhotoPlace } from '../tour/hut-photos';
 import { formatDrive } from '../tour/drive-time';
 import {
   NO_LIMITS,
@@ -46,6 +47,8 @@ export interface TourListCallbacks {
   onFindSimilar: (item: TourListItem) => Promise<ShownSuggestion[]>;
   /** The id under which the hut now stands in the list, or null when it could not be added. */
   onAddSimilar: (hut: ShownSuggestion) => Promise<string | null>;
+  /** Null while none is known. */
+  photoOf: (hut: PhotoPlace) => HutPhoto | null;
   onClose: () => void;
   /** The hut that was shown over the map is closed. */
   onLeaveHut: () => void;
@@ -193,8 +196,8 @@ export function photoUrl(photo: string | undefined): string | null {
   return `${import.meta.env.BASE_URL}huts/${encodeURIComponent(photo)}`;
 }
 
-function photoMarkup(tour: CatalogTour, isLazy = true): string {
-  const url = photoUrl(tour.hut?.photo);
+function photoMarkup({ tour, photo }: TourListItem, isLazy = true): string {
+  const url = photoUrl(tour.hut?.photo ?? photo?.url);
   return url
     ? `<img class="tl-photo" src="${escapeHtml(url)}" alt="" data-photo-of="${escapeHtml(tour.id)}" ${isLazy ? 'loading="lazy" ' : ''}decoding="async" draggable="false" />`
     : terrainSvg(tour.id);
@@ -215,7 +218,7 @@ export function cardMarkup(item: TourListItem, withWeather: boolean): { media: s
   const name = escapeHtml(tour.name);
   const minis = (['climb', 'distance', 'drive'] as const).filter((key) => isShown(key, item));
   return {
-    media: `${photoMarkup(tour)}${captionMarkup(tour)}
+    media: `${photoMarkup(item)}${captionMarkup(tour)}
       <button type="button" class="tl-open" data-act="open" aria-label="${name}"></button>
       <button type="button" class="tl-round tl-compare" data-act="pick" aria-pressed="false" aria-label="Compare ${name}">${COMPARE_SVG}</button>`,
     body: `${scoresMarkup(item, withWeather)}${
@@ -264,9 +267,10 @@ export function detailMarkup(item: TourListItem, withWeather: boolean, homeName:
     key === 'time' ? item.durationMin !== null : isShown(key, item)
   );
   const website = sanitizeHttpUrl(tour.hut?.website);
-  const credit = tour.hut?.photo && tour.hut.photoCredit;
+  const credit = tour.hut?.photo ? tour.hut.photoCredit : item.photo?.credit;
+  const creditPage = tour.hut?.photo ? null : sanitizeHttpUrl(item.photo?.page);
   return {
-    hero: photoMarkup(tour, false) + captionMarkup(tour),
+    hero: photoMarkup(item, false) + captionMarkup(tour),
     scores: scoresMarkup(item, withWeather).trim(),
     facts: minis.length
       ? `<div class="tl-grid">${minis
@@ -292,7 +296,7 @@ export function detailMarkup(item: TourListItem, withWeather: boolean, homeName:
         </div>`
       : '',
     more: `${tour.way && wayFacts(tour.way).length > 0 ? `<p class="tl-way">Route: ${wayFacts(tour.way).join(' · ')}</p>` : ''}${website ? `<a class="tl-link" href="${escapeHtml(website)}" target="_blank" rel="noopener noreferrer">${escapeHtml(hostOf(website))}${LINK_SVG}</a>` : ''}${
-      credit ? `<p class="tl-credit">Photo: ${escapeHtml(credit)}</p>` : ''
+      credit ? `<p class="tl-credit">Photo: ${creditPage ? `<a href="${escapeHtml(creditPage)}" target="_blank" rel="noopener noreferrer">${escapeHtml(credit)}</a>` : escapeHtml(credit)}</p>` : ''
     }`,
     foot: `${tour.attributes.includes('hut') ? '<button type="button" class="tl-secondary" data-act="similar">Similar huts</button>' : ''}<button type="button" class="tl-primary" data-act="plan">Plan tour</button>`,
   };
@@ -304,7 +308,7 @@ export function compareMarkup(items: TourListItem[], withWeather: boolean): stri
   );
   return `<h2 class="tl-compare-title">Compare</h2>
     <div class="tl-columns tl-compare-head">${items
-      .map(({ tour }) => `<div><div class="tl-thumb">${photoMarkup(tour, false)}</div><b>${escapeHtml(tour.name)}</b></div>`)
+      .map((item) => `<div><div class="tl-thumb">${photoMarkup(item, false)}</div><b>${escapeHtml(item.tour.name)}</b></div>`)
       .join('')}</div>
     ${rows
       .map((key) => {
@@ -621,8 +625,9 @@ export class TourListPanel {
       tray,
       this.picked
         .map((id) => {
-          const { tour } = this.itemOf(id)!;
-          return `<button type="button" class="tl-thumb" data-act="unpick" data-unpick="${escapeHtml(id)}" aria-label="Remove ${escapeHtml(tour.name)}">${photoMarkup(tour, false)}<i>${CLOSE_SVG}</i></button>`;
+          const item = this.itemOf(id)!;
+          const { tour } = item;
+          return `<button type="button" class="tl-thumb" data-act="unpick" data-unpick="${escapeHtml(id)}" aria-label="Remove ${escapeHtml(tour.name)}">${photoMarkup(item, false)}<i>${CLOSE_SVG}</i></button>`;
         })
         .join('') + `<button type="button" class="tl-primary" data-act="compare" ${this.picked.length < 2 ? 'disabled' : ''}>Compare</button>`
     );
@@ -643,7 +648,7 @@ export class TourListPanel {
     if (!item) return this.closeSheet();
     if (this.sheet.kind === 'similar') {
       const { found, added } = this.sheet;
-      return fill(this.sheetScroller.querySelector('.tl-similar-list')!, similarMarkup(found, added));
+      return fill(this.sheetScroller.querySelector('.tl-similar-list')!, similarMarkup(found, added, this.callbacks.photoOf));
     }
     const markup = detailMarkup(item, state.withWeather, homeName, this.isDeleting);
     for (const part of DETAIL_PARTS) fill(this.sheetScroller.querySelector(`.tl-${part}`)!, markup[part]);
