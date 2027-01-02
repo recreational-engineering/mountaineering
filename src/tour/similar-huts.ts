@@ -28,6 +28,9 @@ export interface HutView {
   website?: string;
 }
 
+/** What a hut needs to be shown like one of the list. */
+export type PlainHut = Omit<HutView, 'view' | 'free'>;
+
 export interface HutSuggestion {
   hut: HutView;
   /** 0 to 100 */
@@ -113,7 +116,7 @@ export function similarHuts(
 }
 
 /** The same way as in the ratings, if it is among the routes. */
-export function planFor(hut: HutView, plans: RoutePlan[]): RoutePlan | null {
+export function planFor(hut: PlainHut, plans: RoutePlan[]): RoutePlan | null {
   if (!hut.start) return null;
   const [lng, lat] = hut.start;
   return plans.find(({ start }) => isSamePlace(start, { lng, lat })) ?? null;
@@ -139,7 +142,7 @@ function idOf(name: string, isTaken: (id: string) => boolean): string {
 
 /** A suggestion as an entry of the list. Food and view stay open, because they are a matter of taste. */
 export function tourOfHut(
-  hut: HutView,
+  hut: PlainHut,
   plan: RoutePlan | null,
   munichMinutes: number | null,
   isTaken: (id: string) => boolean

@@ -95,11 +95,16 @@ export async function loadGoals(load: () => Promise<ArrayBuffer> = () => fetchTr
 }
 
 /** Peaks, huts, saddles and lakes with a name like the query, the best known and nearest first. */
-export async function searchGoals(query: string, near?: { lng: number; lat: number }): Promise<TourGoalHit[]> {
+export async function searchGoals(
+  query: string,
+  near?: { lng: number; lat: number },
+  only?: TourGoal['kind']
+): Promise<TourGoalHit[]> {
   const q = normalizeText(query);
   if (q.length < 2) return [];
   await loadGoals();
   const { goals, rank, keys, owner, pairs } = await list!;
+  const isWanted = (k: number) => !only || goals[owner[k]].kind === only;
   const cosLat = Math.cos(((near?.lat ?? 0) * Math.PI) / 180);
   /** Better known and nearer goals win among like names. */
   const bonus = (k: number): number => {
@@ -116,7 +121,7 @@ export async function searchGoals(query: string, near?: { lng: number; lat: numb
     const words = s.split(' ');
     for (let k = 0; k < keys.length; k++) {
       const key = keys[k];
-      if (!key.includes(words[0]) || !words.every((w) => key.includes(w))) continue;
+      if (!key.includes(words[0]) || !isWanted(k) || !words.every((w) => key.includes(w))) continue;
       const at = key.indexOf(s);
       const score = (at === 0 ? 85 + (10 * s.length) / key.length : at > 0 && key[at - 1] === ' ' ? 76 : 58) + bonus(k);
       if (score > (rough.get(k) ?? 0)) rough.set(k, score);
@@ -128,7 +133,7 @@ export async function searchGoals(query: string, near?: { lng: number; lat: numb
     for (const pair of asked) for (const k of pairs.get(pair) ?? []) shared[k]++;
     for (let k = 0; k < keys.length; k++) {
       // One wrong letter breaks two pairs
-      if (shared[k] < Math.max(2, asked.size * 0.45)) continue;
+      if (shared[k] < Math.max(2, asked.size * 0.45) || !isWanted(k)) continue;
       const extra = Math.max(0, keys[k].length - q.length);
       const score = (60 * shared[k]) / asked.size - extra + bonus(k) / 4;
       if (!rough.has(k)) rough.set(k, score);
