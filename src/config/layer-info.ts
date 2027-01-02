@@ -10,7 +10,7 @@ export const LAYER_INFO: Record<LayerId, string> = {
   precip:
     'Dry ground shows the sky above it, sun or cloud. Rain and snow are darker with more water per hour. Lightning marks where the forecast says it can occur. In Switzerland, Austria and up to about 50 km around Austria, past hours show the rain and snow that radar and rain gauges measured, by MeteoSwiss and GeoSphere Austria, and the sky that the Meteosat satellite saw, by EUMETSAT. Whether it fell as rain or snow comes from the forecast. Within 3 hours after the newest measurement the forecast by MeteoSwiss takes over. The time slider is blue as far as the measurements at the centre of the map reach. Farther out, such as in France and most of Italy, all precipitation is forecast. Radar can miss precipitation behind mountains.',
   'avalanche-detail':
-    'Exposure to dry slab avalanches, computed with the SLABS-1LR model from slope angle, altitude, aspect and the official bulletin. It does not know runouts, remote triggering or local weak layers. Green or uncolored does not mean safe.',
+    'Exposure to dry slab avalanches, computed with the SLABS-1LR model from slope angle, altitude, aspect and the official bulletin. It does not know runouts, remote triggering or local weak layers. A planning aid only: green or uncolored does not mean safe.',
   'avalanche-official':
     'Danger level of the official avalanche bulletin for each region. Hatched regions have no bulletin.',
   slope: 'Steepness of the ground, computed from the terrain model.',

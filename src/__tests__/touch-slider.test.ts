@@ -261,12 +261,11 @@ describe('layer card', () => {
       onChangeBasemap: vi.fn(),
       onToggleLayer,
       onChangeOpacity,
-      onToggleSnowlineMask: vi.fn(),
       onToggleScale: vi.fn(),
       onToggleLocation: vi.fn(),
       onResetNorth: vi.fn(),
     });
-    card.sync('winter', 'topo', layers, true);
+    card.sync('winter', 'topo', layers);
     container.querySelector('#layer-card-toggle').dispatchEvent(new Event('click'));
     expect(builds).toBe(2);
 
@@ -276,7 +275,7 @@ describe('layer card', () => {
     slider.dispatchEvent(new Event('input'));
     expect(onChangeOpacity).toHaveBeenCalledWith(0.8);
     layers.temp.status = 'live';
-    card.sync('winter', 'satellite', layers, true);
+    card.sync('winter', 'satellite', layers);
     expect(builds).toBe(2);
     expect(container.querySelector('#layer-opacity')).toBe(slider);
     expect(slider.value).toBe('80');
@@ -299,12 +298,15 @@ describe('layer card', () => {
     expect(builds).toBe(2);
 
     card.setNewSnow(false);
-    card.sync('winter', 'satellite', layers, true);
+    card.sync('winter', 'satellite', layers);
     expect(markup).not.toContain('new-snow');
     expect(markup.match(/id="layer-item-[a-z0-9-]+/g)!.map((m) => m.slice(15))).toEqual([
-      'cloud', 'wind', 'temp', 'precip', 'sun',
-      'avalanche-detail', 'avalanche-official', 'slope', 'snow-height', 'snow-quality', 'satellite-snow',
-      'zones',
+      'cloud', 'wind', 'temp', 'precip',
+      'avalanche-detail', 'avalanche-official', 'snow-height', 'snow-quality', 'satellite-snow',
+      'zones', 'slope', 'sun',
     ]);
+    card.sync('summer', 'satellite', layers);
+    expect(markup).toContain('>Terrain<');
+    expect(markup).not.toContain('layer-item-slope');
   });
 });
