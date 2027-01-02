@@ -6,7 +6,8 @@ and writes one file per lattice level, tile and local day, and one file per day 
 `src/data/forecast-files.ts` reads them.
 
 A coarser level holds averages of the next finer one. Zooming out therefore only blurs the
-overlays, and never shows another value than the finer data has there.
+overlays, and never shows another value than the finer data has there. Temperature and snow heights
+also make up for blur that the drawing adds, see `coarser_sharp`.
 
 Runs in the deploy workflow only:
   pip install -r scripts/requirements-forecast.txt
@@ -294,11 +295,42 @@ def coarser(fine):
     return np.where(np.isnan(fine[..., ::2, ::2]), np.nan, out).astype(np.float32)
 
 
+def drawn_between(coarse, shape):
+    """What the app draws at the points of the next finer level: straight lines between coarse points."""
+    out = np.repeat(np.repeat(coarse, 2, axis=-2), 2, axis=-1)[..., :shape[-2], :shape[-1]]
+    out[..., 1:-1:2, :] = (out[..., :-2:2, :] + out[..., 2::2, :]) / 2
+    out[..., 1:-1:2] = (out[..., :-2:2] + out[..., 2::2]) / 2
+    return out
+
+
+def coarser_sharp(fine):
+    """The coarser level whose drawn picture comes closest to the finer one.
+
+    Plain averages are blurred a second time when the app draws lines between them. Near high peaks
+    that alone shifted the temperature by half a degree when zooming out, more or less with the weather.
+    """
+    out = coarser(fine)
+    for _ in range(4):
+        out += np.nan_to_num(coarser(fine - drawn_between(out, fine.shape)))
+    # Never beyond the finer values around the point, so that no snow appears where there is none
+    around = np.pad(fine, [(0, 0)] * (fine.ndim - 2) + [(1, 1), (1, 1)], constant_values=np.nan)
+    rows, cols = fine.shape[-2:]
+    lowest, highest = np.full_like(out, np.inf), np.full_like(out, -np.inf)
+    for dj in range(3):
+        for di in range(3):
+            part = around[..., dj:dj + rows:2, di:di + cols:2]
+            lowest, highest = np.fmin(lowest, part), np.fmax(highest, part)
+    return np.clip(out, lowest, highest)
+
+
 def coarser_quality(fine):
     """A score of 0 means that there is no snow. It must not lower the score of the snow next to it."""
     share = coarser(np.where(np.isnan(fine), np.nan, fine > 0))
     score = coarser(fine) / np.maximum(share, 0.01)
     return np.where(share >= 0.5, score, np.where(np.isnan(share), np.nan, 0)).astype(np.float32)
+
+
+COARSER = {'quality': coarser_quality, **dict.fromkeys(('sea_level', 'depth', 'fresh24', 'fresh72'), coarser_sharp)}
 
 
 def codes_of(values):
@@ -551,7 +583,7 @@ class Forecast:
             finest = FINEST if has_fine else FINEST - 1
             for level in reversed(LEVELS):
                 if level < FINEST:
-                    day = {k: coarser_quality(v) if k == 'quality' else coarser(v) for k, v in day.items()}
+                    day = {k: COARSER.get(k, coarser)(v) for k, v in day.items()}
                 if level <= finest:
                     write_level(f'{out_dir}/{date}', level, day)
                 if level == CLOUD_LEVEL:

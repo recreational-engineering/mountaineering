@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LayerId } from '../types';
 import { forecastCheck, mean, PLACES, type Place } from './overlay-fixtures';
-import { moveTo, OVERLAYS, readOverlay, SCREENS, startSession, type Screen, type Session } from './overlay-readings';
+import { meanBelowPixels, moveTo, OVERLAYS, readOverlay, SCREENS, startSession, type Screen, type Session } from './overlay-readings';
 
 /**
  * Zooming must not change what an overlay says about a place. This test visits five places with real
@@ -21,14 +21,13 @@ afterEach(() => {
 const ZOOMS = [7, 8, 9, 11, 14];
 /**
  * How far the mean over about one square kilometre may lie from the one at zoom 14: from zoom 8 on,
- * and for the whole Alps in view (zoom 7), where a pixel is 800 m wide.
+ * and for the whole Alps in view (zoom 7), where the forecast points are 2 km apart instead of 1 km.
  */
 const TOLERANCE: Record<LayerId, [near: number, wide: number]> = {
-  temp: [0.5, 1],
+  temp: [0.25, 0.6],
   wind: [2, 9],
   precip: [0.15, 0.5],
   'snow-height': [4, 25],
-  // Ends abruptly at bare ground, so it is compared with what lies up to a pixel beside, see `pixelBeside`
   'snow-quality': [1, 50],
   'new-snow-24': [2, 10],
   'new-snow-72': [3, 15],
@@ -44,14 +43,40 @@ const TOLERANCE: Record<LayerId, [near: number, wide: number]> = {
   'satellite-snow': [0.1, 0.25],
 };
 
-/** Means at zoom 14 for the place and for the spots one pixel of a zoom beside it. */
+/** From this zoom on, pixels are small beside the compared square, so its edges no longer matter. */
+const SMALL_PIXELS_ZOOM = 9;
+/**
+ * Zooming out blurs the forecast more where it changes more from one point to the next, such as in a storm or
+ * after heavy snowfall. So these may also move by a share of the difference within 2 km, which fits calm and
+ * stormy days alike.
+ */
+const FORECAST_LAYERS: LayerId[] = ['temp', 'wind', 'precip', 'snow-height', 'new-snow-24', 'new-snow-72', 'cloud'];
+const SHARE_OF_DIFFERENCE = { near: 1 / 8, wide: 1 / 2 };
+
+/** Difference between the highest and the lowest mean at the place and 2 km around it. */
+async function differenceAround(id: LayerId, session: Session, { lng, lat, ...place }: Place): Promise<number> {
+  const latStep = 2 / 111.2;
+  const lngStep = latStep / Math.cos((lat * Math.PI) / 180);
+  const spots = [-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => ({ ...place, lng: lng + i * lngStep, lat: lat + j * latStep })));
+  // The recorded terrain does not reach that far at a closer zoom
+  const means = await Promise.all(spots.map(async (spot) => mean(await readOverlay(id, session, spot, 11))));
+  return Math.max(...means) - Math.min(...means);
+}
+
+/**
+ * These end abruptly, at bare ground and at the foot of steep slopes. That edge moves by up to a pixel, so they
+ * are compared with everything that lies up to a pixel beside.
+ */
+const LAYERS_WITH_EDGES: LayerId[] = ['snow-quality', 'avalanche-detail'];
+
+/** Means in full detail for the place and for the spots one pixel of a zoom beside it. */
 async function pixelBeside(id: LayerId, session: Session, place: Place, zoom: number): Promise<number[]> {
   const lngStep = 360 / (512 * 2 ** zoom);
   const latStep = lngStep * Math.cos((place.lat * Math.PI) / 180);
   const steps = [-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => [i * lngStep, j * latStep]));
   return Promise.all(
     steps.map(async ([dLng, dLat]) =>
-      mean(await readOverlay(id, session, { ...place, lng: place.lng + dLng, lat: place.lat + dLat }, 14))
+      mean(await readOverlay(id, session, { ...place, lng: place.lng + dLng, lat: place.lat + dLat }, zoom < SMALL_PIXELS_ZOOM ? 12 : 14))
     )
   );
 }
@@ -71,14 +96,16 @@ describe.each(PLACES)('Zooming at $name', (place) => {
       const at = readings.get(id)!;
       const reference = mean(at.get(14)!);
       expect(reference, id).not.toBeNaN();
+      const difference = FORECAST_LAYERS.includes(id) ? await differenceAround(id, session, place) : 0;
       for (const zoom of ZOOMS) {
         const [near, wide] = TOLERANCE[id];
-        // The terrain speeds the wind up or slows it down by a share of it, so the steps grow with the wind
-        const nearest = id === 'wind' ? Math.max(near, reference * 0.06) : near;
+        const limit =
+          zoom >= 8 ? Math.max(near, difference * SHARE_OF_DIFFERENCE.near) : Math.max(wide, difference * SHARE_OF_DIFFERENCE.wide);
         const shown = mean(at.get(zoom)!);
-        const finest = id === 'snow-quality' ? await pixelBeside(id, session, place, zoom) : [reference];
+        const sameGround = zoom < SMALL_PIXELS_ZOOM && id !== 'avalanche-official' ? await meanBelowPixels(id, session, place, zoom) : reference;
+        const finest = LAYERS_WITH_EDGES.includes(id) ? await pixelBeside(id, session, place, zoom) : [sameGround];
         const change = Math.max(0, shown - Math.max(...finest), Math.min(...finest) - shown);
-        expect(change, `${id} at zoom ${zoom}`).toBeLessThanOrEqual(zoom >= 8 ? nearest : wide);
+        expect(change, `${id} at zoom ${zoom}`).toBeLessThanOrEqual(limit);
       }
     }
     // Zooming out again must show the same as zooming in did, and coming back exactly the same
@@ -119,6 +146,8 @@ describe('Forecast files of different detail', () => {
       })
     );
     const rounding = { seaLevelTemp: 0.25, water: 0.15, speed: 0.6, cloud: 1.1, depth: 6, fresh24: 2, fresh72: 3 };
+    // These are no plain averages, see `coarser_sharp`, but never leave the range of the finer points
+    const sharper = ['seaLevelTemp', 'depth', 'fresh24', 'fresh72'];
     let compared = 0;
     for (const { lng, lat } of PLACES) {
       for (let level = 4; level <= finest; level++) {
@@ -126,15 +155,22 @@ describe('Forecast files of different detail', () => {
         const x = Math.round((((lng - 4.5) / 13) * 1024) / step / 2) * step * 2;
         const y = Math.round((((lat - 43.5) / 5) * 640) / step / 2) * step * 2;
         for (const [value, tolerance] of Object.entries(rounding) as Array<[keyof typeof rounding, number]>) {
-          const coarse = files.read(value, date, level - 1, x, y);
-          let average = 0;
-          for (const [dy, wy] of [[-1, 1], [0, 2], [1, 1]]) {
-            for (const [dx, wx] of [[-1, 1], [0, 2], [1, 1]]) {
-              average += (files.read(value, date, level, x + dx * step, y + dy * step)![12] * wx * wy) / 16;
-            }
+          const around = [[-1, 1], [0, 2], [1, 1]].flatMap(([dy, wy]) =>
+            [[-1, 1], [0, 2], [1, 1]].map(([dx, wx]) => ({
+              finer: files.read(value, date, level, x + dx * step, y + dy * step)![12],
+              weight: (wx * wy) / 16,
+            }))
+          );
+          const average = around.reduce((sum, { finer, weight }) => sum + finer * weight, 0);
+          const coarse = files.read(value, date, level - 1, x, y)![12];
+          if (sharper.includes(value)) {
+            const finer = around.map((p) => p.finer);
+            expect(coarse, `${value} at level ${level}`).toBeGreaterThan(Math.min(...finer) - tolerance);
+            expect(coarse, `${value} at level ${level}`).toBeLessThan(Math.max(...finer) + tolerance);
+            compared++;
+            continue;
           }
-          const largest = value === 'depth' ? tolerance + average * 0.03 : tolerance;
-          expect(Math.abs(coarse![12] - average), `${value} at level ${level}`).toBeLessThan(largest);
+          expect(Math.abs(coarse - average), `${value} at level ${level}`).toBeLessThan(tolerance);
           compared++;
         }
       }

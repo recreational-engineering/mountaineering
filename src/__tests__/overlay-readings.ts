@@ -5,6 +5,7 @@ import { vi } from 'vitest';
 import { AvalancheService } from '../data/avalanche';
 import { CloudForecastStore } from '../data/cloud-forecast';
 import { renderCloudTileRgba } from '../data/cloud-overlay';
+import { lngLatToTilePixel, tileYToLat } from '../data/dem';
 import type { ForecastFiles } from '../data/forecast-files';
 import { drawSlabsTile, padElevations, slabsMeshForTile } from '../data/slabs-tile';
 import { renderSlopeTile, SLOPE_MAX_ZOOM } from '../data/slope-field';
@@ -192,3 +193,31 @@ export const OVERLAYS = Object.keys(READERS) as LayerId[];
 
 export const readOverlay = (id: LayerId, s: Session, place: Place, zoom: number, hour = 12, halfM = 400) =>
   READERS[id](s, place, zoom, spotsAround(place, halfM), hour);
+
+/**
+ * Mean in full detail over the whole pixels that `readOverlay` reads at a zoom. Zoomed out, a pixel is up to half
+ * as wide as the square around the place, so these pixels also show ground outside of it, such as the slopes
+ * below a summit. That is no fault of the map, so the comparison must cover the same ground.
+ * Read at zoom 12, because the recorded terrain of closer zooms ends before the outermost pixels.
+ */
+export async function meanBelowPixels(id: LayerId, s: Session, place: Place, zoom: number, hour = 12, halfM = 400): Promise<number> {
+  const perEdge = 4;
+  const z = zoom + 1;
+  const pixels = new Map<string, { spots: Array<[number, number]>; count: number }>();
+  for (const [lng, lat] of spotsAround(place, halfM)) {
+    const { x, y, px, py } = lngLatToTilePixel(lng, lat, z, 256);
+    const key = `${x}/${y}/${px}/${py}`;
+    if (!pixels.has(key)) {
+      const spots = Array.from({ length: perEdge ** 2 }, (_, i): [number, number] => [
+        ((x + (px + ((i % perEdge) + 0.5) / perEdge) / 256) / 2 ** z) * 360 - 180,
+        tileYToLat(y + (py + (Math.floor(i / perEdge) + 0.5) / perEdge) / 256, z),
+      ]);
+      pixels.set(key, { spots, count: 0 });
+    }
+    pixels.get(key)!.count++;
+  }
+  const list = [...pixels.values()];
+  const values = await READERS[id](s, place, 12, list.flatMap((p) => p.spots), hour);
+  const weighted = values.reduce((sum, v, i) => sum + v * list[Math.floor(i / perEdge ** 2)].count, 0);
+  return weighted / (perEdge ** 2 * list.reduce((sum, p) => sum + p.count, 0));
+}
