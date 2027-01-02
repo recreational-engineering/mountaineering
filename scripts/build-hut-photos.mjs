@@ -17,7 +17,7 @@ const cache = process.argv[2];
 if (!cache) throw new Error('Usage: node scripts/build-hut-photos.mjs <folder for answers>');
 await mkdir(cache, { recursive: true });
 
-const vite = await createServer({ server: { middlewareMode: true, ws: false }, appType: 'custom', logLevel: 'error' });
+const vite = await createServer({ server: { middlewareMode: true, ws: false, watch: null }, appType: 'custom', logLevel: 'error' });
 const { COMMONS_API, COMMONS_IMAGE, isNamedIn, photoFrom } = await vite.ssrLoadModule('/src/tour/hut-photos.ts');
 
 const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';

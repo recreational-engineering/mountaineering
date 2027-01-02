@@ -523,6 +523,8 @@ test('lists the huts, filters and compares them, and plans one without internet'
   await page.locator('.tl-sheet [data-act=similar]').click();
   const similar = page.locator('.tl-similar');
   await expect(similar).toHaveCount(10);
+  // Without internet a drawing takes the place of the photo
+  await expect(similar.locator('.tl-photo')).toHaveCount(10);
   await expect(similar.filter({ hasText: 'Olpererhütte' })).toHaveCount(0);
   expect(await page.evaluate(() => document.querySelector('.tl-sheet-scroll')!.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('similar.png') });

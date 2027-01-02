@@ -100,7 +100,7 @@ export function photoFrom({ imageinfo }: CommonsPage): HutPhoto | null {
   if (!info || info.mime !== 'image/jpeg' || info.width < MIN_WIDTH_PX || !FREE.test(license)) return null;
   const author = textOf(info.extmetadata?.Artist?.value) || 'Unknown author';
   return {
-    url: info.thumburl ?? info.url,
+    url: (info.thumburl ?? info.url).replace(/\?utm_.*$/, ''),
     credit: `${author.length > MAX_AUTHOR ? `${author.slice(0, MAX_AUTHOR - 1)}…` : author}, ${license}`,
     ...(info.descriptionurl && { page: info.descriptionurl }),
   };
