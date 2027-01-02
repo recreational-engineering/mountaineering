@@ -419,13 +419,19 @@ function bootstrap(): void {
     inspectorCard.setValues(getActiveLayerIds().map((id) => pinValueOf(id, inspection)));
   };
 
+  /** Day of the newest satellite image in the snow map, empty until it is known. */
+  let newestSnowImage = '';
+
   const syncLegends = () => {
     const ranges: LegendRanges = {};
     for (const id of visibleSurfaceLayers()) {
       const range = mapController.getSurfaceRange(id);
       if (range) ranges[id] = range;
     }
-    bottomBar.renderLegends(getActiveLayerIds(), ranges);
+    bottomBar.renderLegends(getActiveLayerIds(), ranges, {
+      'satellite-snow': newestSnowImage && `Newest image ${formatShortDay(newestSnowImage)}`,
+      zones: `Rules on ${formatShortDay(selectedDate)}`,
+    });
     syncBulletinNotice();
     syncPinValues();
   };
@@ -1553,6 +1559,7 @@ function bootstrap(): void {
     },
   });
 
+  mapController.centerAboveTimeBar();
   // Out of the map's own corner, so that on phones it stays above the legend and the panels
   document.getElementById('map-scale-mount')!.append(mapEl.querySelector('.maplibregl-ctrl-scale')!);
   const syncScale = () => mapEl.parentElement!.classList.toggle('show-scale', settings.distanceScale);
@@ -1595,20 +1602,6 @@ function bootstrap(): void {
         if (places.status === 'failed') {
           layers.zones.status = 'loading';
           placesReady = loadPlaces();
-  void snowMap
-    .loadIndex()
-    .then(({ newest }) => {
-      layers['satellite-snow'].status = 'live';
-      layers['satellite-snow'].detail = formatShortDay(newest);
-    })
-    .catch(() => {
-      layers['satellite-snow'].status = 'error';
-      layers['satellite-snow'].detail = 'Not available';
-    })
-    .then(() => {
-      layerCard.sync(season, basemap, layers, settings.snowlineMask);
-      syncPinValues();
-    });
           layerCard.sync(season, basemap, layers, settings.snowlineMask);
         }
         syncZones();
@@ -2332,6 +2325,21 @@ function bootstrap(): void {
 
   // Trigger initial background data loads
   placesReady = loadPlaces();
+  void snowMap
+    .loadIndex()
+    .then(({ newest }) => {
+      newestSnowImage = newest;
+      layers['satellite-snow'].status = 'live';
+      layers['satellite-snow'].detail = formatShortDay(newest);
+    })
+    .catch(() => {
+      layers['satellite-snow'].status = 'error';
+      layers['satellite-snow'].detail = 'Not available';
+    })
+    .then(() => {
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      syncLegends();
+    });
   if (settings.showStations) void syncStations();
   void ensureWeatherLoaded();
   if (season === 'winter' && (layers['avalanche-detail'].visible || layers['avalanche-official'].visible)) {
