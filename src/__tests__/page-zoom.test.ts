@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import indexHtml from '../../index.html?raw';
 import mainTs from '../main?raw';
-import { preventPageZoom } from '../platform/page-zoom';
+import { preventPageZoom, unzoomTransform } from '../platform/page-zoom';
 import tokensCss from '../styles/tokens.css?raw';
 
 describe('page zoom on touch screens', () => {
@@ -19,6 +19,18 @@ describe('page zoom on touch screens', () => {
   it('puts no gesture listener on anything that scrolls, which would stall scrolling in Safari', () => {
     // The panels, the layer card and the search list are outside these two
     expect(mainTs.match(/preventPageZoom\(.*\)/g)).toEqual(['preventPageZoom([mapEl, bottomMount])']);
+  });
+
+  it('shows the interface unchanged if Safari zooms the page anyway', () => {
+    const view = { scale: 2.5, offsetLeft: 120, offsetTop: 300 };
+    expect(unzoomTransform(view)).toEqual({
+      transform: 'translate(120px, 300px) scale(0.4)',
+      transformOrigin: '0px 0px',
+    });
+    // A dialog shrinks around the corner of the screen, not around its own
+    expect(unzoomTransform(view, 0, 200)?.transformOrigin).toBe('0px -200px');
+    expect(unzoomTransform({ scale: 1, offsetLeft: 0, offsetTop: 0 })).toBeNull();
+    expect(mainTs).toContain('undoPageZoom();');
   });
 
   it('allows scrolling but no pinch or double-tap zoom on the page', () => {
