@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CLOUD_ABOVE_RED_HEX, CLOUD_CLEAR_GREEN_HEX } from '../config/scales';
 import type { LayerId } from '../types';
-import { buildLegendMarkup } from '../ui/bottom-bar';
+import { buildLegendMarkup, isWithoutTime } from '../ui/bottom-bar';
 
 describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => {
   it('renders fixed global labels with no localized viewport range text for every layer', () => {
@@ -54,6 +54,17 @@ describe('buildLegendMarkup (global colorscales & unified cloud legend)', () => 
     const html = buildLegendMarkup(['avalanche-detail']);
     expect(html).toContain('Green ≠ safe');
     expect(html).not.toContain('View:');
+  });
+
+  it('says from when the newest satellite image is', () => {
+    expect(buildLegendMarkup(['satellite-snow'], {}, { 'satellite-snow': 'Newest image Mon 28 Dec' })).toContain(
+      'Newest image Mon 28 Dec'
+    );
+  });
+
+  it('needs no time only while every overlay stays the same over time', () => {
+    for (const id of ['satellite-snow', 'slope', 'zones'] as LayerId[]) expect(isWithoutTime([id])).toBe(true);
+    for (const layers of [[], ['temp'], ['sun'], ['satellite-snow', 'temp']] as LayerId[][]) expect(isWithoutTime(layers)).toBe(false);
   });
 
   it('shows a legend for every active overlay, not just the first two', () => {

@@ -155,6 +155,16 @@
   border-top: 1px solid var(--border);
 }
 
+/* For overlays that do not change over time. Open cards of a point or a tour still need the time. */
+#app:not(:has(.drawer-panel:not(#settings-panel))) .bottom-bar.without-time {
+  height: env(safe-area-inset-bottom, 0px);
+  border-top: none;
+}
+
+#app:not(:has(.drawer-panel:not(#settings-panel))) .bottom-bar.without-time > * {
+  display: none;
+}
+
 /* MapLibre controls */
 .maplibregl-ctrl-scale.maplibregl-ctrl-scale {
   margin: 0;
