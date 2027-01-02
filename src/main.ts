@@ -1354,6 +1354,20 @@ function bootstrap(): void {
     persistUrl();
   };
 
+  /** The planner without a tour, where one is picked from the list or created. */
+  const deselectTour = () => {
+    tourSelectSeq++;
+    selectedTourId = null;
+    selectedTourProfile = [];
+    tourOfflineStatusMsg = '';
+    tourNotice = '';
+  };
+
+  const createTour = () => {
+    deselectTour();
+    tourBuilder.start();
+  };
+
   const addTour = (tour: SavedTour) => {
     savedTours = upsertTour(tour, savedTours);
     void selectTour(tour);
@@ -1789,14 +1803,19 @@ function bootstrap(): void {
       tourPanel.hide();
       persistUrl();
     },
+    onShowStart: () => {
+      deselectTour();
+      tourBuilder.stop();
+      mapController.setTourWaypoints([]);
+      renderTourPanel();
+    },
     onOpenList: (tourId) => enterList(tourId),
     onDeleteTour: (tourId) => {
       savedTours = deleteTour(tourId, savedTours);
       tourBook.remove(tourId);
       if (navigation?.tourId === tourId) stopNavigation();
       if (selectedTourId === tourId) {
-        selectedTourId = null;
-        selectedTourProfile = [];
+        deselectTour();
         mapController.setTourWaypoints([]);
       }
       renderTourPanel();
@@ -1817,6 +1836,7 @@ function bootstrap(): void {
           slopeDeg: 0,
         }))
       );
+      tourBuilder.stop();
       addTour({
         id: `tour-${Date.now()}`,
         name: filename.replace(/\.gpx$/i, '').slice(0, 60) || 'Imported tour',
@@ -1882,22 +1902,17 @@ function bootstrap(): void {
       const { lng, lat } = await userLocation.locate();
       if (tourBuilder.mode === 'tap') void tourBuilder.addPoint({ lng, lat, name: 'My location' });
     },
-    onStartAdding: (adding) => tourBuilder.start(adding),
+    onCreateTour: createTour,
     onSearchGoal: (query) => {
       const { lng, lat } = mapController.map.getCenter();
       return searchGoals(query, { lng, lat });
     },
     onPickGoal: (goal) => {
-      if (tourBuilder.mode === 'tap') {
-        // Between far points the whole route is what matters
-        if (tourBuilder.taps.length === 0) mapController.flyTo(goal.lng, goal.lat, 12);
-        void tourBuilder.addPoint({ lng: goal.lng, lat: goal.lat, name: goal.name }).then(() => {
-          if (tourBuilder.mode === 'tap' && tourBuilder.line.length > 1) mapController.fitTour(tourBuilder.waypoints);
-        });
-        return;
-      }
-      mapController.flyTo(goal.lng, goal.lat, 12);
-      void tourBuilder.setGoal(goal);
+      // Between far points the whole route is what matters
+      if (tourBuilder.taps.length === 0) mapController.flyTo(goal.lng, goal.lat, 12);
+      void tourBuilder.addPoint({ lng: goal.lng, lat: goal.lat, name: goal.name, goal }).then(() => {
+        if (tourBuilder.mode === 'tap' && tourBuilder.line.length > 1) mapController.fitTour(tourBuilder.waypoints);
+      });
     },
     onAddTour: (name, attributes) => {
       const tour = tourBuilder.build(name, attributes);
@@ -1932,7 +1947,7 @@ function bootstrap(): void {
     },
     onAdd: () => {
       enterTourMode();
-      tourBuilder.start('goal');
+      createTour();
     },
     onSave: ({ tour }) =>
       tryInList(() => {
