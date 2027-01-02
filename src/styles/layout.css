@@ -38,9 +38,10 @@
   --dock-r: calc(var(--drawer-w) + env(safe-area-inset-right, 0px));
 }
 
+/* Reaches below the time bar, so that the map stays in place when the bar hides */
 #map {
   position: absolute;
-  inset: 0;
+  inset: 0 0 calc(-1 * var(--bot-h));
   z-index: var(--z-map);
 }
 
@@ -163,6 +164,10 @@
 
 #app:not(:has(.drawer-panel:not(#settings-panel))) .bottom-bar.without-time > * {
   display: none;
+}
+
+#app:has(.bottom-bar.without-time):not(:has(.drawer-panel:not(#settings-panel))) #map {
+  bottom: 0;
 }
 
 /* MapLibre controls */

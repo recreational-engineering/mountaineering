@@ -322,16 +322,21 @@ test('hides the time for overlays without one and brings it back for a forecast,
   await expect(time).toBeVisible();
   await page.locator('#inspector-close-btn').click();
   await expect(time).toBeHidden();
+  const canvas = page.locator('#map canvas');
+  const withoutTime = await canvas.boundingBox();
   await toggle('temp');
   await expect(time).toBeVisible();
   for (const id of ['slope', 'zones']) {
     await toggle(id);
     await expect(time).toBeHidden();
+    // The map must not move when the bar comes or goes
+    expect(await canvas.boundingBox()).toEqual(withoutTime);
     await page.screenshot({ path: test.info().outputPath(`${id}.png`) });
   }
   await expect(page.locator('#legend-zones')).toContainText(/Rules on \w+ \d+ \w+/);
   await toggle('zones');
   await expect(time).toBeVisible();
+  expect(await canvas.boundingBox()).toEqual(withoutTime);
 });
 
 /** The list has no button of its own in the top bar. */

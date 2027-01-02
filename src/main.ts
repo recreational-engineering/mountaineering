@@ -1559,6 +1559,7 @@ function bootstrap(): void {
     },
   });
 
+  mapController.centerAboveTimeBar();
   // Out of the map's own corner, so that on phones it stays above the legend and the panels
   document.getElementById('map-scale-mount')!.append(mapEl.querySelector('.maplibregl-ctrl-scale')!);
   const syncScale = () => mapEl.parentElement!.classList.toggle('show-scale', settings.distanceScale);
