@@ -385,9 +385,42 @@ test('lists the huts, filters and compares them, and plans one without internet'
   await expect(cards.first()).toContainText('Seethalerhütte');
   await expect(cards.first()).toContainText('31.3');
 
+  // The worst hut first, then the shortest climb, which starts with the lowest value by itself
+  await page.locator('[data-act=sort-menu]').click();
+  await page.locator('[data-dir=asc]').click();
+  await expect(cards.first()).not.toContainText('Seethalerhütte');
+  await page.locator('[data-sort=climb]').click();
+  const climbs = async () =>
+    (await cards.locator('.tl-mini', { hasText: 'Climb' }).locator('b').allTextContents()).filter((t) => t !== '–').map(parseFloat);
+  const rising = await climbs();
+  expect(rising).toEqual([...rising].sort((a, b) => a - b));
+  await page.locator('[data-dir=desc]').click();
+  expect((await climbs())[0]).toBe(rising.at(-1));
+  await page.screenshot({ path: test.info().outputPath('sort.png') });
+
+  // From 1000 to 1500 m
+  await page.locator('[data-act=filter]').click();
+  await expect(page.locator('.tl-sort-menu')).toBeHidden();
+  for (const [end, value] of [['min', '1000'], ['max', '1500']]) {
+    await page.locator(`[data-limit=climb][data-end=${end}]`).evaluate((el: HTMLInputElement, v) => {
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
+  }
+  await expect(page.locator('.tl-limit').first()).toContainText('1000 m – 1500 m');
+  const within = await climbs();
+  expect(within.length).toBeGreaterThan(0);
+  expect(within.every((climb) => climb >= 1000 && climb <= 1500)).toBe(true);
+  await page.locator('[data-act=reset]').click();
+  await page.locator('[data-act=filter]').click();
+  await page.locator('[data-act=sort-menu]').click();
+  await page.locator('[data-sort=benefit]').click();
+  await page.keyboard.press('Escape');
+  await expect(cards.first()).toContainText('Seethalerhütte');
+
   await page.screenshot({ path: test.info().outputPath('list.png') });
   await page.locator('[data-act=filter]').click();
-  await page.locator('[data-limit=minBenefit]').evaluate((el: HTMLInputElement) => {
+  await page.locator('[data-limit=benefit][data-end=min]').evaluate((el: HTMLInputElement) => {
     el.value = '5';
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));

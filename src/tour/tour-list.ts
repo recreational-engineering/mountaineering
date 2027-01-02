@@ -22,23 +22,31 @@ export interface TourListItem {
 
 export type TourListSort = 'weather' | 'benefit' | 'climb' | 'drive';
 
+/** Both ends belong to it. Null leaves an end open. */
+export interface LimitRange {
+  min: number | null;
+  max: number | null;
+}
+
+export type TourLimits = Record<'climb' | 'drive' | 'benefit', LimitRange>;
+
 export interface TourListState {
   /** A tour has to have all of them. Empty shows every tour. */
   attributes: Set<TourAttribute>;
   sort: TourListSort;
-  /** Null switches a limit off. */
-  maxClimbM: number | null;
-  maxDriveMin: number | null;
-  minBenefit: number | null;
+  isDescending: boolean;
+  limits: TourLimits;
   withWeather: boolean;
 }
+
+const ANY: LimitRange = { min: null, max: null };
+export const NO_LIMITS: Readonly<TourLimits> = { climb: ANY, drive: ANY, benefit: ANY };
 
 export const DEFAULT_TOUR_LIST_STATE: Readonly<TourListState> = {
   attributes: new Set<TourAttribute>(),
   sort: 'weather',
-  maxClimbM: null,
-  maxDriveMin: null,
-  minBenefit: null,
+  isDescending: true,
+  limits: NO_LIMITS,
   withWeather: true,
 };
 
@@ -52,7 +60,18 @@ export function effectiveSort(state: TourListState): TourListSort {
 }
 
 export function activeFilterCount(state: TourListState): number {
-  return [state.maxClimbM, state.maxDriveMin, state.minBenefit].filter((limit) => limit !== null).length;
+  return Object.values(state.limits).filter(({ min, max }) => min !== null || max !== null).length;
+}
+
+/** The direction that puts the best tour first. */
+export function startsDescending(sort: TourListSort): boolean {
+  return SORTS[sort].highFirst;
+}
+
+/** The chosen direction belongs to the chosen field, not to the one that stands in for the weather. */
+export function effectiveDescending(state: TourListState): boolean {
+  const sort = effectiveSort(state);
+  return sort === state.sort ? state.isDescending : startsDescending(sort);
 }
 
 const SORTS: Record<TourListSort, { value: (item: TourListItem) => number | null; highFirst: boolean }> = {
@@ -64,23 +83,25 @@ const SORTS: Record<TourListSort, { value: (item: TourListItem) => number | null
 
 /** The tours that match, in order. An unknown value does not pass a limit and sorts last. */
 export function visibleTours(items: TourListItem[], state: TourListState): TourListItem[] {
-  const { attributes, maxClimbM, maxDriveMin, minBenefit } = state;
-  const isWithin = (value: number | null, max: number | null) => max === null || (value !== null && value <= max);
-  const { value, highFirst } = SORTS[effectiveSort(state)];
+  const { attributes, limits } = state;
+  const isWithin = (value: number | null, { min, max }: LimitRange) =>
+    (min === null && max === null) || (value !== null && value >= (min ?? -Infinity) && value <= (max ?? Infinity));
+  const { value } = SORTS[effectiveSort(state)];
+  const isDescending = effectiveDescending(state);
   return items
     .filter(
       (item) =>
         [...attributes].every((a) => item.tour.attributes.includes(a)) &&
-        isWithin(item.climbM, maxClimbM) &&
-        isWithin(item.driveMinutes, maxDriveMin) &&
-        (minBenefit === null || (benefitScore(item) ?? -1) >= minBenefit)
+        isWithin(item.climbM, limits.climb) &&
+        isWithin(item.driveMinutes, limits.drive) &&
+        isWithin(benefitScore(item), limits.benefit)
     )
     .map((item) => ({ item, key: value(item) }))
     .sort((a, b) => {
       if (a.key !== b.key) {
         if (a.key === null) return 1;
         if (b.key === null) return -1;
-        return highFirst ? b.key - a.key : a.key - b.key;
+        return isDescending ? b.key - a.key : a.key - b.key;
       }
       return a.item.tour.name.localeCompare(b.item.tour.name);
     })
