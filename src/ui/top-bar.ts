@@ -66,7 +66,12 @@ export class TopBar {
 
       <div class="top-spacer"></div>
 
-      <span class="offline-pill hidden" id="top-offline-pill" title="Using downloaded data">Offline</span>
+      <span class="offline-pill hidden" id="top-offline-pill" title="Using downloaded data">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Offline">
+          <path d="m3 3 18 18M8.5 8.6A6 6 0 0 0 7 19h10.5M11 7.1A6 6 0 0 1 16.7 11h.8a4 4 0 0 1 3 6.6"/>
+        </svg>
+        <span>Offline</span>
+      </span>
 
       <button type="button" class="top-tool-btn" id="top-video-btn" title="Share video" aria-label="Share video" aria-pressed="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
