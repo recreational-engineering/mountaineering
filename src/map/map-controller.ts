@@ -1023,6 +1023,22 @@ export class MapController {
     }
   }
 
+  /**
+   * The map reaches below the time bar, so that it stays in place when the bar hides. This puts its
+   * center in the middle of the part above the bar.
+   */
+  centerAboveTimeBar(): void {
+    let barHeight = 0;
+    const update = () => {
+      const height = parseFloat(getComputedStyle(this.map.getContainer()).getPropertyValue('--bot-h')) || 0;
+      if (height === barHeight) return;
+      barHeight = height;
+      this.map.setPadding({ bottom: height });
+    };
+    update();
+    this.map.on('resize', update);
+  }
+
   /** Moves the own position into the part of the map that no panel covers. */
   showPosition(lng: number, lat: number): void {
     const { top, left, right, bottom } = this.panelPadding();
@@ -1046,9 +1062,9 @@ export class MapController {
 
   /** Keeps a fitted tour clear of the open tour panel. */
   private panelPadding() {
-    const { clientHeight } = this.map.getContainer();
+    const height = this.map.getContainer().clientHeight - (this.map.getPadding().bottom ?? 0);
     return window.matchMedia(SHEET_LAYOUT_QUERY).matches
-      ? { top: 50, left: 40, right: 40, bottom: clientHeight * 0.52 + 70 }
+      ? { top: 50, left: 40, right: 40, bottom: height * 0.52 + 70 }
       : { top: 70, left: 70, right: 410, bottom: 70 };
   }
 

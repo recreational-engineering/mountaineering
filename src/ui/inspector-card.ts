@@ -16,6 +16,7 @@ export interface InspectorCallbacks {
   isFavorited: (lng: number, lat: number) => boolean;
   onPlanTour: (inspection: PointInspection) => void;
   onPickHour: (hour: number) => void;
+  onOpenHut: (hut: Hut) => void;
   /** True when the link was copied, because this browser cannot share. */
   onShare: (inspection: PointInspection) => Promise<boolean>;
 }
@@ -165,6 +166,7 @@ function renderHut(hut: Hut | null | undefined): string {
         ${phone ? row('Phone', `<a href="tel:${phone}" class="ext-link">${escapeHtml(hut.phone!)}</a>`) : ''}
       </div>
       ${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">Website ↗</a>` : ''}
+      ${hut.kind === 'hut' ? '<button type="button" class="btn" id="inspector-hut-btn">Hut overview</button>' : ''}
     </div>
   `;
 }
@@ -507,6 +509,9 @@ export class InspectorCard {
     this.container
       .querySelector<HTMLButtonElement>('#inspector-tour-btn')
       ?.addEventListener('click', () => this.callbacks.onPlanTour(data));
+    this.container
+      .querySelector<HTMLButtonElement>('#inspector-hut-btn')
+      ?.addEventListener('click', () => this.callbacks.onOpenHut(data.hut!));
     for (const btn of this.container.querySelectorAll<HTMLButtonElement>('.day-hour')) {
       btn.addEventListener('click', () => this.callbacks.onPickHour(Number(btn.dataset.hour)));
     }

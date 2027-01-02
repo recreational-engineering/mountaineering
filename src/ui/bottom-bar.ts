@@ -60,7 +60,19 @@ function segmentMarkup(segment: LegendSegment): string {
     </div>`;
 }
 
-export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges = {}): string {
+/** Same at every hour. Only some restricted areas depend on the day, which the legend names. */
+const LAYERS_WITHOUT_TIME = new Set<LayerId>(['satellite-snow', 'slope', 'zones']);
+
+/** Whether the time bar would change nothing on the map. */
+export const isWithoutTime = (activeLayers: LayerId[]): boolean =>
+  activeLayers.length > 0 && activeLayers.every((id) => LAYERS_WITHOUT_TIME.has(id));
+
+/** @param notes Short remarks beside the scale, for layers without a range. */
+export function buildLegendMarkup(
+  activeLayers: LayerId[],
+  ranges: LegendRanges = {},
+  notes: Partial<Record<LayerId, string>> = {}
+): string {
   return activeLayers
     .map((id) => {
       const spec = LAYER_LEGENDS[id];
@@ -89,7 +101,7 @@ export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges 
 
       const range = ranges[id];
       const note =
-        id === 'avalanche-detail' ? 'Green ≠ safe' : range ? formatRange(id, range) : '';
+        id === 'avalanche-detail' ? 'Green ≠ safe' : range ? formatRange(id, range) : (notes[id] ?? '');
 
       if (spec.segments) {
         return `
@@ -140,6 +152,7 @@ export function satelliteLabel({ weights, newestHour }: SatelliteDay): string {
 }
 
 export class BottomBar {
+  private readonly bottomMount: HTMLElement;
   private readonly legendMount: HTMLElement;
   private readonly dateLabelEl: HTMLElement;
   private readonly prevBtn: HTMLButtonElement;
@@ -163,6 +176,7 @@ export class BottomBar {
     legendMount: HTMLElement,
     private readonly callbacks: BottomBarCallbacks
   ) {
+    this.bottomMount = bottomMount;
     this.legendMount = legendMount;
 
     bottomMount.innerHTML = `
@@ -315,7 +329,8 @@ export class BottomBar {
     this.timeSlider.setAttribute('aria-valuetext', time);
   }
 
-  renderLegends(activeLayers: LayerId[], ranges: LegendRanges = {}): void {
-    this.legendMount.innerHTML = buildLegendMarkup(activeLayers, ranges);
+  renderLegends(activeLayers: LayerId[], ranges: LegendRanges = {}, notes: Partial<Record<LayerId, string>> = {}): void {
+    this.legendMount.innerHTML = buildLegendMarkup(activeLayers, ranges, notes);
+    this.bottomMount.classList.toggle('without-time', isWithoutTime(activeLayers));
   }
 }
