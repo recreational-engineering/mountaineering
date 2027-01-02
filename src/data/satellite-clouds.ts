@@ -191,11 +191,11 @@ const loadPixelsOnline: LoadPixels = async (layer, time) => {
   return context.getImageData(0, 0, FIELD_COLS, FIELD_ROWS).data;
 };
 
-/** What the satellite contributes to a day on the time slider. */
-export interface SatelliteDay {
-  /** For each hour from 0 to 23, how much its clouds are what the satellite saw: 1 is all, 0 is pure forecast. */
+/** What observations contribute to a day on the time slider. */
+export interface ObservedDay {
+  /** For each hour from 0 to 23, how much of what is shown was observed: 1 is all, 0 is pure forecast. */
   weights: number[];
-  /** When the newest picture was taken, as an hour with fraction, if that was on this day. */
+  /** Time of the newest observation, as an hour with fraction, if that was on this day. */
   newestHour: number | null;
 }
 
@@ -207,6 +207,8 @@ export class SatelliteClouds {
   private version = 1;
   private restored: Promise<void> | null = null;
   private queue: Promise<void> = Promise.resolve();
+  /** What counts at an hour, so that reading many points stays fast. */
+  private steps: { version: number; seen: Map<string, { picture: CloudPicture; weight: number } | null> } = { version: 0, seen: new Map() };
   private readonly shown = new Map<string, { forecast: CloudField; picture: CloudPicture; weight: number; field: CloudField }>();
 
   constructor(
@@ -228,10 +230,27 @@ export class SatelliteClouds {
   }
 
   /** Which hours of a day show what the satellite saw. Hours whose picture is missing count as forecast. */
-  dayOf(date: string): SatelliteDay {
+  dayOf(date: string): ObservedDay {
     const weights = Array.from({ length: 24 }, (_, h) => this.at(sliderTimeToUtc(date, h))?.weight ?? 0);
     const newestHour = this.newest === null ? NaN : 12 + (this.newest - sliderTimeToUtc(date, 12)) / HOUR_MS;
     return { weights, newestHour: newestHour >= 0 && newestHour < 24 ? newestHour : null };
+  }
+
+  /** How much of the sky the satellite saw covered (0 to 1) at a point of the cloud field, and its weight against the forecast. */
+  coverAt(date: string, hour: number, col: number, row: number): { cover: number; weight: number } | null {
+    if (this.steps.version !== this.version) this.steps = { version: this.version, seen: new Map() };
+    const key = `${date}/${hour}`;
+    let seen = this.steps.seen.get(key);
+    if (seen === undefined) this.steps.seen.set(key, (seen = this.at(sliderTimeToUtc(date, hour))));
+    if (!seen) return null;
+    const c0 = Math.min(FIELD_COLS - 2, Math.floor(col));
+    const r0 = Math.min(FIELD_ROWS - 2, Math.floor(row));
+    const read = (c: number, r: number) => (seen.picture[r * FIELD_COLS + c] >> 2) / 63;
+    const [tx, ty] = [col - c0, row - r0];
+    const cover =
+      (read(c0, r0) * (1 - tx) + read(c0 + 1, r0) * tx) * (1 - ty) +
+      (read(c0, r0 + 1) * (1 - tx) + read(c0 + 1, r0 + 1) * tx) * ty;
+    return { cover, weight: seen.weight };
   }
 
   /** The clouds of a forecast hour (`YYYY-MM-DDTHH`), corrected by what the satellite saw. */

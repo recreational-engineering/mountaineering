@@ -5,7 +5,7 @@ import {
   segmentCss,
   type LegendSegment,
 } from '../config/scales';
-import type { SatelliteDay } from '../data/satellite-clouds';
+import type { ObservedDay } from '../data/satellite-clouds';
 import type { LayerId } from '../types';
 import { escapeHtml } from '../utils/html';
 import { formatSliderTime, HourScrubber, LAST_HOUR } from './hour-scrubber';
@@ -133,9 +133,9 @@ export function buildLegendMarkup(
 
 const percentOf = (hour: number) => `${+((Math.min(hour, LAST_HOUR) / LAST_HOUR) * 100).toFixed(2)}%`;
 
-/** Colors of the slider's track: as strong as the share of the satellite, with a line at its newest picture. */
-export function satelliteTrackCss({ weights, newestHour }: SatelliteDay): string {
-  const stops = weights.map((w, hour) => `rgba(var(--satellite-rgb), ${+w.toFixed(2)}) ${percentOf(hour)}`);
+/** Colors of the slider's track: as strong as the share of the observations, with a line at the newest. */
+export function observedTrackCss({ weights, newestHour }: ObservedDay): string {
+  const stops = weights.map((w, hour) => `rgba(var(--observed-rgb), ${+w.toFixed(2)}) ${percentOf(hour)}`);
   const layers = [`linear-gradient(90deg, ${stops.join(', ')}) #000`];
   if (newestHour !== null) {
     layers.unshift(`linear-gradient(var(--ink-2), var(--ink-2)) ${percentOf(newestHour)} 0 / 1px 100% no-repeat`);
@@ -143,12 +143,12 @@ export function satelliteTrackCss({ weights, newestHour }: SatelliteDay): string
   return layers.join(', ');
 }
 
-/** The words above the track. The time is that of the newest picture. */
-export function satelliteLabel({ weights, newestHour }: SatelliteDay): string {
-  if (newestHour === null) return weights.some((w) => w === 1) ? 'Satellite' : '';
+/** The words above the track. The time is that of the newest observation. */
+export function observedLabel({ weights, newestHour }: ObservedDay, source: string): string {
+  if (newestHour === null) return weights.some((w) => w === 1) ? source : '';
   const minutes = Math.floor(newestHour * 60 + 1e-6);
   const two = (v: number) => String(v).padStart(2, '0');
-  return `Satellite ${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
+  return `${source} ${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
 }
 
 export class BottomBar {
@@ -247,17 +247,17 @@ export class BottomBar {
     if (!continuous) this.settle();
   }
 
-  /** Shows on the track which hours come from the satellite and which are forecast. Null shows nothing. */
-  setSatelliteDay(day: SatelliteDay | null): void {
+  /** Shows on the track which hours were observed, and by what, and which are forecast. Null shows nothing. */
+  setObservedDay(day: ObservedDay | null, source = ''): void {
     this.sourceEl.hidden = day === null;
     if (!day) {
       this.timeSlider.style.removeProperty('--time-track');
       return;
     }
-    this.timeSlider.style.setProperty('--time-track', satelliteTrackCss(day));
-    const [satellite, forecast] = this.sourceEl.children as unknown as HTMLElement[];
-    satellite.textContent = satelliteLabel(day);
-    satellite.style.minWidth = day.newestHour === null ? '' : percentOf(day.newestHour);
+    this.timeSlider.style.setProperty('--time-track', observedTrackCss(day));
+    const [observed, forecast] = this.sourceEl.children as unknown as HTMLElement[];
+    observed.textContent = observedLabel(day, source);
+    observed.style.minWidth = day.newestHour === null ? '' : percentOf(day.newestHour);
     forecast.hidden = day.weights.every((w) => w === 1);
   }
 

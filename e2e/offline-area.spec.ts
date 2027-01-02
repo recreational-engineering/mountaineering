@@ -394,17 +394,18 @@ async function openTourList() {
   await page.locator('#tour-open-list-btn').click();
 }
 
+const setHour = (hour: number) =>
+  page.locator('#bottom-bar-mount input[type=range]').first().evaluate((el: HTMLInputElement, value) => {
+    el.value = String(value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, hour);
+
 test('shows the clouds that the satellite saw for past hours without internet', async () => {
   await open(12, 'cloud');
   const { width, height } = page.viewportSize()!;
   await page.waitForTimeout(2000);
   await page.mouse.click(width / 2, height * 0.6);
-  const setHour = (hour: number) =>
-    page.locator('#bottom-bar-mount input[type=range]').first().evaluate((el: HTMLInputElement, value) => {
-      el.value = String(value);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    }, hour);
   // The app opens on tomorrow, which is cloudy in the forecast. The satellite saw a clear sky today.
   await setHour(23);
   await expect(page.locator('#pin-values')).toContainText('Cloud above');
@@ -417,6 +418,33 @@ test('shows the clouds that the satellite saw for past hours without internet', 
   await page.locator('#date-next-btn').click();
   await expect(page.locator('#time-source')).not.toContainText('Satellite');
   await expect(page.locator('#time-source')).toContainText('Forecast');
+});
+
+test('shows the precipitation that was measured in past hours without internet', async ({}, info) => {
+  test.skip(info.project.name !== 'phone', 'Only the forecast files take measurements');
+  await internet.restore();
+  const setToday = async () => {
+    await open(12, 'precip');
+    const { width, height } = page.viewportSize()!;
+    await page.waitForTimeout(2000);
+    await page.mouse.click(width / 2, height * 0.6);
+    await expect(page.locator('#pin-values')).toContainText('1.5 mm/h');
+    await page.locator('#date-prev-btn').click();
+    await setHour(0);
+  };
+  await setToday();
+  // Far less fell than the forecast for these hours says
+  await expect(page.locator('#pin-values')).toContainText(/0\.[3-8] mm\/h/);
+  const measured = await page.locator('#pin-values').textContent();
+  await expect(page.locator('#time-source')).toContainText(/Measured \d\d:00/);
+  // Back to tomorrow, so that the avalanche bulletin saved for the later cases is again that of tomorrow
+  await page.locator('#date-next-btn').click();
+  await page.waitForTimeout(2000);
+  await internet.cut();
+  await setToday();
+  await expect(page.locator('#pin-values')).toHaveText(measured!);
+  await expect(page.locator('#time-source')).toContainText(/Measured \d\d:00/);
+  await page.screenshot({ path: info.outputPath('measured.png') });
 });
 
 test('adds a tour by its goal and rates it without internet', async () => {

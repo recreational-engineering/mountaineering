@@ -54,7 +54,7 @@ LEVELS = (2, 3, 4, 5, 6, 7)
 TILE = 32
 
 # Must match src/data/forecast-files.ts. Code 0 means "no value" everywhere.
-VERSION = 3
+VERSION = 4
 TEMP_STEP = 0.2
 HEIGHT_STEP = 10
 CLOUD_LEVEL = 5
@@ -229,19 +229,20 @@ def snow_planes(model, raw, ground):
     water = np.maximum(to(raw['precipitation']), 0)
     limit = to(np.nan_to_num(raw['snowfall_height'], nan=0))
     share = np.clip((ground - limit + SNOW_MIX_M) / (2 * SNOW_MIX_M), 0, 1)
-    return sea_level, water, water * share, to(raw['snow_depth']) * 100
+    return sea_level, water, water * share, to(raw['snow_depth']) * 100, share
 
 
 def planes_of(model, raw, ground):
     """One hour on the lattice in real units, one plane per value. NaN outside the model."""
     to = model.to_lattice
-    sea_level, water, snow, depth = snow_planes(model, raw, ground)
+    sea_level, water, snow, depth, share = snow_planes(model, raw, ground)
     u, v = to(raw['wind_u_component_10m']) * 3.6, to(raw['wind_v_component_10m']) * 3.6
     return {
         'sea_level': sea_level, 'water': water, 'speed': np.hypot(u, v), 'u': u, 'v': v,
         'cloud': to(raw['cloud_cover']), 'snow': snow,
         'lightning': np.where(model.inside, to(raw['cape']) >= LIGHTNING_CAPE, np.nan).astype(np.float32) * 100,
         'depth': depth,
+        'snow_share': share * 100,
         **{k: to(raw[f'cloud_cover_{k}']) for k in ('low', 'mid', 'high')},
     }
 
@@ -356,6 +357,7 @@ def surface_codes(day):
         codes_of(day['quality'] * 2),
         codes_of(np.sqrt(np.maximum(day['fresh24'], 0)) * 10),
         codes_of(np.sqrt(np.maximum(day['fresh72'], 0)) * 10),
+        codes_of(day['snow_share']),
     ])
 
 
@@ -549,7 +551,7 @@ class Forecast:
         with ThreadPoolExecutor(4) as pool:
             for past in pool.map(self.past_hour, [start - timedelta(hours=h) for h in range(HISTORY_H, 0, -1)]):
                 if past:
-                    sea_level, water, fresh, depth = past
+                    sea_level, water, fresh, depth, _ = past
                     snow.advance(sea_level - LAPSE_C_PER_M * self.ground, water, fresh, depth)
         days = []
         done, quality = None, None

@@ -18,6 +18,7 @@ import { setContourOnlineStatus } from './data/contour-protocol';
 import { AvalancheService } from './data/avalanche';
 import { mixCloudFields, type CloudField } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
+import { MeasuredPrecip } from './data/measured-precip';
 import { SatelliteClouds } from './data/satellite-clouds';
 import { SunPointReader } from './data/sun-shadow';
 import { DemTileCache, haversineMeters, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
@@ -290,10 +291,11 @@ function bootstrap(): void {
   const avalancheService = new AvalancheService();
   const terrainProtocol = new TerrainProtocolManager(demCache);
   const forecastFiles = new ForecastFiles();
-  const surfaceStore = new SurfaceWeatherStore(forecastFiles);
+  const observations = { precip: new MeasuredPrecip(), clouds: new SatelliteClouds() };
+  const surfaceStore = new SurfaceWeatherStore(forecastFiles, observations);
   /** Overlay tiles are prepared on the page's own thread, one by one between the user's actions. */
   const whenPageIsFree = () => (videoExporting ? Promise.resolve() : untilSlidersRest());
-  const cloudStore = new CloudForecastStore(forecastFiles, new SatelliteClouds());
+  const cloudStore = new CloudForecastStore(forecastFiles, observations.clouds);
   const elevationAt = (lng: number, lat: number) =>
     demCache.samplePoint(lng, lat, 13).then((p) => p.elevation, () => null);
   const trailNetwork = new TrailNetwork(undefined, elevationAt);
@@ -494,7 +496,23 @@ function bootstrap(): void {
     mapController.setWindArrows(surfaceStore.windArrows(mapController.getViewportBbox(), time));
   };
 
+  let shownObservedDay = '';
+  /** Shows on the time slider which hours were observed and which are forecast. */
+  const syncObservedDay = () => {
+    const { lng, lat } = mapController.map.getCenter();
+    const [source, day] = layers.cloud.visible
+      ? ['Satellite', observations.clouds.dayOf(selectedDate)]
+      : layers.precip.visible
+        ? ['Measured', observations.precip.dayOf(selectedDate, lng, lat)]
+        : ['', null];
+    const key = JSON.stringify([source, day]);
+    if (key === shownObservedDay) return;
+    shownObservedDay = key;
+    bottomBar.setObservedDay(day, source);
+  };
+
   const renderSurfaceLayers = () => {
+    syncObservedDay();
     if (visibleSurfaceLayers().length === 0 || surfaceStore.size === 0) return;
     mapController.setSurfaceTime(selectedDate, bottomBar.getPosition());
     syncWindArrows(getSurfaceTime());
@@ -509,6 +527,20 @@ function bootstrap(): void {
 
   let surfaceRetryTimer: number | null = null;
   const surfaceInFlight = new Set<Promise<unknown>>();
+
+  /** Loads what was measured and seen in the hours that have passed, for the precipitation layer. */
+  const ensurePrecipObserved = async (dates: string[]) => {
+    const onArrival = () => {
+      if (layers.precip.visible && !videoExporting) renderSurfaceLayers();
+    };
+    const { precip, clouds } = observations;
+    const request = Promise.all([
+      precip.load(dates, selectedHour, onArrival, mapController.getViewportBbox()),
+      clouds.load(dates, selectedHour, onArrival),
+    ]);
+    surfaceInFlight.add(request);
+    await request.finally(() => surfaceInFlight.delete(request));
+  };
 
   /** Loads forecast points for the current view and redraws only if something arrived. */
   const ensureSurfaceLoaded = async (dates = [selectedDate]) => {
@@ -525,6 +557,7 @@ function bootstrap(): void {
       syncPinValues();
     };
     if (surfaceStore.size === 0) setStatus('loading');
+    if (layers.precip.visible) void ensurePrecipObserved(dates);
 
     const bbox = mapController.getViewportBbox();
     const center = mapController.map.getCenter();
@@ -550,7 +583,6 @@ function bootstrap(): void {
   };
 
   let cloudsReady = false;
-  let shownSatelliteDay = '';
   let cloudRetryTimer: number | null = null;
   const cloudsInFlight = new Set<Promise<unknown>>();
 
@@ -578,17 +610,9 @@ function bootstrap(): void {
     );
   };
 
-  /** Shows on the time slider which hours have clouds from the satellite and which are forecast. */
-  const syncSatelliteDay = () => {
-    const key = layers.cloud.visible ? `${selectedDate} ${cloudStore.getVersion()}` : '';
-    if (key === shownSatelliteDay) return;
-    shownSatelliteDay = key;
-    bottomBar.setSatelliteDay(key ? cloudStore.satelliteDay(selectedDate) : null);
-  };
-
   // Depends on the forecast and the time slider only, so moving the map never changes the clouds
   const renderClouds = () => {
-    if (!videoExporting) syncSatelliteDay();
+    if (!videoExporting) syncObservedDay();
     const base = weatherService.getBaseGrid();
     if (!cloudsReady || !layers.cloud.visible || videoExporting) return;
     if (!base && !cloudStore.hasFiles(selectedDate)) return;
@@ -1668,7 +1692,7 @@ function bootstrap(): void {
   const timePacer = new ResultPacer(renderMovingLayers);
   const syncContinuous = () => {
     bottomBar.setContinuous(layers.sun.visible || layers.cloud.visible || visibleSurfaceLayers().length > 0);
-    syncSatelliteDay();
+    syncObservedDay();
   };
 
   const layerCard = new LayerCard(layerCardMount, settings.distanceScale, overlayOpacity, settings.showNewSnow, {
@@ -1746,7 +1770,7 @@ function bootstrap(): void {
   const bottomBar = new BottomBar(bottomMount, legendMount, {
     onDateChange: (dateStr) => {
       selectedDate = dateStr;
-      syncSatelliteDay();
+      syncObservedDay();
       refreshScheduleSoon();
       if (season === 'winter') {
         void ensureAvalancheLoaded(true);

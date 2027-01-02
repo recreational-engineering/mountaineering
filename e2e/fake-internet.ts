@@ -72,6 +72,12 @@ export class FakeInternet {
           return send('text/xml', `<Dimension name="time" default="${quarter}" units="ISO8601">`);
         }
         return send('image/png', clearSky(url.searchParams));
+      case 'data.geo.admin.ch':
+        if (!url.pathname.endsWith('.h5')) return send('application/json', JSON.stringify(swissRadarDay(url.pathname)));
+        return send('application/x-hdf5', swissRadarFile(url.pathname));
+      case 'dataset.api.hub.geosphere.at':
+        if (url.pathname.endsWith('/metadata')) return send('application/json', JSON.stringify({ end_time: new Date(lastHour()).toISOString() }));
+        return send('application/x-netcdf', austrianFile(Date.parse(`${url.searchParams.get('start')}Z`)));
       case 'geocoding-api.open-meteo.com':
         return send('application/json', '{}');
       case 'static.avalanche.report':
@@ -109,6 +115,45 @@ function clearSky(params: URLSearchParams): Buffer {
     for (let i = 0; i < png.data.length; i += 4) png.data.set([0, 192, 0, 255], i);
   }
   return PNG.sync.write(png);
+}
+
+const HOUR_MS = 3_600_000;
+const lastHour = () => Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+const radarFixture = (name: string) => readFileSync(new URL(`../src/__tests__/fixtures/precip/${name}.h5`, import.meta.url));
+
+/** The hours of a day (UTC) for which MeteoSwiss has measured precipitation. */
+function swissRadarDay(path: string): object {
+  const day = path.match(/(\d{4})(\d\d)(\d\d)-ch$/)!.slice(1).map(Number);
+  const start = Date.UTC(day[0], day[1] - 1, day[2]);
+  const dayOfYear = String((start - Date.UTC(day[0], 0, 1)) / (24 * HOUR_MS) + 1).padStart(3, '0');
+  const assets: Record<string, object> = {};
+  for (let h = 0; h < 24 && start + h * HOUR_MS <= lastHour(); h++) {
+    const hour = String(h).padStart(2, '0');
+    const name = `cpc${String(day[0]).slice(2)}${dayOfYear}${hour}000_00060.001.h5`;
+    assets[name] = { href: `https://data.geo.admin.ch/radar/${new Date(start).toISOString().slice(0, 10).replaceAll('-', '')}/${hour}0000/${name}` };
+  }
+  return { assets };
+}
+
+/** 2 mm everywhere, with the date and hour of its address. */
+function swissRadarFile(path: string): Buffer {
+  const [, date, time] = path.match(/(\d{8})\/(\d{6})\//)!;
+  const file = radarFixture('meteoswiss');
+  file.write(time, file.indexOf('110000'));
+  for (let at = file.indexOf('20270102'); at >= 0; at = file.indexOf('20270102', at + 8)) file.write(date, at);
+  return file;
+}
+
+/** A quarter of a millimetre in the first hour asked for, and as much more in every further one. */
+function austrianFile(start: number): Buffer {
+  const file = radarFixture('geosphere');
+  const seconds = (utcMs: number) => (utcMs - Date.UTC(1961, 0, 1)) / 1000;
+  const known = Buffer.alloc(8);
+  for (let k = 24; k >= 0; k--) {
+    known.writeDoubleLE(seconds(Date.UTC(2027, 0, 2, k)));
+    file.writeDoubleLE(seconds(start + k * HOUR_MS), file.indexOf(known));
+  }
+  return file;
 }
 
 const HUTS = [
@@ -235,7 +280,7 @@ const files = new Map<string, Buffer>();
 function forecastFile(path: string): Buffer {
   if (path === 'index.json') {
     const days = Array.from({ length: FILE_DAYS }, (_, d) => ({ date: localDate(d), finest: FINEST_LEVEL }));
-    return Buffer.from(JSON.stringify({ v: 3, createdAt, days }));
+    return Buffer.from(JSON.stringify({ v: 4, createdAt, days }));
   }
   const day = Array.from({ length: FILE_DAYS }, (_, d) => localDate(d)).indexOf(path.slice(0, 10));
   const isClouds = path.endsWith('/clouds.bin');
@@ -254,8 +299,8 @@ function overlayFile(day: number): Buffer {
   const base = Buffer.alloc(2);
   base.writeInt16LE(-50);
   const temperature = (h: number) => 1 + Math.round((h / 4 + day * 3) / 0.2);
-  // Water, wind speed and direction, cloud, snow, lightning, snow height, quality and new snow
-  const others = [15, 90, 180, 90, 4, 0, 118, 160, 45, 70];
+  // Water, wind speed and direction, cloud, snow, lightning, snow height, quality, new snow and share of snow
+  const others = [15, 90, 180, 90, 4, 0, 118, 160, 45, 70, 27];
   return Buffer.concat([base, plane(1024, temperature), ...others.map((v) => plane(1024, () => v + 1))]);
 }
 

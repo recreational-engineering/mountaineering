@@ -11,6 +11,8 @@ import {
   recordOpenMeteoCalls,
   weightedCalls,
 } from './open-meteo-budget';
+import type { MeasuredPrecip } from './measured-precip';
+import type { SatelliteClouds } from './satellite-clouds';
 import { sampleField } from './weather-grid';
 
 /**
@@ -321,6 +323,15 @@ interface NodeDay {
   north: Float32Array;
 }
 
+/** What was observed in the hours that have passed. It corrects the precipitation layer. */
+export interface Observations {
+  precip: MeasuredPrecip;
+  clouds: SatelliteClouds;
+}
+
+/** Lattice steps between two points of the cloud field. */
+const CLOUD_FIELD_STEP = 4;
+
 /** Where a day's forecast points come from. */
 interface NodeSource {
   coarsest: number;
@@ -342,10 +353,15 @@ export class SurfaceWeatherStore {
   /** Older forecasts are better than none once a refresh has failed. */
   private allowExpired = false;
 
-  constructor(readonly files = new ForecastFiles()) {}
+  /** Without observations every hour shows the forecast. */
+  constructor(
+    readonly files = new ForecastFiles(),
+    private readonly observations: Observations | null = null
+  ) {}
 
   getVersion(): number {
-    return this.version + this.files.getVersion();
+    const { observations: seen } = this;
+    return this.version + this.files.getVersion() + (seen ? seen.precip.getVersion() + seen.clouds.getVersion() : 0);
   }
 
   get size(): number {
@@ -492,7 +508,8 @@ export class SurfaceWeatherStore {
         const key = keyAt(level, x, y);
         let day = days.get(key);
         if (day !== undefined) return day;
-        const values = files.read(FILE_VALUES[layer], date, level, x, y);
+        const forecast = files.read(FILE_VALUES[layer], date, level, x, y);
+        const values = forecast && this.observed(layer, forecast, date, level, x, y);
         day = values && { values, east: values, north: values };
         if (day && layer === 'wind') {
           const from = files.read('direction', date, level, x, y)!;
@@ -504,6 +521,28 @@ export class SurfaceWeatherStore {
         return day;
       },
     };
+  }
+
+  /** Corrects the forecast of a day at a point by what was observed there. */
+  private observed(layer: SurfaceField, forecast: Float32Array, date: string, level: number, x: number, y: number): Float32Array {
+    const { observations, files } = this;
+    if (!observations) return forecast;
+    if (layer === 'cloud') {
+      return forecast.map((pct, h) => {
+        const seen = observations.clouds.coverAt(date, h, x / CLOUD_FIELD_STEP, y / CLOUD_FIELD_STEP);
+        return seen ? pct + (seen.cover * 100 - pct) * seen.weight : pct;
+      });
+    }
+    if (layer !== 'precip' && layer !== 'snow') return forecast;
+    const seen = observations.precip.seriesAt(date, level, x, y);
+    // Whether it fell as snow was not measured. Files without the share of snow stay as they are.
+    const snowShare = seen && files.read('snowShare', date, level, x, y);
+    if (!seen || !snowShare) return forecast;
+    return forecast.map((mm, h) => {
+      if (seen.weight[h] === 0 || Number.isNaN(snowShare[h])) return mm;
+      const measured = layer === 'snow' ? seen.mm[h] * snowShare[h] : seen.mm[h];
+      return mm * (1 - seen.weight[h]) + measured;
+    });
   }
 
   /** Reads a whole day at once. For one use, not to be kept. */

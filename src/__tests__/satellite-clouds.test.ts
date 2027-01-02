@@ -4,7 +4,7 @@ import { createMemoryOfflineAdapter, setTestMemoryStore } from '../data/offline-
 import { FADE_MS, heightOfColor, observedField, pictureOf, SatelliteClouds, TopLayer } from '../data/satellite-clouds';
 import { setDeviceOnlineForTest } from '../platform/ios';
 import { sliderTimeToUtc } from '../data/sun';
-import { satelliteLabel, satelliteTrackCss } from '../ui/bottom-bar';
+import { observedLabel, observedTrackCss } from '../ui/bottom-bar';
 
 const POINTS = FIELD_COLS * FIELD_ROWS;
 const DATE = '2027-01-02';
@@ -131,15 +131,15 @@ describe('SatelliteClouds', () => {
     expect(today.weights[13]).toBeCloseTo(2.5 / 3);
     expect(today.weights[15]).toBeCloseTo(0.5 / 3);
     expect(today.weights.slice(16)).toEqual(Array(8).fill(0));
-    expect(satelliteLabel(today)).toBe('Satellite 12:30');
-    expect(satelliteTrackCss(today)).toContain('0.83) 56.52%, rgba(var(--satellite-rgb), 0.5) 60.87%');
+    expect(observedLabel(today, 'Satellite')).toBe('Satellite 12:30');
+    expect(observedTrackCss(today)).toContain('0.83) 56.52%, rgba(var(--observed-rgb), 0.5) 60.87%');
 
     const tomorrow = store.dayOf('2027-01-03');
     expect(tomorrow).toEqual({ weights: Array(24).fill(0), newestHour: null });
-    expect(satelliteLabel(tomorrow)).toBe('');
-    expect(satelliteLabel({ weights: Array(24).fill(1), newestHour: null })).toBe('Satellite');
+    expect(observedLabel(tomorrow, 'Satellite')).toBe('');
+    expect(observedLabel({ weights: Array(24).fill(1), newestHour: null }, 'Satellite')).toBe('Satellite');
     // The slider ends at 23:00, a later picture stays on its edge
-    expect(satelliteTrackCss({ weights: Array(24).fill(1), newestHour: 23.75 })).toContain(' 100% 0 / 1px');
+    expect(observedTrackCss({ weights: Array(24).fill(1), newestHour: 23.75 })).toContain(' 100% 0 / 1px');
   });
 
   it('returns the same clouds until something new arrives, and asks for nothing twice', async () => {
