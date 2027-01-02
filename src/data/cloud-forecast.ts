@@ -2,7 +2,7 @@ import { ALPS_WEATHER_BBOX, formatLocalDate } from '../config/alps';
 import { isDeviceOnline } from '../platform/ios';
 import type { WeatherGrid, WeatherGridPoint } from '../types';
 import { ForecastFiles } from './forecast-files';
-import type { SatelliteClouds, SatelliteDay } from './satellite-clouds';
+import type { SatelliteClouds } from './satellite-clouds';
 import { buildCloudField, layersOfColumn, type CloudField, type CloudLayers } from './cloud-field';
 import { getKvRecord, KV_CLOUD_PACK_PREFIX, listKvByPrefix, putKvRecord } from './offline-store';
 import {
@@ -149,11 +149,6 @@ export class CloudForecastStore {
 
   getVersion(): number {
     return this.forecastVersion() + (this.satellite?.getVersion() ?? 0);
-  }
-
-  /** Which hours of a day show clouds from the satellite instead of the forecast. */
-  satelliteDay(date: string): SatelliteDay | null {
-    return this.satellite?.dayOf(date) ?? null;
   }
 
   private forecastVersion(): number {

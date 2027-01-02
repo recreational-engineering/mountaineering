@@ -534,6 +534,17 @@
   color: var(--danger);
 }
 
+.layer-item-sub {
+  padding-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.layer-item:not(.active) .layer-item-sub {
+  display: none;
+}
+
 .slider-row {
   display: flex;
   align-items: center;
@@ -859,7 +870,7 @@ input[type='range']::-moz-range-thumb {
 }
 
 .time-source span:first-child {
-  color: rgb(var(--satellite-rgb));
+  color: rgb(var(--observed-rgb));
   text-align: right;
 }
 
@@ -1746,8 +1757,6 @@ body.video-mode .wp-marker {
     height: auto;
     max-height: 100%;
     border-width: 1px 0 0;
-    /* A square sheet flush with the edge of the map makes Chromium leave the top of the map black */
-    border-radius: 1px 1px 0 0;
   }
 
   .inspector-compact {

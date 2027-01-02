@@ -14,13 +14,13 @@ type Bbox = [number, number, number, number];
 
 /** Every full hour of a day and the first one of the next, so that all of the day lies between two. */
 export const FILE_STEPS = 25;
-const FILE_VERSION = 3;
-/** Version 2 has no new snow. Areas downloaded with it keep the rest. */
+const FILE_VERSION = 4;
+/** Version 2 has no new snow and version 3 no share of snow. Areas downloaded with them keep the rest. */
 const OLDEST_STORED_VERSION = 2;
 const TILE = 32;
 export const COARSEST_FILE_LEVEL = 2;
-const PLANES = 11;
-const PLANES_V2 = 9;
+/** Values per tile in version 4, 3 and 2. */
+const PLANES = [12, 11, 9];
 const tileBytes = (planes: number) => 2 + planes * FILE_STEPS * TILE * TILE;
 
 /** Order of the values in a tile, with the number that a stored code stands for. */
@@ -40,6 +40,8 @@ const DECODE = {
   /** Snow that fell in the 24 and 72 hours before, in cm. */
   fresh24: { plane: 9, value: (c: number) => (c / 10) ** 2 },
   fresh72: { plane: 10, value: (c: number) => (c / 10) ** 2 },
+  /** Share of any precipitation that falls as snow at the ground, 0 to 1. Also known in dry hours. */
+  snowShare: { plane: 11, value: (c: number) => c / 100 },
 } as const;
 const TABLES = Object.fromEntries(
   Object.entries(DECODE).map(([name, { value }]) => [
@@ -241,7 +243,7 @@ export class ForecastFiles {
         if (typeof DecompressionStream === 'undefined') throw new Error('No gzip support');
         const json = new TextDecoder().decode(await this.fetchFile(`index.json?t=${Date.now()}`));
         const index = JSON.parse(json) as FileIndex;
-        if (index.v !== FILE_VERSION) throw new Error(`Forecast files have version ${index.v}`);
+        if (!(index.v >= OLDEST_STORED_VERSION && index.v <= FILE_VERSION)) throw new Error(`Forecast files have version ${index.v}`);
         this.index = index;
         this.nextCheck = Date.now() + CHECK_INDEX_MS;
       } catch (err) {
@@ -258,9 +260,9 @@ export class ForecastFiles {
   /** Loads tiles that are missing or older than the index. True once all of them are there. */
   async loadTiles(ids: FileTileId[]): Promise<boolean> {
     return this.loadAll(ids.map(keyOf), async (key, createdAt) => {
-      const { packed, bytes } = await this.open(key, createdAt, [tileBytes(PLANES), tileBytes(PLANES_V2)]);
+      const { packed, bytes } = await this.open(key, createdAt, PLANES.map(tileBytes));
       const base = new DataView(bytes.buffer, bytes.byteOffset).getInt16(0, true) / 10;
-      undoDifferences(bytes, 2, bytes.length === tileBytes(PLANES) ? PLANES : PLANES_V2, TILE * TILE);
+      undoDifferences(bytes, 2, PLANES.find((planes) => bytes.length === tileBytes(planes))!, TILE * TILE);
       this.tiles.delete(key);
       this.tiles.set(key, { createdAt, packed, bytes, base });
       this.version += 1;

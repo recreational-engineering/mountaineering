@@ -1,4 +1,4 @@
-import { NEW_SNOW_LAYERS, SHEET_LAYOUT_QUERY, TERRAIN_LAYERS, WEATHER_LAYERS, WINTER_ONLY_LAYERS } from '../config/alps';
+import { ACCESS_LAYERS, ALWAYS_LAYERS, NEW_SNOW_LAYERS, SHEET_LAYOUT_QUERY, WINTER_ONLY_LAYERS } from '../config/alps';
 import { LAYER_INFO } from '../config/layer-info';
 import { LAYER_LEGENDS } from '../config/scales';
 import type { BasemapId, LayerId, LayerState, SeasonMode } from '../types';
@@ -13,6 +13,7 @@ export interface LayerCardCallbacks {
   onToggleLayer: (id: LayerId, visible: boolean) => void;
   /** One value for every overlay. */
   onChangeOpacity: (opacity: number) => void;
+  onToggleSnowlineMask: (enabled: boolean) => void;
   onToggleScale: (visible: boolean) => void;
   onToggleLocation: (visible: boolean) => void;
   onResetNorth: () => void;
@@ -58,6 +59,7 @@ export class LayerCard {
   private expanded = false;
   private season: SeasonMode = 'winter';
   private basemap: BasemapId = 'topo';
+  private snowlineMask = true;
   private showScale: boolean;
   private layers: Record<LayerId, LayerState> | null = null;
   private infoDialog: HTMLDialogElement | null = null;
@@ -79,10 +81,16 @@ export class LayerCard {
     this.callbacks = callbacks;
   }
 
-  sync(season: SeasonMode, basemap: BasemapId, layers: Record<LayerId, LayerState>): void {
+  sync(
+    season: SeasonMode,
+    basemap: BasemapId,
+    layers: Record<LayerId, LayerState>,
+    snowlineMask: boolean
+  ): void {
     this.season = season;
     this.basemap = basemap;
     this.layers = layers;
+    this.snowlineMask = snowlineMask;
     // New markup would end a drag, lose a tap and scroll the panel back to the top
     if (this.builtFor !== this.markupKey()) this.render();
     else if (this.expanded) this.update();
@@ -122,6 +130,8 @@ export class LayerCard {
       el(`layer-item-${id}`).classList.toggle('active', st.visible);
       el<HTMLInputElement>(`layer-toggle-${id}`).checked = st.visible;
     }
+    const mask = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
+    if (mask) mask.checked = this.snowlineMask;
   }
 
   /** On small screens the expanded card and the side panel share the same space. */
@@ -137,19 +147,13 @@ export class LayerCard {
   }
 
   private winterLayers(): LayerId[] {
-    return WINTER_ONLY_LAYERS.filter(
-      (id) => !TERRAIN_LAYERS.includes(id) && (this.showNewSnow || !NEW_SNOW_LAYERS.includes(id)),
-    );
-  }
-
-  private terrainLayers(): LayerId[] {
-    return this.season === 'winter' ? TERRAIN_LAYERS : TERRAIN_LAYERS.filter((id) => !WINTER_ONLY_LAYERS.includes(id));
+    return this.showNewSnow ? WINTER_ONLY_LAYERS : WINTER_ONLY_LAYERS.filter((id) => !NEW_SNOW_LAYERS.includes(id));
   }
 
   private getVisibleIds(): LayerId[] {
     return this.season === 'winter'
-      ? [...WEATHER_LAYERS, ...this.winterLayers(), ...this.terrainLayers()]
-      : [...WEATHER_LAYERS, ...this.terrainLayers()];
+      ? [...ALWAYS_LAYERS, ...this.winterLayers(), ...ACCESS_LAYERS]
+      : [...ALWAYS_LAYERS, ...ACCESS_LAYERS];
   }
 
   private render(): void {
@@ -214,6 +218,19 @@ export class LayerCard {
                       <span class="switch-track"></span>
                     </label>
                   </div>
+                  ${
+                    id === 'avalanche-detail'
+                      ? `
+                    <div class="layer-item-sub">
+                      <label class="check-row">
+                        <span>Hide below snowline</span>
+                        <input type="checkbox" id="slabs-snowline-mask-toggle" ${this.snowlineMask ? 'checked' : ''} />
+                      </label>
+                      <p class="note warn">Planning aid. Green or uncolored ≠ safe.</p>
+                    </div>
+                  `
+                      : ''
+                  }
                 </div>
               `;
             })
@@ -258,9 +275,9 @@ export class LayerCard {
             </div>
             <p class="note location-note" id="location-note" role="status">${escapeHtml(this.location.message)}</p>
           </div>
-          ${renderGroup('Weather', WEATHER_LAYERS)}
+          ${renderGroup('Weather', ALWAYS_LAYERS)}
           ${this.season === 'winter' ? renderGroup('Winter', this.winterLayers()) : ''}
-          ${renderGroup('Terrain', this.terrainLayers())}
+          ${renderGroup('Area', ACCESS_LAYERS)}
         </div>
       </aside>
     `;
@@ -289,6 +306,9 @@ export class LayerCard {
     // No delay here: browsers tie the permission question to the tap
     const locationCb = this.container.querySelector<HTMLInputElement>('#location-toggle')!;
     locationCb.addEventListener('change', () => this.callbacks.onToggleLocation(locationCb.checked));
+
+    const maskCb = this.container.querySelector<HTMLInputElement>('#slabs-snowline-mask-toggle');
+    maskCb?.addEventListener('change', () => this.callbacks.onToggleSnowlineMask(maskCb.checked));
 
     const slider = this.container.querySelector<HTMLInputElement>('#layer-opacity')!;
     attachTouchSlider(this.container.querySelector<HTMLElement>('#layer-opacity-hit')!, slider, { scrolls: true });

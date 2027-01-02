@@ -18,6 +18,7 @@ import { setContourOnlineStatus } from './data/contour-protocol';
 import { AvalancheService } from './data/avalanche';
 import { mixCloudFields, type CloudField } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
+import { MeasuredPrecip } from './data/measured-precip';
 import { SatelliteClouds } from './data/satellite-clouds';
 import { SunPointReader } from './data/sun-shadow';
 import { DemTileCache, haversineMeters, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
@@ -290,10 +291,11 @@ function bootstrap(): void {
   const avalancheService = new AvalancheService();
   const terrainProtocol = new TerrainProtocolManager(demCache);
   const forecastFiles = new ForecastFiles();
-  const surfaceStore = new SurfaceWeatherStore(forecastFiles);
+  const observations = { precip: new MeasuredPrecip(), clouds: new SatelliteClouds() };
+  const surfaceStore = new SurfaceWeatherStore(forecastFiles, observations);
   /** Overlay tiles are prepared on the page's own thread, one by one between the user's actions. */
   const whenPageIsFree = () => (videoExporting ? Promise.resolve() : untilSlidersRest());
-  const cloudStore = new CloudForecastStore(forecastFiles, new SatelliteClouds());
+  const cloudStore = new CloudForecastStore(forecastFiles, observations.clouds);
   const elevationAt = (lng: number, lat: number) =>
     demCache.samplePoint(lng, lat, 13).then((p) => p.elevation, () => null);
   const trailNetwork = new TrailNetwork(undefined, elevationAt);
@@ -494,7 +496,23 @@ function bootstrap(): void {
     mapController.setWindArrows(surfaceStore.windArrows(mapController.getViewportBbox(), time));
   };
 
+  let shownObservedDay = '';
+  /** Shows on the time slider which hours were observed and which are forecast. */
+  const syncObservedDay = () => {
+    const { lng, lat } = mapController.map.getCenter();
+    const [source, day] = layers.cloud.visible
+      ? ['Satellite', observations.clouds.dayOf(selectedDate)]
+      : layers.precip.visible
+        ? ['Measured', observations.precip.dayOf(selectedDate, lng, lat)]
+        : ['', null];
+    const key = JSON.stringify([source, day]);
+    if (key === shownObservedDay) return;
+    shownObservedDay = key;
+    bottomBar.setObservedDay(day, source);
+  };
+
   const renderSurfaceLayers = () => {
+    syncObservedDay();
     if (visibleSurfaceLayers().length === 0 || surfaceStore.size === 0) return;
     mapController.setSurfaceTime(selectedDate, bottomBar.getPosition());
     syncWindArrows(getSurfaceTime());
@@ -510,6 +528,20 @@ function bootstrap(): void {
   let surfaceRetryTimer: number | null = null;
   const surfaceInFlight = new Set<Promise<unknown>>();
 
+  /** Loads what was measured and seen in the hours that have passed, for the precipitation layer. */
+  const ensurePrecipObserved = async (dates: string[]) => {
+    const onArrival = () => {
+      if (layers.precip.visible && !videoExporting) renderSurfaceLayers();
+    };
+    const { precip, clouds } = observations;
+    const request = Promise.all([
+      precip.load(dates, selectedHour, onArrival, mapController.getViewportBbox()),
+      clouds.load(dates, selectedHour, onArrival),
+    ]);
+    surfaceInFlight.add(request);
+    await request.finally(() => surfaceInFlight.delete(request));
+  };
+
   /** Loads forecast points for the current view and redraws only if something arrived. */
   const ensureSurfaceLoaded = async (dates = [selectedDate]) => {
     if (videoExporting || (visibleSurfaceLayers().length === 0 && !needsSnowForSlabs())) return;
@@ -521,10 +553,11 @@ function bootstrap(): void {
         layers[id].status = status;
         layers[id].detail = detail;
       }
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       syncPinValues();
     };
     if (surfaceStore.size === 0) setStatus('loading');
+    if (layers.precip.visible) void ensurePrecipObserved(dates);
 
     const bbox = mapController.getViewportBbox();
     const center = mapController.map.getCenter();
@@ -550,7 +583,6 @@ function bootstrap(): void {
   };
 
   let cloudsReady = false;
-  let shownSatelliteDay = '';
   let cloudRetryTimer: number | null = null;
   const cloudsInFlight = new Set<Promise<unknown>>();
 
@@ -578,17 +610,9 @@ function bootstrap(): void {
     );
   };
 
-  /** Shows on the time slider which hours have clouds from the satellite and which are forecast. */
-  const syncSatelliteDay = () => {
-    const key = layers.cloud.visible ? `${selectedDate} ${cloudStore.getVersion()}` : '';
-    if (key === shownSatelliteDay) return;
-    shownSatelliteDay = key;
-    bottomBar.setSatelliteDay(key ? cloudStore.satelliteDay(selectedDate) : null);
-  };
-
   // Depends on the forecast and the time slider only, so moving the map never changes the clouds
   const renderClouds = () => {
-    if (!videoExporting) syncSatelliteDay();
+    if (!videoExporting) syncObservedDay();
     const base = weatherService.getBaseGrid();
     if (!cloudsReady || !layers.cloud.visible || videoExporting) return;
     if (!base && !cloudStore.hasFiles(selectedDate)) return;
@@ -655,7 +679,7 @@ function bootstrap(): void {
     if ((trigger === 'cloud' || layers.cloud.visible) && (forceRefresh || layers.cloud.status === 'idle')) {
       layers.cloud.status = 'loading';
     }
-    layerCard.sync(season, basemap, layers);
+    layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
     try {
       const grid = await weatherService.ensureBaseGrid(forceRefresh);
@@ -673,7 +697,7 @@ function bootstrap(): void {
       surfaceStore.setGrid(grid);
       layers.cloud.status = grid.isCached ? 'cached' : 'live';
       layers.cloud.detail = grid.isCached ? 'Cached' : 'Live';
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       renderWeatherLayers();
       syncSlabsSnow();
       void rankTours();
@@ -684,7 +708,7 @@ function bootstrap(): void {
         layers.cloud.status = hasFiles ? 'live' : 'error';
         layers.cloud.detail = hasFiles ? 'Live' : 'Offline';
       }
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       syncPinValues();
     }
   };
@@ -703,7 +727,7 @@ function bootstrap(): void {
     const reqSeq = ++avalancheRequestSeq;
     layers['avalanche-official'].status = 'loading';
     layers['avalanche-detail'].status = 'loading';
-    layerCard.sync(season, basemap, layers);
+    layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
     try {
       const { geojson, loadedRegions, totalRegions, fromCache } =
@@ -719,7 +743,7 @@ function bootstrap(): void {
       layers['avalanche-detail'].status = nextStatus;
       layers['avalanche-detail'].detail = loadedRegions > 0 ? 'Live' : 'No bulletin';
       syncBulletinNotice();
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       pushSlabsWorkerState();
       syncLegends();
 
@@ -733,7 +757,7 @@ function bootstrap(): void {
       layers['avalanche-official'].detail = 'Error';
       layers['avalanche-detail'].status = 'error';
       layers['avalanche-detail'].detail = 'Error';
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       syncPinValues();
       void rankTours();
     }
@@ -812,7 +836,7 @@ function bootstrap(): void {
         console.warn('Nature reserves:', err);
         layers.zones.status = 'error';
         layers.zones.detail = 'Reserves not available';
-        layerCard.sync(season, basemap, layers);
+        layerCard.sync(season, basemap, layers, settings.snowlineMask);
       });
   };
   /** Never fails: without the file the layer says so, and the rest of the app works. */
@@ -830,7 +854,7 @@ function bootstrap(): void {
         layers.zones.status = 'error';
       })
       .then(() => {
-        layerCard.sync(season, basemap, layers);
+        layerCard.sync(season, basemap, layers, settings.snowlineMask);
         syncPinValues();
       });
   let placesReady = Promise.resolve();
@@ -1470,7 +1494,7 @@ function bootstrap(): void {
       void ensureAvalancheLoaded();
     }
 
-    layerCard.sync(season, basemap, layers);
+    layerCard.sync(season, basemap, layers, settings.snowlineMask);
     syncLegends();
     persistUrl();
 
@@ -1652,7 +1676,7 @@ function bootstrap(): void {
   const timePacer = new ResultPacer(renderMovingLayers);
   const syncContinuous = () => {
     bottomBar.setContinuous(layers.sun.visible || layers.cloud.visible || visibleSurfaceLayers().length > 0);
-    syncSatelliteDay();
+    syncObservedDay();
   };
 
   const layerCard = new LayerCard(layerCardMount, settings.distanceScale, overlayOpacity, settings.showNewSnow, {
@@ -1669,7 +1693,7 @@ function bootstrap(): void {
     onChangeBasemap: (id) => {
       basemap = id;
       mapController.setBasemap(id);
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       persistUrl();
     },
     onToggleLayer: (id, visible) => {
@@ -1677,13 +1701,13 @@ function bootstrap(): void {
       layers[id].visible = visible;
       mapController.setLayerVisibility(id, visible, settings.windArrows);
       syncContinuous();
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
       if (visible && id === 'zones') {
         if (places.status === 'failed') {
           layers.zones.status = 'loading';
           placesReady = loadPlaces();
-          layerCard.sync(season, basemap, layers);
+          layerCard.sync(season, basemap, layers, settings.snowlineMask);
         }
         syncZones();
       }
@@ -1696,7 +1720,7 @@ function bootstrap(): void {
       } else if (visible && isWeatherLayer(id)) {
         if (weatherService.getActiveGrid()) {
           layers[id].status = weatherService.getActiveGrid()?.isCached ? 'cached' : 'live';
-          layerCard.sync(season, basemap, layers);
+          layerCard.sync(season, basemap, layers, settings.snowlineMask);
           renderWeatherLayers();
           void ensureCloudsLoaded();
         } else {
@@ -1725,12 +1749,20 @@ function bootstrap(): void {
       overlayOpacity = opacity;
       opacityPacer.request();
     },
+    onToggleSnowlineMask: (enabled) => {
+      settings.snowlineMask = enabled;
+      saveSettings(settings);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
+      pushSlabsWorkerState();
+      if (lastInspection) void refreshInspectionSlabs(lastInspection);
+      if (settingsOpen) void renderSettingsPanel();
+    },
   });
 
   const bottomBar = new BottomBar(bottomMount, legendMount, {
     onDateChange: (dateStr) => {
       selectedDate = dateStr;
-      syncSatelliteDay();
+      syncObservedDay();
       refreshScheduleSoon();
       if (season === 'winter') {
         void ensureAvalancheLoaded(true);
@@ -2060,6 +2092,7 @@ function bootstrap(): void {
     onToggleSnowlineMask: (enabled) => {
       settings.snowlineMask = enabled;
       saveSettings(settings);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       pushSlabsWorkerState();
       if (lastInspection) void refreshInspectionSlabs(lastInspection);
     },
@@ -2079,7 +2112,7 @@ function bootstrap(): void {
       layerCard.setNewSnow(enabled);
       if (!enabled) hideLayers(NEW_SNOW_LAYERS);
       syncContinuous();
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       syncLegends();
       persistUrl();
     },
@@ -2383,7 +2416,7 @@ function bootstrap(): void {
   );
   syncTabs();
   syncContinuous();
-  layerCard.sync(season, basemap, layers);
+  layerCard.sync(season, basemap, layers, settings.snowlineMask);
 
   for (const id of Object.keys(layers) as LayerId[]) {
     mapController.setLayerVisibility(id, layers[id].visible, settings.windArrows);
@@ -2414,7 +2447,7 @@ function bootstrap(): void {
       layers['satellite-snow'].detail = 'Not available';
     })
     .then(() => {
-      layerCard.sync(season, basemap, layers);
+      layerCard.sync(season, basemap, layers, settings.snowlineMask);
       syncLegends();
     });
   if (settings.showStations) void syncStations();

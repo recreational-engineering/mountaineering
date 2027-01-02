@@ -209,7 +209,8 @@ export class SettingsPanel {
               <li>Satellite snow: contains modified <a href="https://www.copernicus.eu/" target="_blank" rel="noopener">Copernicus</a> Sentinel data ${new Date().getFullYear()}</li>
               <li>Avalanche: © <a href="https://avalanche.report/more/open-data" target="_blank" rel="noopener">EAWS / avalanche.report</a> (CC BY 4.0), <a href="https://www.slf.ch/" target="_blank" rel="noopener">WSL SLF</a>, eaws-regions (CC0-1.0), SLABS-1LR (Degraeuwe et al., 2024)</li>
               <li>Weather: MeteoSwiss and DWD via <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (non-commercial)</li>
-              <li>Clouds of past hours: contains modified <a href="https://www.eumetsat.int/" target="_blank" rel="noopener">EUMETSAT</a> Meteosat data ${new Date().getFullYear()} (CC BY 4.0)</li>
+              <li>Clouds and sky of past hours: contains modified <a href="https://www.eumetsat.int/" target="_blank" rel="noopener">EUMETSAT</a> Meteosat data ${new Date().getFullYear()} (CC BY 4.0)</li>
+              <li>Precipitation of past hours, adapted: Source: <a href="https://www.meteoswiss.admin.ch/" target="_blank" rel="noopener">MeteoSwiss</a> (CombiPrecip), <a href="https://data.hub.geosphere.at/dataset/inca-v2-1h-1km" target="_blank" rel="noopener">GeoSphere Austria</a> (INCA, CC BY 4.0)</li>
               <li>Weather stations (CC BY 4.0): <a href="https://www.slf.ch/" target="_blank" rel="noopener">WSL Institute for Snow and Avalanche Research SLF</a>, <a href="https://data.hub.geosphere.at/" target="_blank" rel="noopener">GeoSphere Austria</a>, <a href="https://avalanche.report/weather/stations" target="_blank" rel="noopener">avalanche.report</a> with LWD Tirol, HD Tirol and others</li>
             </ul>
           </div>
