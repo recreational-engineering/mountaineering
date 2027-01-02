@@ -83,7 +83,7 @@ import {
 } from './platform/ios';
 import { APP_ADDRESS } from './config/brand';
 import { UserLocation } from './platform/user-location';
-import { preventPageZoom } from './platform/page-zoom';
+import { preventPageZoom, undoPageZoom } from './platform/page-zoom';
 import { searchGoals } from './data/goal-search';
 import { searchHomePlaces } from './data/home-search';
 import { DriveTimes } from './tour/drive-time';
@@ -165,6 +165,7 @@ function bootstrap(): void {
   const bulletinNotice = document.getElementById('bulletin-notice')!;
   const bottomMount = document.getElementById('bottom-bar-mount')!;
   preventPageZoom([mapEl, bottomMount]);
+  undoPageZoom();
 
   setDemOnlineChecker(isDeviceOnline);
   void registerOfflineSw(import.meta.env.BASE_URL);
