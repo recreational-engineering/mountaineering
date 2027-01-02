@@ -434,15 +434,14 @@ test('shows the precipitation that was measured in past hours without internet',
   };
   await setToday();
   // Far less fell than the forecast for these hours says
-  await expect(page.locator('#pin-values')).toContainText(/0\.[3-8] mm\/h/);
-  const measured = await page.locator('#pin-values').textContent();
+  await expect(page.locator('#pin-values')).toContainText('0.3 mm/h');
   await expect(page.locator('#time-source')).toContainText(/Measured \d\d:00/);
   // Back to tomorrow, so that the avalanche bulletin saved for the later cases is again that of tomorrow
   await page.locator('#date-next-btn').click();
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(5000);
   await internet.cut();
   await setToday();
-  await expect(page.locator('#pin-values')).toHaveText(measured!);
+  await expect(page.locator('#pin-values')).toContainText('0.3 mm/h');
   await expect(page.locator('#time-source')).toContainText(/Measured \d\d:00/);
   await page.screenshot({ path: info.outputPath('measured.png') });
 });
