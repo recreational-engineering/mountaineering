@@ -52,13 +52,18 @@ function scaleOf(input: HTMLInputElement): SliderScale {
  *
  * With `scrolls`, the slider lies in a scrolling panel: it waits for a sideways movement or a tap, so
  * that scrolling past it changes nothing.
+ *
+ * Two inputs make a range, the lower one first. The nearer handle moves. Handles that one finger
+ * covers together are told apart by the direction: they move away from each other.
  */
 export function attachTouchSlider(
   hitArea: HTMLElement,
-  input: HTMLInputElement,
+  inputs: HTMLInputElement | [HTMLInputElement, HTMLInputElement],
   { scrolls = false }: { scrolls?: boolean } = {}
 ): void {
-  let drag: { id: number; startX: number; offset: number; scale: SliderScale; active: boolean } | null = null;
+  const [low, high] = Array.isArray(inputs) ? inputs : [inputs, null];
+  let input = low;
+  let drag: { id: number; startX: number; offset: number; scale: SliderScale; active: boolean; isShared: boolean } | null = null;
 
   const moveTo = (x: number, scale: SliderScale) => {
     noteSliderMove();
@@ -68,17 +73,23 @@ export function attachTouchSlider(
   };
 
   hitArea.addEventListener('pointerdown', (e) => {
-    if (drag || e.button !== 0 || input.disabled) return;
+    if (drag || e.button !== 0 || low.disabled) return;
     // Keeps the browser from selecting text and from taking the focus away again
     e.preventDefault();
     const isMouse = e.pointerType === 'mouse';
+    const scale = scaleOf(low);
+    let isShared = false;
+    if (high) {
+      const [a, b] = [low, high].map((el) => thumbCenter(Number(el.value), scale));
+      input = e.clientX > (a + b) / 2 ? high : low;
+      isShared = !isMouse && b - a < TOUCH_GRAB_PX && e.clientX > a - TOUCH_GRAB_PX && e.clientX < b + TOUCH_GRAB_PX;
+    }
     if (isMouse) input.focus({ preventScroll: true });
     try {
       hitArea.setPointerCapture(e.pointerId);
     } catch {
       // The pointer is already gone, its end event follows
     }
-    const scale = scaleOf(input);
     const distance = e.clientX - thumbCenter(Number(input.value), scale);
     const grabs = Math.abs(distance) <= (isMouse ? MOUSE_GRAB_PX : TOUCH_GRAB_PX);
     drag = {
@@ -87,6 +98,7 @@ export function attachTouchSlider(
       offset: grabs ? distance : 0,
       scale,
       active: false,
+      isShared,
     };
     if (!grabs && (isMouse || !scrolls)) {
       drag.active = true;
@@ -101,6 +113,10 @@ export function attachTouchSlider(
       const threshold = e.pointerType === 'mouse' ? 1 : DRAG_START_PX;
       if (Math.abs(e.clientX - drag.startX) < threshold) return;
       drag.active = true;
+      if (drag.isShared && high) {
+        input = e.clientX > drag.startX ? high : low;
+        drag.offset = drag.startX - thumbCenter(Number(input.value), drag.scale);
+      }
     }
     moveTo(e.clientX - drag.offset, drag.scale);
   });

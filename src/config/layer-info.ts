@@ -10,7 +10,7 @@ export const LAYER_INFO: Record<LayerId, string> = {
   precip:
     'Dry ground shows the sky above it, sun or cloud. Rain and snow are darker with more water per hour. Lightning marks where it can occur. Forecast by MeteoSwiss.',
   'avalanche-detail':
-    'Exposure to dry slab avalanches, computed with the SLABS-1LR model from slope angle, altitude, aspect and the official bulletin. It does not know runouts, remote triggering or local weak layers. Green or uncolored does not mean safe.',
+    'Exposure to dry slab avalanches, computed with the SLABS-1LR model from slope angle, altitude, aspect and the official bulletin. It does not know runouts, remote triggering or local weak layers. A planning aid only: green or uncolored does not mean safe.',
   'avalanche-official':
     'Danger level of the official avalanche bulletin for each region. Hatched regions have no bulletin.',
   slope: 'Steepness of the ground, computed from the terrain model.',
