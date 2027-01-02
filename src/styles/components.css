@@ -18,6 +18,11 @@
   min-width: 0;
 }
 
+.row > .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .btn-row {
   display: flex;
   flex-wrap: wrap;
