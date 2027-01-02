@@ -66,6 +66,12 @@ export class FakeInternet {
       }
       case 'api.open-meteo.com':
         return send('application/json', JSON.stringify(forecast(url.searchParams)));
+      case 'view.eumetsat.int':
+        if (url.searchParams.get('request') === 'GetCapabilities') {
+          const quarter = new Date(Math.floor(Date.now() / 900_000) * 900_000).toISOString();
+          return send('text/xml', `<Dimension name="time" default="${quarter}" units="ISO8601">`);
+        }
+        return send('image/png', clearSky(url.searchParams));
       case 'geocoding-api.open-meteo.com':
         return send('application/json', '{}');
       case 'static.avalanche.report':
@@ -93,6 +99,15 @@ export const SATELLITE_COLORS: Array<[number, number, number]> = [
 function plainTile([r, g, b]: [number, number, number]): Buffer {
   const png = new PNG({ width: 256, height: 256 });
   for (let i = 0; i < png.data.length; i += 4) png.data.set([r, g, b, 255], i);
+  return PNG.sync.write(png);
+}
+
+/** The satellite sees no cloud anywhere, unlike the forecast: green land in the mask, nothing in the heights. */
+function clearSky(params: URLSearchParams): Buffer {
+  const png = new PNG({ width: Number(params.get('width')), height: Number(params.get('height')) });
+  if (params.get('layers')!.endsWith(':clm')) {
+    for (let i = 0; i < png.data.length; i += 4) png.data.set([0, 192, 0, 255], i);
+  }
   return PNG.sync.write(png);
 }
 

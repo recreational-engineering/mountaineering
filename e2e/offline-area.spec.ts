@@ -297,6 +297,25 @@ test('changes hour and day, searches and shows tours without internet', async ()
   await expect(page.locator('.tl-card').first()).toBeVisible();
 });
 
+test('shows the clouds that the satellite saw for past hours without internet', async () => {
+  await open(12, 'cloud');
+  const { width, height } = page.viewportSize()!;
+  await page.waitForTimeout(2000);
+  await page.mouse.click(width / 2, height * 0.6);
+  const setHour = (hour: number) =>
+    page.locator('#bottom-bar-mount input[type=range]').first().evaluate((el: HTMLInputElement, value) => {
+      el.value = String(value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }, hour);
+  // The app opens on tomorrow, which is cloudy in the forecast. The satellite saw a clear sky today.
+  await setHour(23);
+  await expect(page.locator('#pin-values')).toContainText('Cloud above');
+  await page.locator('#date-prev-btn').click();
+  await setHour(0);
+  await expect(page.locator('#pin-values')).toContainText('No cloud above');
+});
+
 test('adds a tour by its goal and rates it without internet', async () => {
   await open(12);
   await page.locator('#tool-tour-btn').click();
