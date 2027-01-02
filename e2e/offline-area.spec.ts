@@ -293,9 +293,17 @@ test('changes hour and day, searches and shows tours without internet', async ()
   await expect(page.locator('#unified-search-results')).toContainText('Zugspitze');
   await page.locator('#unified-search-close').click();
 
-  await page.locator('#tool-list-btn').click();
+  await openTourList();
   await expect(page.locator('.tl-card').first()).toBeVisible();
+  await page.locator('[data-act=close-page]').click();
+  await expect(page.locator('#tour-open-list-btn')).toBeVisible();
 });
+
+/** The list has no button of its own in the top bar. */
+async function openTourList() {
+  await page.locator('#tool-tour-btn').click();
+  await page.locator('#tour-open-list-btn').click();
+}
 
 test('shows the clouds that the satellite saw for past hours without internet', async () => {
   await open(12, 'cloud');
@@ -328,7 +336,7 @@ test('adds a tour by its goal and rates it without internet', async () => {
   await page.locator('#tour-add-btn').click();
   await expect(page.locator('#tour-panel [data-tour-id]')).toContainText('Pfeishütte');
 
-  await page.locator('#tool-list-btn').click();
+  await openTourList();
   const card = page.locator('.tl-card[data-id^=tour-]');
   await expect(card).toContainText('Only on this device');
   await expect(card.locator('.tl-score', { hasText: 'Weather' }).locator('b')).toHaveText(/^\d+$/, { timeout: 40_000 });
@@ -353,13 +361,13 @@ test('adds a tour by its goal and rates it without internet', async () => {
   await page.locator('#settings-home-input').fill('Innsbruck');
   await page.locator('#settings-home-results button').first().click();
   await expect(page.locator('#settings-home-name')).toHaveText('Innsbruck');
-  await page.locator('#tool-list-btn').click();
+  await openTourList();
   await expect(card).toContainText(/Drive\s*\d+ min/);
 });
 
 test('lists the huts, filters and compares them, and plans one without internet', async () => {
   await open(12);
-  await page.locator('#tool-list-btn').click();
+  await openTourList();
   const cards = page.locator('.tl-card');
   await page.locator('[data-chip=hut]').click();
   await expect.poll(() => cards.count()).toBeGreaterThan(35);

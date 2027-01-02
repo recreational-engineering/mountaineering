@@ -1093,7 +1093,7 @@ function bootstrap(): void {
     });
   };
 
-  /** Marks the open tab and shows the list only there. */
+  /** Marks the open tool and shows the list only in its mode. */
   const syncTabs = () => {
     topBar.syncMode(mode, settingsOpen);
     if (mode === 'list' && !settingsOpen) renderTourList();
@@ -1473,8 +1473,6 @@ function bootstrap(): void {
 
       if (mode === 'tour') {
         enterTourMode();
-      } else if (mode === 'list') {
-        enterList();
       } else {
         syncTabs();
         tourBuilder.stop();
@@ -1894,12 +1892,7 @@ function bootstrap(): void {
       if (id !== null) void rankTours();
       return id;
     },
-    onClose: () => {
-      mode = 'location';
-      syncTabs();
-      if (lastInspection) inspectorCard.render(lastInspection, season);
-      persistUrl();
-    },
+    onClose: () => enterTourMode(),
   });
   const tryInList = async (run: () => void | Promise<void>) => {
     listNotice = '';
@@ -2177,6 +2170,7 @@ function bootstrap(): void {
   };
 
   const toolsNav = topMount.querySelector<HTMLElement>('.top-tools')!;
+  const settingsBtn = topMount.querySelector<HTMLElement>('#tool-settings-btn')!;
   const appEl = document.getElementById('app')!;
   const videoPanel = new VideoPanel(mapEl.parentElement!, mapEl, {
     onPhaseChange: (phase) => {
@@ -2185,6 +2179,7 @@ function bootstrap(): void {
       const locked = phase !== 'off' && phase !== 'framing';
       mapController.setUserInteraction(!locked);
       toolsNav.inert = locked;
+      settingsBtn.inert = locked;
       appEl.inert = phase === 'exporting' || phase === 'result';
     },
     loadTimes: async () => {

@@ -116,7 +116,7 @@ const CLOSE_SVG =
 
 const EMPTY_MARKUP = `
   <div class="panel-section">
-    <button type="button" class="btn primary" id="tour-open-list-btn">Choose a tour</button>
+    <button type="button" class="btn primary" id="tour-open-list-btn">Tour from list</button>
     <button type="button" class="btn" id="tour-own-route-btn">Plan an own route</button>
   </div>`;
 
@@ -345,7 +345,10 @@ export class TourPanel {
   private cardMarkup({ tour, driveMinutes }: TourEntry, isOffline: boolean): string {
     return `
       <div class="panel-section" data-tour-id="${escapeHtml(tour.id)}">
-        <span class="tour-name">${escapeHtml(tour.name)}</span>
+        <div class="row">
+          <span class="tour-name">${escapeHtml(tour.name)}</span>
+          <button type="button" class="btn" id="tour-open-list-btn">Tour from list</button>
+        </div>
         <div class="note truncate">${escapeHtml(
           facts(
             tour.region ?? tour.route?.start.name ?? null,
