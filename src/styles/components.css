@@ -833,7 +833,38 @@ input[type='range']::-moz-range-thumb {
 
 .time-slider-wrap .slider-hit {
   align-self: stretch;
+  position: relative;
   padding: 0 14px;
+}
+
+/* One line above the track. What has no room wraps and is cut off. */
+.time-source {
+  position: absolute;
+  inset: 2px 14px auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  height: 12px;
+  overflow: hidden;
+  column-gap: 8px;
+  font-size: 9.5px;
+  line-height: 12px;
+  white-space: nowrap;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.time-source[hidden] {
+  display: none;
+}
+
+.time-source span:first-child {
+  color: rgb(var(--satellite-rgb));
+  text-align: right;
+}
+
+.time-source span:last-child {
+  margin-left: auto;
 }
 
 .time-slider.time-slider {
@@ -842,7 +873,7 @@ input[type='range']::-moz-range-thumb {
 
 .time-slider.time-slider::-webkit-slider-runnable-track {
   height: 12px;
-  background: #000;
+  background: var(--time-track, #000);
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
@@ -852,7 +883,7 @@ input[type='range']::-moz-range-thumb {
 
 .time-slider.time-slider::-moz-range-track {
   height: 12px;
-  background: #000;
+  background: var(--time-track, #000);
 }
 
 .time-display {
@@ -1835,6 +1866,10 @@ body.video-mode .wp-marker {
 
   .time-slider-wrap .slider-hit {
     padding: 0 12px;
+  }
+
+  .time-source {
+    inset-inline: 12px;
   }
 }
 

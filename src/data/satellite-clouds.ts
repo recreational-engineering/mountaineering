@@ -191,6 +191,14 @@ const loadPixelsOnline: LoadPixels = async (layer, time) => {
   return context.getImageData(0, 0, FIELD_COLS, FIELD_ROWS).data;
 };
 
+/** What the satellite contributes to a day on the time slider. */
+export interface SatelliteDay {
+  /** For each hour from 0 to 23, how much its clouds are what the satellite saw: 1 is all, 0 is pure forecast. */
+  weights: number[];
+  /** When the newest picture was taken, as an hour with fraction, if that was on this day. */
+  newestHour: number | null;
+}
+
 export class SatelliteClouds {
   private readonly pictures = new Map<number, CloudPicture>();
   private newest: number | null = null;
@@ -217,6 +225,13 @@ export class SatelliteClouds {
     const weight = 1 - age / FADE_MS;
     const picture = weight > 0 ? this.pictures.get(Math.min(utcMs, this.newest)) : undefined;
     return picture ? { picture, weight } : null;
+  }
+
+  /** Which hours of a day show what the satellite saw. Hours whose picture is missing count as forecast. */
+  dayOf(date: string): SatelliteDay {
+    const weights = Array.from({ length: 24 }, (_, h) => this.at(sliderTimeToUtc(date, h))?.weight ?? 0);
+    const newestHour = this.newest === null ? NaN : 12 + (this.newest - sliderTimeToUtc(date, 12)) / HOUR_MS;
+    return { weights, newestHour: newestHour >= 0 && newestHour < 24 ? newestHour : null };
   }
 
   /** The clouds of a forecast hour (`YYYY-MM-DDTHH`), corrected by what the satellite saw. */

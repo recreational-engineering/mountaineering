@@ -314,6 +314,12 @@ test('shows the clouds that the satellite saw for past hours without internet', 
   await page.locator('#date-prev-btn').click();
   await setHour(0);
   await expect(page.locator('#pin-values')).toContainText('No cloud above');
+  // The time slider says from when the newest picture is, and that tomorrow is forecast
+  await expect(page.locator('#time-source')).toContainText(/Satellite \d\d:(00|15|30|45)/);
+  await page.screenshot({ path: test.info().outputPath('time-source.png') });
+  await page.locator('#date-next-btn').click();
+  await expect(page.locator('#time-source')).not.toContainText('Satellite');
+  await expect(page.locator('#time-source')).toContainText('Forecast');
 });
 
 test('adds a tour by its goal and rates it without internet', async () => {

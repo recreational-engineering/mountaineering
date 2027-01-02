@@ -543,6 +543,7 @@ function bootstrap(): void {
   };
 
   let cloudsReady = false;
+  let shownSatelliteDay = '';
   let cloudRetryTimer: number | null = null;
   const cloudsInFlight = new Set<Promise<unknown>>();
 
@@ -570,8 +571,17 @@ function bootstrap(): void {
     );
   };
 
+  /** Shows on the time slider which hours have clouds from the satellite and which are forecast. */
+  const syncSatelliteDay = () => {
+    const key = layers.cloud.visible ? `${selectedDate} ${cloudStore.getVersion()}` : '';
+    if (key === shownSatelliteDay) return;
+    shownSatelliteDay = key;
+    bottomBar.setSatelliteDay(key ? cloudStore.satelliteDay(selectedDate) : null);
+  };
+
   // Depends on the forecast and the time slider only, so moving the map never changes the clouds
   const renderClouds = () => {
+    if (!videoExporting) syncSatelliteDay();
     const base = weatherService.getBaseGrid();
     if (!cloudsReady || !layers.cloud.visible || videoExporting) return;
     if (!base && !cloudStore.hasFiles(selectedDate)) return;
@@ -1553,8 +1563,10 @@ function bootstrap(): void {
   };
   const opacityPacer = new ResultPacer(applyOverlayOpacity);
   const timePacer = new ResultPacer(renderMovingLayers);
-  const syncContinuous = () =>
+  const syncContinuous = () => {
     bottomBar.setContinuous(layers.sun.visible || layers.cloud.visible || visibleSurfaceLayers().length > 0);
+    syncSatelliteDay();
+  };
 
   const layerCard = new LayerCard(layerCardMount, settings.distanceScale, overlayOpacity, settings.showNewSnow, {
     onToggleLocation: (visible) => {
@@ -1653,6 +1665,7 @@ function bootstrap(): void {
   const bottomBar = new BottomBar(bottomMount, legendMount, {
     onDateChange: (dateStr) => {
       selectedDate = dateStr;
+      syncSatelliteDay();
       refreshScheduleSoon();
       if (season === 'winter') {
         void ensureAvalancheLoaded(true);
