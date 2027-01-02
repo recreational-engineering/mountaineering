@@ -105,8 +105,10 @@ export const PRECIP_SOURCES: Record<PrecipSourceId, PrecipSource> = {
   },
   geosphere: {
     region: regionOf(8.7, 45.8, 17.5, 48.5),
+    // At gauges in Bavaria it shows more and more too much with the distance from Austria. Of several
+    // ways to fade out, this one was among the closest to them, and 16 % closer than the forecast.
     trust: (lng, lat) =>
-      fadeOut(kmOutside(AUSTRIA, lng, lat), 25, 60) * (1 - fadeOut(kmOutside(HIDDEN_FRIULI, lng, lat), 0, 20)),
+      fadeOut(kmOutside(AUSTRIA, lng, lat), 0, 50) * (1 - fadeOut(kmOutside(HIDDEN_FRIULI, lng, lat), 0, 20)),
     project: austriaLambert,
   },
 };

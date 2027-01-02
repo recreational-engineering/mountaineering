@@ -98,9 +98,10 @@ describe('where measurements count', () => {
     expect(trustAt(...BERN)).toEqual({ meteoswiss: 1, geosphere: 0 });
     expect(trustAt(...INNSBRUCK)).toEqual({ meteoswiss: 0, geosphere: 1 });
     expect(trustAt(...GRENOBLE)).toEqual({ meteoswiss: 0, geosphere: 0 });
-    // Garmisch and Sterzing lie close to Austria
-    expect(trustAt(11.1, 47.49).geosphere).toBe(1);
-    expect(trustAt(11.43, 46.9).geosphere).toBe(1);
+    // Garmisch and Sterzing lie close to Austria, Munich does not
+    expect(trustAt(11.1, 47.49).geosphere).toBeGreaterThan(0.9);
+    expect(trustAt(11.43, 46.9).geosphere).toBeGreaterThan(0.9);
+    expect(trustAt(11.57, 48.14).geosphere).toBe(0);
   });
 
   it('never jumps at a border', () => {
