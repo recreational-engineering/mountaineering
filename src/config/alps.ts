@@ -78,10 +78,10 @@ export const DEFAULT_FAVORITES: FavoriteLocation[] = [
   },
 ];
 
-export const ALWAYS_LAYERS: LayerId[] = ['cloud', 'wind', 'temp', 'precip', 'sun'];
+export const WEATHER_LAYERS: LayerId[] = ['cloud', 'wind', 'temp', 'precip'];
 
-/** Shown in both seasons, apart from the weather. */
-export const ACCESS_LAYERS: LayerId[] = ['zones'];
+/** Listed under Terrain. Those that are also winter only are left out in summer. */
+export const TERRAIN_LAYERS: LayerId[] = ['zones', 'slope', 'sun'];
 
 export const WINTER_ONLY_LAYERS: LayerId[] = [
   'avalanche-detail',

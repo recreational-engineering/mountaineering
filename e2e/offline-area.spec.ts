@@ -239,6 +239,35 @@ async function toggle(id: string): Promise<void> {
   await page.locator('#layer-card-close').click();
 }
 
+test('keeps the legend behind open panels', async () => {
+  await open(12, 'temp');
+  /** Points of the panel where the legend is drawn on top of it. */
+  const blocked = (panel: string) =>
+    page.locator(panel).evaluate((el) => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      let count = 0;
+      for (let x = 5; x < width; x += 10) {
+        for (let y = 5; y < height; y += 10) {
+          if (document.elementFromPoint(left + x, top + y)?.closest('#legend-bar-mount')) count++;
+        }
+      }
+      return count;
+    });
+  const reachesBottom = async (panel: string) => {
+    const box = (await page.locator(panel).boundingBox())!;
+    const bar = (await page.locator('#bottom-bar-mount').boundingBox())!;
+    expect(box.y + box.height).toBeCloseTo(bar.y, 0);
+  };
+  await page.locator('#layer-card-toggle').click();
+  await reachesBottom('#layer-card-expanded');
+  expect(await blocked('#layer-card-expanded')).toBe(0);
+  await page.locator('#layer-card-close').click();
+  await page.locator('#tool-settings-btn').click();
+  await reachesBottom('#settings-panel');
+  expect(await blocked('#settings-panel')).toBe(0);
+  await page.locator('#settings-close-btn').click();
+});
+
 test('shows one overlay at a time without internet', async () => {
   await open(12, 'temp,slope&base=satellite');
   const on = () =>
@@ -249,6 +278,8 @@ test('shows one overlay at a time without internet', async () => {
 
   // What the layer shows and the state of its data are on a card of its own
   await page.locator('#layer-card-toggle').click();
+  const terrain = page.locator('#layer-card-expanded .panel-section', { hasText: 'Terrain' });
+  await expect(terrain.locator('.layer-item-label')).toHaveText(['Restricted', 'Slope Angle', 'Shadow']);
   const bar = page.locator('.maplibregl-ctrl-scale');
   await expect(bar).toBeHidden();
   await page.locator('#scale-toggle').setChecked(true);
