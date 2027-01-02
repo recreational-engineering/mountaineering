@@ -126,11 +126,6 @@
   height: 17px;
 }
 
-/* On phones the tabs of the top bar lead away */
-.tl-close-page {
-  display: none;
-}
-
 /* Fingers get 44 px where the control looks slimmer */
 .tl-chip::before,
 .tl-icon-btn::before,
@@ -1174,10 +1169,6 @@
 
   .tl-header-in:not(:has(.tl-day[hidden])) {
     grid-template-columns: minmax(0, 1fr) auto auto auto auto;
-  }
-
-  .tl-close-page {
-    display: grid;
   }
 
   .tl-filters {

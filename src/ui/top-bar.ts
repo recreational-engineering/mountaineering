@@ -4,7 +4,7 @@ import type { AppMode, FavoriteLocation, SavedTour, SearchSuggestion } from '../
 import { escapeHtml } from '../utils/html';
 
 export interface TopBarCallbacks {
-  onSelectMode: (mode: AppMode) => void;
+  onSelectMode: (mode: Exclude<AppMode, 'list'>) => void;
   onToggleSettings: () => void;
   onToggleVideo: () => void;
   onSelectSuggestion: (suggestion: SearchSuggestion) => void;
@@ -17,7 +17,6 @@ export interface TopBarCallbacks {
 
 export class TopBar {
   private readonly locBtn: HTMLButtonElement;
-  private readonly listBtn: HTMLButtonElement;
   private readonly tourBtn: HTMLButtonElement;
   private readonly settingsBtn: HTMLButtonElement;
   private readonly searchBtn: HTMLButtonElement;
@@ -47,14 +46,6 @@ export class TopBar {
           <span>Location</span>
         </button>
 
-        <button type="button" class="top-tool-btn" id="tool-list-btn" title="Tours" aria-label="Tours">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="10" rx="2"/>
-            <path d="m6 14 4-5 3 3 2-2 4 4M3 18h18M3 21.5h11"/>
-          </svg>
-          <span>Tours</span>
-        </button>
-
         <button type="button" class="top-tool-btn" id="tool-tour-btn" title="Planner" aria-label="Planner">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="5" cy="19" r="2.5"/>
@@ -62,14 +53,6 @@ export class TopBar {
             <path d="M7.5 18C12 16 11 8 16.5 6"/>
           </svg>
           <span>Planner</span>
-        </button>
-
-        <button type="button" class="top-tool-btn" id="tool-settings-btn" title="Settings" aria-label="Settings">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
-          </svg>
-          <span>Settings</span>
         </button>
 
         <button type="button" class="top-tool-btn" id="tool-search-btn" title="Search" aria-label="Search">
@@ -85,12 +68,20 @@ export class TopBar {
 
       <span class="offline-pill hidden" id="top-offline-pill" title="Using downloaded data">Offline</span>
 
-      <button type="button" class="top-tool-btn" id="top-video-btn" title="Video" aria-label="Video" aria-pressed="false">
+      <button type="button" class="top-tool-btn" id="top-video-btn" title="Share video" aria-label="Share video" aria-pressed="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="2" y="6" width="13" height="12" rx="2"/>
-          <path d="m15 11 7-4v10l-7-4"/>
+          <path d="M8.5 9H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-1.5"/>
+          <path d="M12 15V2M8 6l4-4 4 4"/>
         </svg>
-        <span>Video</span>
+        <span>Share video</span>
+      </button>
+
+      <button type="button" class="top-tool-btn" id="tool-settings-btn" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+        </svg>
+        <span>Settings</span>
       </button>
 
       <div class="glass-card search-popover hidden" id="unified-search-popover">
@@ -106,7 +97,6 @@ export class TopBar {
     `;
 
     this.locBtn = container.querySelector<HTMLButtonElement>('#tool-location-btn')!;
-    this.listBtn = container.querySelector<HTMLButtonElement>('#tool-list-btn')!;
     this.tourBtn = container.querySelector<HTMLButtonElement>('#tool-tour-btn')!;
     this.settingsBtn = container.querySelector<HTMLButtonElement>('#tool-settings-btn')!;
     this.searchBtn = container.querySelector<HTMLButtonElement>('#tool-search-btn')!;
@@ -119,10 +109,6 @@ export class TopBar {
     this.locBtn.addEventListener('click', () => {
       this.closeSearch();
       callbacks.onSelectMode('location');
-    });
-    this.listBtn.addEventListener('click', () => {
-      this.closeSearch();
-      callbacks.onSelectMode('list');
     });
     this.tourBtn.addEventListener('click', () => {
       this.closeSearch();
@@ -176,8 +162,8 @@ export class TopBar {
 
   syncMode(mode: AppMode, settingsOpen: boolean): void {
     this.locBtn.classList.toggle('active', mode === 'location' && !settingsOpen);
-    this.listBtn.classList.toggle('active', mode === 'list' && !settingsOpen);
-    this.tourBtn.classList.toggle('active', mode === 'tour' && !settingsOpen);
+    // The list is opened from the planner
+    this.tourBtn.classList.toggle('active', mode !== 'location' && !settingsOpen);
     this.settingsBtn.classList.toggle('active', settingsOpen);
   }
 

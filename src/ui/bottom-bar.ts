@@ -5,6 +5,7 @@ import {
   segmentCss,
   type LegendSegment,
 } from '../config/scales';
+import type { SatelliteDay } from '../data/satellite-clouds';
 import type { LayerId } from '../types';
 import { escapeHtml } from '../utils/html';
 import { formatSliderTime, HourScrubber, LAST_HOUR } from './hour-scrubber';
@@ -118,6 +119,26 @@ export function buildLegendMarkup(activeLayers: LayerId[], ranges: LegendRanges 
     .join('');
 }
 
+const percentOf = (hour: number) => `${+((Math.min(hour, LAST_HOUR) / LAST_HOUR) * 100).toFixed(2)}%`;
+
+/** Colors of the slider's track: as strong as the share of the satellite, with a line at its newest picture. */
+export function satelliteTrackCss({ weights, newestHour }: SatelliteDay): string {
+  const stops = weights.map((w, hour) => `rgba(var(--satellite-rgb), ${+w.toFixed(2)}) ${percentOf(hour)}`);
+  const layers = [`linear-gradient(90deg, ${stops.join(', ')}) #000`];
+  if (newestHour !== null) {
+    layers.unshift(`linear-gradient(var(--ink-2), var(--ink-2)) ${percentOf(newestHour)} 0 / 1px 100% no-repeat`);
+  }
+  return layers.join(', ');
+}
+
+/** The words above the track. The time is that of the newest picture. */
+export function satelliteLabel({ weights, newestHour }: SatelliteDay): string {
+  if (newestHour === null) return weights.some((w) => w === 1) ? 'Satellite' : '';
+  const minutes = Math.floor(newestHour * 60 + 1e-6);
+  const two = (v: number) => String(v).padStart(2, '0');
+  return `Satellite ${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
+}
+
 export class BottomBar {
   private readonly legendMount: HTMLElement;
   private readonly dateLabelEl: HTMLElement;
@@ -125,6 +146,7 @@ export class BottomBar {
   private readonly nextBtn: HTMLButtonElement;
   private readonly timeSlider: HTMLInputElement;
   private readonly timeLabelEl: HTMLElement;
+  private readonly sourceEl: HTMLElement;
 
   private dates: string[] = [];
   private dateIndex = 0;
@@ -151,6 +173,7 @@ export class BottomBar {
       </div>
       <div class="time-slider-wrap">
         <div class="slider-hit" id="time-hour-hit">
+          <div class="time-source" id="time-source" hidden><span></span><span>Forecast</span></div>
           <input type="range" id="time-hour-slider" class="time-slider" min="0" max="${LAST_HOUR}" step="any" value="12" aria-label="Time of day" />
         </div>
         <span class="time-display" id="time-hour-display">12:00</span>
@@ -162,6 +185,7 @@ export class BottomBar {
     this.dateLabelEl = bottomMount.querySelector<HTMLElement>('#date-display')!;
     this.timeSlider = bottomMount.querySelector<HTMLInputElement>('#time-hour-slider')!;
     this.timeLabelEl = bottomMount.querySelector<HTMLElement>('#time-hour-display')!;
+    this.sourceEl = bottomMount.querySelector<HTMLElement>('#time-source')!;
 
     this.prevBtn.addEventListener('click', () => {
       if (this.dateIndex > 0) {
@@ -207,6 +231,20 @@ export class BottomBar {
     if (this.continuous === continuous) return;
     this.continuous = continuous;
     if (!continuous) this.settle();
+  }
+
+  /** Shows on the track which hours come from the satellite and which are forecast. Null shows nothing. */
+  setSatelliteDay(day: SatelliteDay | null): void {
+    this.sourceEl.hidden = day === null;
+    if (!day) {
+      this.timeSlider.style.removeProperty('--time-track');
+      return;
+    }
+    this.timeSlider.style.setProperty('--time-track', satelliteTrackCss(day));
+    const [satellite, forecast] = this.sourceEl.children as unknown as HTMLElement[];
+    satellite.textContent = satelliteLabel(day);
+    satellite.style.minWidth = day.newestHour === null ? '' : percentOf(day.newestHour);
+    forecast.hidden = day.weights.every((w) => w === 1);
   }
 
   /** Hour with fraction at which the clouds are shown. Whole unless the slider moves. */
