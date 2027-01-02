@@ -305,6 +305,8 @@ test('changes hour and day, searches and shows tours without internet', async ()
 /** The list has no button of its own in the top bar. */
 async function openTourList() {
   await page.locator('#tool-tour-btn').click();
+  const back = page.locator('#tour-back-btn');
+  if (await back.isVisible()) await back.click();
   await page.locator('#tour-open-list-btn').click();
 }
 
@@ -336,9 +338,10 @@ test('shows the clouds that the satellite saw for past hours without internet', 
 test('adds a tour by its goal and rates it without internet', async () => {
   await open(12);
   await page.locator('#tool-tour-btn').click();
-  await page.locator('#tour-new-btn').click();
+  await page.locator('#tour-create-btn').click();
   await page.locator('#tour-goal-input').fill('Pfeishütte');
   await page.locator('#tour-goal-results button').first().click();
+  await page.locator('#tour-suggest-btn').click();
   const route = page.locator('#tour-panel [data-option]').first();
   await expect(route).toContainText(/Drive 1 h \d+/);
   await expect(route).toContainText(/\+\d+ m/);
@@ -441,14 +444,26 @@ test('plans a route over own points and shows the own place on it without intern
   await open(12);
   const panel = page.locator('#tour-panel');
   await page.locator('#tool-tour-btn').click();
-  await page.locator('#tour-new-btn').click();
-  await page.locator('#tour-by-tap-btn').click();
+  await page.locator('#tour-create-btn').click();
+  await page.locator('#tour-gpx-file-input').setInputFiles({ name: 'empty.gpx', mimeType: 'application/gpx+xml', buffer: Buffer.from('<gpx></gpx>') });
+  await expect(panel).toContainText('empty.gpx has no track');
+  const track = [0, 1, 2].map((i) => `<trkpt lat="${SPOT.lat + i * 0.005}" lon="${SPOT.lng}"><ele>${1500 + i * 100}</ele></trkpt>`);
+  const gpx = `<gpx><trk><trkseg>${track.join('')}</trkseg></trk></gpx>`;
+  await page.locator('#tour-gpx-file-input').setInputFiles({ name: 'My ridge.gpx', mimeType: 'application/gpx+xml', buffer: Buffer.from(gpx) });
+  await expect(panel.locator('[data-tour-id]')).toHaveText('My ridge');
+  await page.locator('#tour-back-btn').click();
+  await expect(page.locator('#tour-open-list-btn')).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('planner-start.png') });
+  await page.locator('#tour-create-btn').click();
+  await page.screenshot({ path: test.info().outputPath('planner-create.png') });
   await page.locator('#draw-locate-btn').click();
   await expect(panel.locator('.route-points li')).toHaveCount(1);
   await expect(panel.locator('.route-points')).toContainText('My location');
   await page.locator('#tour-goal-input').fill('Pfeishütte');
   await page.locator('#tour-goal-results button').first().click();
   await expect(panel.locator('.route-points li')).toHaveCount(2);
+  await expect(page.locator('#tour-add-btn')).toBeEnabled();
+  await page.screenshot({ path: test.info().outputPath('planner-route.png') });
   await page.locator('#tour-add-btn').click();
   await expect(panel.locator('[data-tour-id]')).toContainText('Pfeishütte');
 

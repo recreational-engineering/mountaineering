@@ -23,6 +23,8 @@ import { PROGRESS_MARKUP, replacePanel, showProgress } from './panel-markup';
 
 export interface TourPanelCallbacks {
   onClose: () => void;
+  /** Back to the choice between a tour from the list and a new one. */
+  onShowStart: () => void;
   /** Shows the list, or one tour of it. */
   onOpenList: (tourId?: string) => void;
   onDeleteTour: (tourId: string) => void;
@@ -31,7 +33,7 @@ export interface TourPanelCallbacks {
   onDownloadTourOffline: (tour: SavedTour) => void;
   onDeleteTourOffline: (packId: string) => void;
   onSearchGoal: (query: string) => Promise<TourGoalHit[]>;
-  onStartAdding: (mode: 'goal' | 'tap') => void;
+  onCreateTour: () => void;
   onPickGoal: (goal: TourGoal) => void;
   /** Adds the device position to the points of the route. Rejects with the reason if there is none. */
   onAddMyLocation: () => Promise<void>;
@@ -114,11 +116,25 @@ function buildMiniProfileSvg(profile: TourProfilePoint[], atM: number | null = n
 const CLOSE_SVG =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>';
 
-const EMPTY_MARKUP = `
-  <div class="panel-section">
-    <button type="button" class="btn primary" id="tour-open-list-btn">Tour from list</button>
-    <button type="button" class="btn" id="tour-own-route-btn">Plan an own route</button>
+const icon = (paths: string, size = 20) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+
+const CHEVRON = icon('<path d="m9 6 6 6-6 6"/>', 16);
+
+const choiceMarkup = (id: string, paths: string, label: string) => `
+  <button type="button" class="plan-choice" id="${id}">
+    <span class="plan-choice-icon">${icon(paths)}</span>
+    <span class="plan-choice-label">${label}</span>
+    ${CHEVRON}
+  </button>`;
+
+const START_MARKUP = `
+  <div class="plan-choices">
+    ${choiceMarkup('tour-open-list-btn', '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>', 'Tour from list')}
+    ${choiceMarkup('tour-create-btn', '<circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h6.5"/>', 'Create a tour')}
   </div>`;
+
+const BACK_BUTTON = `<button type="button" class="icon-btn" id="tour-back-btn" aria-label="Back">${icon('<path d="m15 5-7 7 7 7"/>', 18)}</button>`;
 
 /** What the panel shows of the chosen tour. */
 export interface TourEntry {
@@ -185,7 +201,7 @@ export function navigationMarkup(view: NavigationView, now = new Date()): string
 
 function pointsMarkup(taps: RoutePoint[]): string {
   if (taps.length === 0) return '';
-  const label = (i: number) => (i === 0 ? 'Start' : i === taps.length - 1 ? 'Goal' : `Via ${i}`);
+  const label = (i: number) => (taps.length === 1 ? 'Point' : i === 0 ? 'Start' : i === taps.length - 1 ? 'Goal' : `Via ${i}`);
   return `<ol class="route-points">
     ${taps
       .map(
@@ -263,23 +279,10 @@ export class TourPanel {
     el?.remove();
   }
 
-  private goalMarkup(builder: TourBuilder, season: SeasonMode): string {
-    const { goal, options, chosen, note } = builder;
-    if (!goal) {
-      return `
-        <div class="panel-section">
-          <input type="search" id="tour-goal-input" class="text-input" placeholder="Peak, hut or lake" aria-label="Goal of the tour" autocomplete="off" />
-          <p class="note">Or tap the goal on the map</p>
-        </div>
-        <ul class="search-results" id="tour-goal-results" role="listbox"></ul>`;
-    }
-    const elevation = goal.elevationM > 0 && goal.kind !== 'point' ? ` · ${Math.round(goal.elevationM)} m` : '';
+  private routesMarkup(builder: TourBuilder, season: SeasonMode): string {
+    const { options, chosen, note } = builder;
     return `
       <div class="panel-section">
-        <div class="row">
-          <p class="section-label truncate">${escapeHtml(goal.name + elevation)}</p>
-          <button type="button" class="btn" id="tour-goal-clear-btn">Change</button>
-        </div>
         ${note ? `<p class="note" role="status">${escapeHtml(note)}</p>` : ''}
         ${options.length > 0 ? '<p class="note">Tap the map for another start</p>' : ''}
       </div>
@@ -293,32 +296,50 @@ export class TourPanel {
       }`;
   }
 
-  private tapMarkup(builder: TourBuilder, season: SeasonMode): string {
+  private waypointsMarkup(builder: TourBuilder, season: SeasonMode, notice: string): string {
     const { taps, waypoints, isConnecting } = builder;
-    const note = builder.note || (isConnecting ? 'Finding the way…' : '');
     const isSki = season === 'winter';
+    if (taps.length === 0) {
+      this.draftName = '';
+      this.draftAttrs.clear();
+    }
     if (this.draftAttrs.size === 0) this.draftAttrs.add(isSki ? 'ski' : 'hike');
-    const stats = computeTourStats(waypoints, [], { isSki });
-    const profile = toProfile(waypoints);
+    const note = builder.note || (isConnecting ? 'Finding the way…' : '');
+    const [only] = taps.length === 1 ? taps : [];
     return `
       <div class="panel-section">
-        ${pointsMarkup(taps)}
-        <input type="search" id="tour-goal-input" class="text-input" placeholder="${taps.length === 0 ? 'Start' : taps.length === 1 ? 'Goal' : 'Next goal'}: peak, hut or lake" aria-label="Next point of the route" autocomplete="off" />
-        <p class="note">Or tap the map</p>
-      </div>
-      <ul class="search-results" id="tour-goal-results" role="listbox"></ul>
-      <div class="panel-section">
+        ${taps.length === 0 ? '<p class="section-label">Waypoints</p>' : pointsMarkup(taps)}
+        <input type="search" id="tour-goal-input" class="text-input" placeholder="${taps.length === 0 ? 'Peak, hut or lake' : 'Next waypoint'}" aria-label="Next waypoint" autocomplete="off" />
+        <ul class="search-results" id="tour-goal-results" role="listbox"></ul>
+        <p class="note">Or tap the map. The route follows the trails.</p>
         <div class="btn-row">
           <button type="button" class="btn" id="draw-locate-btn">My location</button>
-          <button type="button" class="btn" id="draw-undo-btn" ${taps.length === 0 ? 'disabled' : ''}>Undo</button>
-          <button type="button" class="btn" id="draw-back-btn" ${taps.length < 2 ? 'disabled' : ''}>Back to start</button>
+          ${taps.length > 0 ? '<button type="button" class="btn" id="draw-undo-btn">Undo</button>' : ''}
+          ${taps.length > 1 ? '<button type="button" class="btn" id="draw-back-btn">Back to start</button>' : ''}
         </div>
-        ${
-          waypoints.length >= 2
-            ? `<div class="note">${facts(`${stats.totalDistanceKm.toFixed(1)} km`, `+${stats.totalAscentM} m`, formatDrive(stats.estimatedMinutes))}</div>${warningMarkup(builder.way, isSki)}${buildMiniProfileSvg(profile)}`
-            : ''
-        }
         <p class="note warn" role="status" id="draw-note">${escapeHtml(note)}</p>
+        ${only ? `<button type="button" class="btn" id="tour-suggest-btn"><span class="truncate">Suggest routes to ${escapeHtml(only.name || 'this point')}</span></button>` : ''}
+      </div>
+      ${
+        taps.length === 0
+          ? `<div class="panel-section">
+              <p class="section-label">GPX file</p>
+              <button type="button" class="btn" id="tour-import-gpx-btn">${icon('<path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4"/>', 16)}Upload GPX</button>
+              <input type="file" id="tour-gpx-file-input" accept=".gpx,application/gpx+xml,application/xml,text/xml" class="hidden" />
+              ${notice ? `<p class="note warn" role="status">${escapeHtml(notice)}</p>` : ''}
+            </div>`
+          : ''
+      }
+      ${waypoints.length > 1 ? this.saveMarkup(builder, isSki) : ''}`;
+  }
+
+  private saveMarkup({ taps, waypoints, way, isConnecting }: TourBuilder, isSki: boolean): string {
+    const stats = computeTourStats(waypoints, [], { isSki });
+    return `
+      <div class="panel-section">
+        <div class="note">${facts(`${stats.totalDistanceKm.toFixed(1)} km`, `+${stats.totalAscentM} m`, formatDrive(stats.estimatedMinutes))}</div>
+        ${warningMarkup(way, isSki)}
+        ${buildMiniProfileSvg(toProfile(waypoints))}
         <input type="text" id="draw-tour-name" value="${escapeHtml(this.draftName)}" class="text-input" placeholder="${escapeHtml(taps.at(-1)?.name || 'Name')}" aria-label="Tour name" />
         <div class="attr-filter-row">
           ${ALL_TOUR_ATTRIBUTES.map(
@@ -326,38 +347,20 @@ export class TourPanel {
               `<button type="button" class="attr-chip${this.draftAttrs.has(a) ? ' active' : ''}" data-draft-attr="${a}">${a}</button>`
           ).join('')}
         </div>
-        <button type="button" class="btn primary" id="tour-add-btn" ${waypoints.length < 2 || isConnecting ? 'disabled' : ''}>Add to my tours</button>
+        <button type="button" class="btn primary" id="tour-add-btn" ${isConnecting ? 'disabled' : ''}>Add to my tours</button>
       </div>`;
-  }
-
-  private addMarkup(builder: TourBuilder, season: SeasonMode): string {
-    const { mode } = builder;
-    return `
-      <div class="panel-section">
-        <div class="segmented" role="group" aria-label="How to define the tour">
-          <button type="button" class="seg-btn${mode === 'goal' ? ' active' : ''}" id="tour-by-goal-btn">To a goal</button>
-          <button type="button" class="seg-btn${mode === 'tap' ? ' active' : ''}" id="tour-by-tap-btn">Own points</button>
-        </div>
-      </div>
-      ${mode === 'goal' ? this.goalMarkup(builder, season) : this.tapMarkup(builder, season)}`;
   }
 
   private cardMarkup({ tour, driveMinutes }: TourEntry, isOffline: boolean): string {
     return `
-      <div class="panel-section" data-tour-id="${escapeHtml(tour.id)}">
-        <div class="row">
-          <span class="tour-name">${escapeHtml(tour.name)}</span>
-          <button type="button" class="btn" id="tour-open-list-btn">Tour from list</button>
-        </div>
-        <div class="note truncate">${escapeHtml(
-          facts(
-            tour.region ?? tour.route?.start.name ?? null,
-            tour.attributes.join(', '),
-            driveMinutes !== null && `Drive ${formatDrive(driveMinutes)}`,
-            isOffline && 'offline'
-          )
-        )}</div>
-      </div>`;
+      <div class="note truncate">${escapeHtml(
+        facts(
+          tour.region ?? tour.route?.start.name ?? null,
+          tour.attributes.join(', '),
+          driveMinutes !== null && `Drive ${formatDrive(driveMinutes)}`,
+          isOffline && 'offline'
+        )
+      )}</div>`;
   }
 
   render(opts: {
@@ -387,10 +390,11 @@ export class TourPanel {
       offlineProgress.phase !== 'done' &&
       offlineProgress.packId === `tour-${selected.tour.id}`;
 
-    const detailMarkup = ({ tour, canSave, canDelete }: TourEntry) => {
+    const detailMarkup = ({ tour, canSave, canDelete, driveMinutes }: TourEntry) => {
       const stats = computeTourStats(tour.waypoints, [], { route: tour.route, isSki: isSkiTour(tour, season) });
       return `
         <div class="panel-section">
+          ${this.cardMarkup({ tour, canSave, canDelete, driveMinutes }, selectedPack !== null)}
           <div class="note">${facts(
             `${stats.totalDistanceKm.toFixed(1)} km`,
             `+${stats.totalAscentM} m`,
@@ -450,30 +454,27 @@ export class TourPanel {
       return;
     }
 
+    const { mode, goal } = builder;
+    const goalHeight = goal && goal.elevationM > 0 && goal.kind !== 'point' ? ` · ${Math.round(goal.elevationM)} m` : '';
+    const title = mode === 'goal' && goal ? goal.name + goalHeight : isAdding ? 'Create a tour' : (selected?.tour.name ?? 'Planner');
+    const noticeMarkup = notice ? `<div class="panel-section"><p class="note warn" role="status">${escapeHtml(notice)}</p></div>` : '';
+    const content =
+      mode === 'goal'
+        ? this.routesMarkup(builder, season)
+        : isAdding
+          ? this.waypointsMarkup(builder, season, notice ?? '')
+          : noticeMarkup + (selected ? detailMarkup(selected) : START_MARKUP);
+
     const html = `
-      <aside class="glass-card drawer-panel${isAdding ? ' adding' : ''}" id="tour-panel" aria-label="Planner">
-        <div class="panel-header">
-          <h2 class="panel-title">${isAdding ? 'New route' : 'Planner'}</h2>
+      <aside class="glass-card drawer-panel" id="tour-panel" aria-label="Planner">
+        <div class="panel-header${isAdding || selected ? ' with-back' : ''}">
+          ${isAdding || selected ? BACK_BUTTON : ''}
+          <h2 class="panel-title truncate"${selected ? ` data-tour-id="${escapeHtml(selected.tour.id)}"` : ''}>${escapeHtml(title)}</h2>
           <div class="panel-actions">
-            ${
-              isAdding
-                ? '<button type="button" class="btn" id="tour-add-cancel-btn">Cancel</button>'
-                : `<button type="button" class="btn" id="tour-import-gpx-btn" title="Import GPX">GPX</button>
-                   <input type="file" id="tour-gpx-file-input" accept=".gpx,application/gpx+xml,application/xml,text/xml" class="hidden" />
-                   <button type="button" class="btn primary" id="tour-new-btn">New route</button>`
-            }
             <button type="button" class="icon-btn" id="tour-panel-close" aria-label="Close tour panel">${CLOSE_SVG}</button>
           </div>
         </div>
-
-        <div class="panel-scroll">
-          ${
-            isAdding
-              ? this.addMarkup(builder, season)
-              : `${notice ? `<div class="panel-section"><p class="note warn" role="status">${escapeHtml(notice)}</p></div>` : ''}
-                ${selected ? this.cardMarkup(selected, selectedPack !== null) + detailMarkup(selected) : EMPTY_MARKUP}`
-          }
-        </div>
+        <div class="panel-scroll">${content}</div>
       </aside>
     `;
 
@@ -485,6 +486,10 @@ export class TourPanel {
     if (isBuilt) return;
 
     this.onClick('#tour-panel-close', () => this.callbacks.onClose());
+    this.onClick('#tour-back-btn', () => {
+      if (mode === 'goal') void builder.editWaypoints();
+      else this.callbacks.onShowStart();
+    });
     if (isAdding) this.bindAdding(builder);
     else this.bindChosen(selected?.tour, selectedPack);
   }
@@ -501,26 +506,8 @@ export class TourPanel {
 
   private bindChosen(selected: SavedTour | undefined, pack: OfflineMapPack | null): void {
     const { callbacks } = this;
-    const gpxInput = this.container.querySelector<HTMLInputElement>('#tour-gpx-file-input')!;
-    this.onClick('#tour-import-gpx-btn', () => gpxInput.click());
-    gpxInput.addEventListener('change', async () => {
-      const f = gpxInput.files?.[0];
-      if (!f) return;
-      const xml = await f.text();
-      callbacks.onImportGpxFile(xml, f.name);
-      gpxInput.value = '';
-    });
-    this.onClick('#tour-new-btn', () => {
-      this.draftName = '';
-      this.draftAttrs.clear();
-      callbacks.onStartAdding('goal');
-    });
     this.onClick('#tour-open-list-btn', () => callbacks.onOpenList());
-    this.onClick('#tour-own-route-btn', () => {
-      this.draftName = '';
-      this.draftAttrs.clear();
-      callbacks.onStartAdding('tap');
-    });
+    this.onClick('#tour-create-btn', () => callbacks.onCreateTour());
     if (!selected) return;
     this.onClick('#tour-navigate-btn', () => callbacks.onStartNavigation(selected));
     this.onClick('#tour-export-gpx-btn', () => callbacks.onExportTourGpx(selected));
@@ -530,12 +517,23 @@ export class TourPanel {
     this.onClick('#tour-delete-btn', () => callbacks.onDeleteTour(selected.id));
   }
 
+  private bindGpxUpload(): void {
+    const input = this.container.querySelector<HTMLInputElement>('#tour-gpx-file-input');
+    if (!input) return;
+    this.onClick('#tour-import-gpx-btn', () => input.click());
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const xml = await file.text();
+      input.value = '';
+      this.callbacks.onImportGpxFile(xml, file.name);
+    });
+  }
+
   private bindAdding(builder: TourBuilder): void {
     const { callbacks } = this;
-    this.onClick('#tour-add-cancel-btn', () => builder.stop());
-    this.onClick('#tour-by-goal-btn', () => callbacks.onStartAdding('goal'));
-    this.onClick('#tour-by-tap-btn', () => callbacks.onStartAdding('tap'));
-    this.onClick('#tour-goal-clear-btn', () => builder.clearGoal());
+    this.bindGpxUpload();
+    this.onClick('#tour-suggest-btn', () => void builder.suggestRoutes());
     this.onEach('[data-option]', (el) => builder.choose(Number(el.dataset.option)));
     this.onClick('#draw-undo-btn', () => builder.undo());
     this.onEach('[data-point-up]', (el) => void builder.movePointUp(Number(el.dataset.pointUp)));

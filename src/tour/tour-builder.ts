@@ -8,6 +8,8 @@ type Place = { lng: number; lat: number };
 export interface RoutePoint extends Place {
   /** Empty for a place on the map without a name. */
   name: string;
+  /** What is there, if it is a peak, hut, saddle or lake. */
+  goal?: TourGoal;
 }
 
 export interface TourOption {
@@ -49,11 +51,11 @@ export function attributesOf(goal: TourGoal, season: SeasonMode): TourAttribute[
 }
 
 /**
- * A tour while it is being added, without a GPX file. Either a goal is chosen and the app offers
- * complete routes to it, or points are tapped and the line follows the trails between them.
+ * A tour while it is being created, without a GPX file. It starts with waypoints, and the line follows
+ * the trails between them. For a single waypoint the app can also offer complete routes to it.
  */
 export class TourBuilder {
-  /** Choosing a goal, tapping a line, or nothing. */
+  /** Choosing one of the routes to a goal, setting waypoints, or nothing. */
   mode: 'off' | 'goal' | 'tap' = 'off';
   goal: TourGoal | null = null;
   options: TourOption[] = [];
@@ -71,9 +73,10 @@ export class TourBuilder {
 
   constructor(private readonly deps: TourBuilderDeps) {}
 
-  start(mode: 'goal' | 'tap'): void {
+  /** Begins without any waypoint. */
+  start(): void {
     this.reset();
-    this.mode = mode;
+    this.mode = 'tap';
     this.deps.onChange();
   }
 
@@ -178,8 +181,26 @@ export class TourBuilder {
     this.deps.onChange();
   }
 
-  clearGoal(): void {
-    this.start('goal');
+  /** Looks for complete routes to the only waypoint. */
+  suggestRoutes(): Promise<void> {
+    const [point] = this.taps;
+    if (!point) return Promise.resolve();
+    if (point.goal) return this.setGoal(point.goal);
+    const { lng, lat } = point;
+    const place: TourGoal = { name: 'Point', kind: 'point', lng, lat, elevationM: 0 };
+    return this.setGoal(place, async () => {
+      const goal = await this.deps.network.goalNear(lng, lat, GOAL_TAP_M).catch(() => null);
+      if (goal) return goal;
+      const elevationM = (await this.deps.elevationAt(lng, lat)) ?? 0;
+      return { ...place, name: `Point ${Math.round(elevationM)} m`, elevationM };
+    });
+  }
+
+  /** Back from the routes to the waypoints, with the goal as the first of them. */
+  editWaypoints(): Promise<void> {
+    const { goal } = this;
+    this.start();
+    return goal ? this.addPoint({ lng: goal.lng, lat: goal.lat, name: goal.name, goal }) : Promise.resolve();
   }
 
   choose(index: number): void {
@@ -187,19 +208,10 @@ export class TourBuilder {
     this.deps.onChange();
   }
 
-  /** A tap on the map: the goal, then other starts for it, or the next point of a tapped line. */
+  /** A tap on the map: the next waypoint, or another start for the routes to the goal. */
   async tapMap(lng: number, lat: number): Promise<void> {
     if (this.mode === 'tap') return this.addTapped(lng, lat);
-    if (this.mode !== 'goal') return;
-    if (!this.goal) {
-      const point: TourGoal = { name: 'Point', kind: 'point', lng, lat, elevationM: 0 };
-      return this.setGoal(point, async () => {
-        const goal = await this.deps.network.goalNear(lng, lat, GOAL_TAP_M).catch(() => null);
-        if (goal) return goal;
-        const elevationM = (await this.deps.elevationAt(lng, lat)) ?? 0;
-        return { ...point, name: `Point ${Math.round(elevationM)} m`, elevationM };
-      });
-    }
+    if (this.mode !== 'goal' || !this.goal) return;
     // The routes on their way are kept, and the start tapped last joins them
     const { seq } = this;
     const startSeq = ++this.startSeq;
@@ -226,6 +238,7 @@ export class TourBuilder {
     const near = await this.deps.network.goalNear(lng, lat, NAME_TAP_M).catch(() => null);
     if (near && this.taps.includes(point)) {
       point.name = near.name;
+      point.goal = near;
       this.deps.onChange();
     }
     return added;
