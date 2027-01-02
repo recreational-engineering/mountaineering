@@ -115,7 +115,7 @@ export function removeFavorite(
 
 type ExampleTour = { line: number[][]; route: TourRoute };
 
-/** Along the trails of OpenStreetMap, as "Add tour" finds them. */
+/** Along the trails of OpenStreetMap, as "Create a tour" finds them. */
 export function createSeedTours(): SavedTour[] {
   const baseTs = Date.UTC(2025, 0, 15, 8, 0, 0);
   const examples: Array<[id: keyof typeof exampleTours, name: string, region: string, attributes: TourAttribute[]]> = [
