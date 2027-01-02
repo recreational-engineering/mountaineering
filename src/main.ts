@@ -18,6 +18,7 @@ import { setContourOnlineStatus } from './data/contour-protocol';
 import { AvalancheService } from './data/avalanche';
 import { mixCloudFields, type CloudField } from './data/cloud-field';
 import { CloudForecastStore } from './data/cloud-forecast';
+import { SatelliteClouds } from './data/satellite-clouds';
 import { SunPointReader } from './data/sun-shadow';
 import { DemTileCache, lngLatToTilePixel, setDemOnlineChecker } from './data/dem';
 import { exportTourToGpx, parseGpxTrack, thinTrack } from './data/gpx';
@@ -291,7 +292,7 @@ function bootstrap(): void {
   const surfaceStore = new SurfaceWeatherStore(forecastFiles);
   /** Overlay tiles are prepared on the page's own thread, one by one between the user's actions. */
   const whenPageIsFree = () => (videoExporting ? Promise.resolve() : untilSlidersRest());
-  const cloudStore = new CloudForecastStore(forecastFiles);
+  const cloudStore = new CloudForecastStore(forecastFiles, new SatelliteClouds());
   const elevationAt = (lng: number, lat: number) =>
     demCache.samplePoint(lng, lat, 13).then((p) => p.elevation, () => null);
   const trailNetwork = new TrailNetwork(undefined, elevationAt);
@@ -612,11 +613,12 @@ function bootstrap(): void {
     if (cloudRetryTimer !== null) window.clearTimeout(cloudRetryTimer);
     cloudRetryTimer = null;
     const { lng, lat } = mapController.map.getCenter();
-    const request = cloudStore.ensureView([lng, lat], mapController.map.getZoom(), dates);
+    const request = cloudStore.ensureView([lng, lat], mapController.map.getZoom(), dates, selectedHour, () => {
+      cloudsReady = true;
+      renderClouds();
+    });
     cloudsInFlight.add(request);
     const { retryInMs } = await request.finally(() => cloudsInFlight.delete(request));
-    cloudsReady = true;
-    renderClouds();
     if (retryInMs !== null) {
       cloudRetryTimer = window.setTimeout(() => void ensureCloudsLoaded(), retryInMs);
     }

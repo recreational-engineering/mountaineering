@@ -1,7 +1,8 @@
-import { ALPS_WEATHER_BBOX } from '../config/alps';
+import { ALPS_WEATHER_BBOX, formatLocalDate } from '../config/alps';
 import { isDeviceOnline } from '../platform/ios';
 import type { WeatherGrid, WeatherGridPoint } from '../types';
 import { ForecastFiles } from './forecast-files';
+import type { SatelliteClouds } from './satellite-clouds';
 import { buildCloudField, layersOfColumn, type CloudField, type CloudLayers } from './cloud-field';
 import { getKvRecord, KV_CLOUD_PACK_PREFIX, listKvByPrefix, putKvRecord } from './offline-store';
 import {
@@ -140,9 +141,17 @@ export class CloudForecastStore {
   private version = 1;
   private cache: { base: WeatherGrid | null; version: number; fields: Map<string, CloudField> } | null = null;
 
-  constructor(private readonly files = new ForecastFiles()) {}
+  /** Without satellite pictures every hour shows the forecast. */
+  constructor(
+    private readonly files = new ForecastFiles(),
+    private readonly satellite: SatelliteClouds | null = null
+  ) {}
 
   getVersion(): number {
+    return this.forecastVersion() + (this.satellite?.getVersion() ?? 0);
+  }
+
+  private forecastVersion(): number {
     return this.version + this.files.getCloudVersion();
   }
 
@@ -167,7 +176,12 @@ export class CloudForecastStore {
 
   /** The clouds at a forecast hour (`YYYY-MM-DDTHH`...). The same object as long as nothing new arrived. */
   getField(base: WeatherGrid | null, time: string): CloudField {
-    const version = this.getVersion();
+    const forecast = this.forecastField(base, time);
+    return this.satellite?.apply(forecast, time.slice(0, 13)) ?? forecast;
+  }
+
+  private forecastField(base: WeatherGrid | null, time: string): CloudField {
+    const version = this.forecastVersion();
     if (this.cache?.base !== base || this.cache.version !== version) {
       this.cache = { base, version, fields: new Map() };
     }
@@ -276,9 +290,28 @@ export class CloudForecastStore {
 
   /**
    * Loads the clouds of some days. Where there are no files for them, loads the points for a camera
-   * position instead, skipping everything already held.
+   * position instead, skipping everything already held. The satellite pictures come after that,
+   * and `onArrival` tells each time that there is something new to draw.
    */
-  async ensureView(center: [number, number], zoom: number, dates: string[] = []): Promise<EnsureResult> {
+  async ensureView(
+    center: [number, number],
+    zoom: number,
+    dates: string[] = [],
+    shownHour?: number,
+    onArrival: () => void = () => {}
+  ): Promise<EnsureResult> {
+    let hasForecast = false;
+    const pictures = this.satellite?.load(dates, shownHour, () => {
+      if (hasForecast) onArrival();
+    });
+    const result = await this.ensureForecast(center, zoom, dates);
+    hasForecast = true;
+    onArrival();
+    await pictures;
+    return result;
+  }
+
+  private async ensureForecast(center: [number, number], zoom: number, dates: string[]): Promise<EnsureResult> {
     await this.files.refresh();
     if (dates.length > 0 && dates.every((d) => this.files.finestLevel(d) !== null)) {
       this.files.keepClouds(dates.length);
@@ -298,6 +331,7 @@ export class CloudForecastStore {
   async prefetchPack(bbox: Bbox, packId: string): Promise<boolean> {
     // The files of the area, clouds included, are stored together with the other overlays
     await this.files.refresh();
+    await this.satellite?.load([formatLocalDate(new Date())]);
     if (this.files.hasForecast()) return true;
     await this.restore();
     let level = FINEST_CLOUD_LEVEL;
