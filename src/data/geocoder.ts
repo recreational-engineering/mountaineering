@@ -1,6 +1,7 @@
 import { ALPS_GEO_BBOX, ALPINE_COUNTRIES } from '../config/alps';
 import type { GeocodeResult, SavedTour, SearchSuggestion } from '../types';
 import { fuzzyScore, normalizeText, searchLocalPoisAndTours } from './alps-poi';
+import { searchGoals } from './goal-search';
 
 interface OpenMeteoGeocodeResponse {
   results?: Array<{
@@ -70,14 +71,50 @@ export async function searchAlpinePlaces(query: string): Promise<GeocodeResult[]
   return filtered.slice(0, 7);
 }
 
+/** A hut of the tour list, found as the hut and not as its tour. */
+export interface ListedHut {
+  name: string;
+  lat: number;
+  lng: number;
+  elevationM: number;
+}
+
+/** Positions of the same hut from two sources differ by less. */
+const SAME_HUT_KM = 0.3;
+
+/** The huts of the tour list and all others of the Alps, each once. */
+async function searchHuts(query: string, listed: ListedHut[]): Promise<SearchSuggestion[]> {
+  // Without the bundled list the other results still show
+  const mapped = await searchGoals(query, undefined, 'hut').catch(() => []);
+  const found: SearchSuggestion[] = [];
+  const add = (hut: ListedHut, score: number, region?: string) => {
+    if (score <= 0 || found.some((f) => haversineKm(f.lat!, f.lng!, hut.lat, hut.lng) <= SAME_HUT_KM)) return;
+    found.push({
+      id: `hut-${hut.lat.toFixed(4)}-${hut.lng.toFixed(4)}`,
+      name: hut.name,
+      subtitle: ['Hut', region, hut.elevationM > 0 && `${Math.round(hut.elevationM)} m`].filter(Boolean).join(' · '),
+      kind: 'hut',
+      lat: hut.lat,
+      lng: hut.lng,
+      elevationM: hut.elevationM > 0 ? Math.round(hut.elevationM) : undefined,
+      score,
+    });
+  };
+  for (const hut of listed) add(hut, fuzzyScore(query, hut.name));
+  // A hut found by another name or spelling has no score by its main name
+  for (const hut of mapped) add(hut, fuzzyScore(query, hut.name) || 50, hut.subtitle);
+  return found;
+}
+
 /**
- * Unified search across saved tours, curated Alpine POIs (peaks, huts, cities),
+ * Unified search across saved tours, huts, curated Alpine POIs (peaks, huts, cities),
  * and live Open-Meteo Geocoding results. Deduplicates by normalized name + ~5 km
  * proximity and returns the top 10 results sorted by relevance score.
  */
 export async function searchUnified(
   query: string,
-  tours: SavedTour[]
+  tours: SavedTour[],
+  listedHuts: ListedHut[] = []
 ): Promise<SearchSuggestion[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
@@ -87,15 +124,20 @@ export async function searchUnified(
     return localResults.slice(0, 10);
   }
 
-  let remotePlaces: GeocodeResult[] = [];
-  try {
-    remotePlaces = await searchAlpinePlaces(trimmed);
-  } catch {
+  const [remotePlaces, huts] = await Promise.all([
     // Offline or network error: gracefully fall back to local catalog + saved tours
-    remotePlaces = [];
-  }
+    searchAlpinePlaces(trimmed).catch((): GeocodeResult[] => []),
+    searchHuts(trimmed, listedHuts),
+  ]);
 
-  const combined: SearchSuggestion[] = [...localResults];
+  // The position of a mapped hut is the exact one
+  const isMapped = (poi: SearchSuggestion) =>
+    poi.kind === 'hut' &&
+    huts.some((hut) => {
+      const km = haversineKm(hut.lat!, hut.lng!, poi.lat!, poi.lng!);
+      return km <= SAME_HUT_KM || (km <= 5 && normalizeText(hut.name) === normalizeText(poi.name));
+    });
+  const combined: SearchSuggestion[] = [...huts, ...localResults.filter((r) => !isMapped(r))];
 
   for (const place of remotePlaces) {
     const normName = normalizeText(place.name);

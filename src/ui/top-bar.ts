@@ -1,5 +1,5 @@
 import { LOGO_PATHS } from '../config/brand';
-import { searchUnified } from '../data/geocoder';
+import { searchUnified, type ListedHut } from '../data/geocoder';
 import type { AppMode, FavoriteLocation, SavedTour, SearchSuggestion } from '../types';
 import { escapeHtml } from '../utils/html';
 
@@ -8,7 +8,9 @@ export interface TopBarCallbacks {
   onToggleSettings: () => void;
   onToggleVideo: () => void;
   onSelectSuggestion: (suggestion: SearchSuggestion) => void;
+  /** Without those of `getHuts`. */
   getTours: () => SavedTour[];
+  getHuts: () => ListedHut[];
   getFavorites: () => FavoriteLocation[];
   /** Moves the map to the device position, or rejects with the reason. */
   onLocate: () => Promise<void>;
@@ -190,7 +192,7 @@ export class TopBar {
     }
 
     try {
-      const suggestions = await searchUnified(trimmed, callbacks.getTours());
+      const suggestions = await searchUnified(trimmed, callbacks.getTours(), callbacks.getHuts());
       if (id !== this.reqId) return;
       this.renderResults(suggestions, callbacks);
     } catch {
