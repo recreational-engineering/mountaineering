@@ -42,6 +42,8 @@ export interface TourListCallbacks {
   /** The id under which the hut now stands in the list, or null when it could not be added. */
   onAddSimilar: (hut: ShownSuggestion) => Promise<string | null>;
   onClose: () => void;
+  /** The hut that was shown over the map is closed. */
+  onLeaveHut: () => void;
 }
 
 const MAX_COMPARED = 3;
@@ -386,6 +388,8 @@ export class TourListPanel {
   private sheet: Sheet | null = null;
   /** The open sheet has an entry in the browser history, so that "back" closes it. */
   private hasHistoryEntry = false;
+  /** One hut over the map, without the list behind it. */
+  private isAlone = false;
   /** Delete was tapped once. */
   private isDeleting = false;
 
@@ -407,9 +411,29 @@ export class TourListPanel {
   render(view: TourListView): void {
     this.view = view;
     const isOpening = !this.root.isConnected;
+    this.isAlone = false;
+    this.page.hidden = false;
     if (isOpening) this.container.append(this.root);
     this.update();
     if (isOpening) this.scroller.scrollTop = this.scrollTop;
+  }
+
+  /** Shows one hut over the map, with the same view as from the list. Called again, it takes over what changed. */
+  renderHut(view: TourListView, id: string): void {
+    this.view = view;
+    if (this.isAlone) return this.update();
+    this.isAlone = true;
+    this.page.hidden = true;
+    this.container.append(this.root);
+    this.update();
+    this.openSheet({ kind: 'detail', id });
+  }
+
+  private leaveHut(): void {
+    if (!this.isAlone) return;
+    this.isAlone = false;
+    this.root.remove();
+    this.callbacks.onLeaveHut();
   }
 
   /** Shows one tour of the list. */
@@ -421,11 +445,12 @@ export class TourListPanel {
 
   hide(): void {
     if (!this.root.isConnected) return;
-    this.scrollTop = this.scroller.scrollTop;
+    if (!this.isAlone) this.scrollTop = this.scroller.scrollTop;
     // The history entry stays: going back is not finished before the caller changes the address
     this.hasHistoryEntry = false;
     this.sheet = null;
     this.dialog.close();
+    this.leaveHut();
     this.root.remove();
   }
 
@@ -647,6 +672,7 @@ export class TourListPanel {
     if (!this.sheet) return;
     this.sheet = null;
     this.dialog.close();
+    this.leaveHut();
     if (!this.hasHistoryEntry) {
       then?.();
       return;

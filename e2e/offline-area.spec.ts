@@ -235,6 +235,8 @@ async function setOpacity(percent: number): Promise<void> {
 /** A slow computer draws the places some seconds after the map, and only then a tap can find them. */
 async function tapUntil(x: number, y: number, name: string): Promise<void> {
   await expect(async () => {
+    // A hut from the tap before covers the map
+    if (await page.locator('.tl-sheet').isVisible()) return;
     await page.mouse.click(x, y);
     await expect(page.locator('#point-inspector')).toContainText(name, { timeout: 1500 });
   }).toPass({ timeout: 30_000 });
@@ -302,7 +304,13 @@ test('changes hour and day, searches and shows tours without internet', async ()
   await page.locator('#tool-search-btn').click();
   await page.locator('#unified-search-input').fill('Zugspitze');
   await expect(page.locator('#unified-search-results')).toContainText('Zugspitze');
-  await page.locator('#unified-search-close').click();
+  await page.locator('#unified-search-input').fill('Becherhaus');
+  await expect(page.locator('.search-result-btn')).toHaveCount(1);
+  await page.locator('.search-result-btn').click();
+  await expect(page.locator('.tl-sheet .tl-hero')).toContainText('Becherhaus');
+  await page.screenshot({ path: test.info().outputPath('hut.png') });
+  await page.locator('.tl-sheet [data-act=plan]').click();
+  await expect(page.locator('#tour-panel [data-tour-id]')).toContainText('Becherhaus');
 
   await openTourList();
   await expect(page.locator('.tl-card').first()).toBeVisible();
@@ -561,6 +569,11 @@ test('shows a hut and the closed area around it without internet', async () => {
   const { width, height } = page.viewportSize()!;
   const card = page.locator('#point-inspector');
   await tapUntil(width / 2, height / 2, 'Testhütte');
+  // The same view as in the tour list, over the map
+  await expect(page.locator('.tl-sheet .tl-hero')).toContainText('Testhütte');
+  await expect(page.locator('.tl-page')).toBeHidden();
+  await page.locator('.tl-sheet [data-act=close]').click();
+  await expect(page.locator('.tl-sheet')).toHaveCount(0);
   await expect(page.locator('#pin-value-zones strong')).toHaveText('No access');
   await page.locator('#inspector-expand-btn').click();
   await expect(page.locator('#inspector-hut')).toContainText(/Jun-Oct.*8 beds/s);
