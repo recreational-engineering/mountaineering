@@ -4,6 +4,7 @@ import { createMemoryOfflineAdapter, setTestMemoryStore } from '../data/offline-
 import { FADE_MS, heightOfColor, observedField, pictureOf, SatelliteClouds, TopLayer } from '../data/satellite-clouds';
 import { setDeviceOnlineForTest } from '../platform/ios';
 import { sliderTimeToUtc } from '../data/sun';
+import { satelliteLabel, satelliteTrackCss } from '../ui/bottom-bar';
 
 const POINTS = FIELD_COLS * FIELD_ROWS;
 const DATE = '2027-01-02';
@@ -117,6 +118,28 @@ describe('SatelliteClouds', () => {
     expect(store.apply(cloudy, `${DATE}T16`)).toBe(cloudy);
     expect(store.apply(cloudy, '2027-01-03T12')).toBe(cloudy);
     expect(FADE_MS).toBe(3 * 3_600_000);
+  });
+
+  it('tells the time slider where the satellite ends and where its newest picture is', async () => {
+    const { store } = newClouds((time) => time.startsWith('2027-01-02T08'));
+    expect(store.dayOf(DATE)).toEqual({ weights: Array(24).fill(0), newestHour: null });
+    await store.load([DATE], 12);
+    const today = store.dayOf(DATE);
+    expect(today.newestHour).toBe(12.5);
+    // The picture of 9:00 is missing, so that hour is forecast
+    expect([8, 9, 10, 12].map((h) => today.weights[h])).toEqual([1, 0, 1, 1]);
+    expect(today.weights[13]).toBeCloseTo(2.5 / 3);
+    expect(today.weights[15]).toBeCloseTo(0.5 / 3);
+    expect(today.weights.slice(16)).toEqual(Array(8).fill(0));
+    expect(satelliteLabel(today)).toBe('Satellite 12:30');
+    expect(satelliteTrackCss(today)).toContain('0.83) 56.52%, rgba(var(--satellite-rgb), 0.5) 60.87%');
+
+    const tomorrow = store.dayOf('2027-01-03');
+    expect(tomorrow).toEqual({ weights: Array(24).fill(0), newestHour: null });
+    expect(satelliteLabel(tomorrow)).toBe('');
+    expect(satelliteLabel({ weights: Array(24).fill(1), newestHour: null })).toBe('Satellite');
+    // The slider ends at 23:00, a later picture stays on its edge
+    expect(satelliteTrackCss({ weights: Array(24).fill(1), newestHour: 23.75 })).toContain(' 100% 0 / 1px');
   });
 
   it('returns the same clouds until something new arrives, and asks for nothing twice', async () => {

@@ -4,7 +4,7 @@ import type { LayerId } from '../types';
 export const LAYER_INFO: Record<LayerId, string> = {
   sun: 'Sunlit ground and the shadows of the mountains at the selected minute, computed from the terrain for a clear sky.',
   cloud:
-    'Red ground has a cloud straight above it, green ground has none. The grey 3D shapes are clouds up to 4000 m. Past hours show the clouds that the Meteosat satellite saw, by EUMETSAT. Within 3 hours after its newest picture they turn into the forecast by MeteoSwiss, with cloud altitudes by DWD. Without pictures, every hour is forecast. How well the satellite finds clouds at night has not been checked.',
+    'Red ground has a cloud straight above it, green ground has none. The grey 3D shapes are clouds up to 4000 m. Past hours show the clouds that the Meteosat satellite saw, by EUMETSAT. Within 3 hours after its newest picture they turn into the forecast by MeteoSwiss, with cloud altitudes by DWD. The time slider is blue as far as the pictures reach and shows when the newest was taken. Without pictures, every hour is forecast. How well the satellite finds clouds at night has not been checked.',
   wind: 'Forecast wind by MeteoSwiss, adjusted to the terrain: stronger on ridges and windward slopes, weaker in the lee.',
   temp: 'Air temperature 2 m above the ground, adjusted to the altitude of every slope. Forecast by MeteoSwiss.',
   precip:
