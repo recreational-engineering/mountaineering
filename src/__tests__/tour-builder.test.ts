@@ -55,12 +55,13 @@ describe('Adding a tour without a GPX file', () => {
     expect(JSON.stringify(tour).length).toBeLessThan(45_000);
   });
 
-  it('takes a goal from a tap, and a start from the next one', async () => {
+  it('suggests routes to a tapped waypoint, takes another start from a tap, and goes back', async () => {
     const b = builder('winter');
-    b.start('goal');
+    b.start();
     // Lampsenspitze above Praxmar
     const [peak] = await searchGoals('Lampsenspitze', { lng: 11.1, lat: 47.1 });
     await b.tapMap(peak.lng, peak.lat);
+    await b.suggestRoutes();
     expect(b.goal?.name).toBe('Lampsenspitze');
     expect(b.options[0].plan.skiShare).toBeGreaterThan(0.5);
     const before = b.options.length;
@@ -69,6 +70,11 @@ describe('Adding a tour without a GPX file', () => {
     expect(b.options).toHaveLength(before + 1);
     expect(b.chosen).toBe(0);
     expect(b.options[0].plan.distanceM).toBeLessThan(b.options[1].plan.distanceM);
+
+    await b.editWaypoints();
+    expect(b.mode).toBe('tap');
+    expect(b.taps.map((p) => p.name)).toEqual(['Lampsenspitze']);
+    expect(b.options).toEqual([]);
   });
 
   it('leads over a start, waypoints and a goal, in any order', async () => {
@@ -77,7 +83,7 @@ describe('Adding a tour without a GPX file', () => {
     await b.setGoal(hut);
     const { line } = b.options[0].plan;
     const at = (share: number) => line[Math.floor((line.length - 1) * share)];
-    b.start('tap');
+    b.start();
     await b.addPoint({ lng: at(0)[0], lat: at(0)[1], name: 'My location' });
     await b.addPoint({ lng: hut.lng, lat: hut.lat, name: hut.name });
     await b.tapMap(at(0.4)[0], at(0.4)[1]);
@@ -97,7 +103,7 @@ describe('Adding a tour without a GPX file', () => {
     await b.setGoal(hut);
     const { line } = b.options[0].plan;
     const at = (share: number) => line[Math.floor((line.length - 1) * share)];
-    b.start('tap');
+    b.start();
     await Promise.all([0, 0.4, 0.8].map((s) => b.tapMap(at(s)[0], at(s)[1])));
     expect(b.taps).toHaveLength(3);
     const long = b.line.length;
