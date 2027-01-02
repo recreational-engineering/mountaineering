@@ -3,10 +3,15 @@ import { wayFacts } from '../tour/tour-code';
 import type { HutPhoto, PhotoPlace } from '../tour/hut-photos';
 import { formatDrive } from '../tour/drive-time';
 import {
+  NO_LIMITS,
   activeFilterCount,
   benefitScore,
+  effectiveDescending,
   effectiveSort,
+  startsDescending,
   visibleTours,
+  type LimitRange,
+  type TourLimits,
   type TourListItem,
   type TourListSort,
   type TourListState,
@@ -59,6 +64,10 @@ const FILTER_SVG = svg('<path d="M3 6h18M7 12h10M10 18h4"/>');
 const PREV_SVG = svg('<path d="m15 5-7 7 7 7"/>');
 const NEXT_SVG = svg('<path d="m9 5 7 7-7 7"/>');
 const COMPARE_SVG = svg('<path d="M12 3v18M4 7h5v10H4zM15 7h5v10h-5z"/>');
+const DOWN_SVG = svg('<path d="M12 5v14m6-6-6 6-6-6"/>');
+const UP_SVG = svg('<path d="M12 19V5m6 6-6-6-6 6"/>');
+const CHEVRON_SVG = svg('<path d="m6 9 6 6 6-6"/>');
+const CHECK_SVG = svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>');
 const LINK_SVG = svg('<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>');
 
 const CHIPS: Array<{ id: TourAttribute; label: string }> = [
@@ -76,14 +85,20 @@ const SORT_LABELS: Record<TourListSort, string> = {
   drive: 'Drive',
 };
 
-type LimitKey = 'maxClimbM' | 'maxDriveMin' | 'minBenefit';
+type LimitKey = keyof TourLimits;
 
-/** `off` is the end of the slider that switches the limit off. */
-const LIMITS: Array<{ key: LimitKey; label: string; min: number; max: number; step: number; off: number; text: (v: number) => string }> = [
-  { key: 'maxClimbM', label: 'Climb', min: 200, max: 2600, step: 100, off: 2600, text: (v) => `max ${v} m` },
-  { key: 'maxDriveMin', label: 'Drive', min: 60, max: 330, step: 30, off: 330, text: (v) => `max ${formatDrive(v)}` },
-  { key: 'minBenefit', label: 'Cost Benefit', min: 0, max: 20, step: 1, off: 0, text: (v) => `min ${v}` },
+/** A handle at its end of the slider leaves that end open. */
+const LIMITS: Array<{ key: LimitKey; label: string; min: number; max: number; step: number; text: (v: number) => string }> = [
+  { key: 'climb', label: 'Climb', min: 0, max: 2600, step: 100, text: (v) => `${v} m` },
+  { key: 'drive', label: 'Drive', min: 0, max: 330, step: 30, text: formatDrive },
+  { key: 'benefit', label: 'Cost Benefit', min: 0, max: 20, step: 1, text: String },
 ];
+
+function rangeText({ min, max }: LimitRange, text: (v: number) => string): string {
+  if (min !== null && max !== null) return `${text(min)} – ${text(max)}`;
+  if (min !== null) return `min ${text(min)}`;
+  return max !== null ? `max ${text(max)}` : 'Any';
+}
 
 interface Metric {
   label: string;
@@ -325,8 +340,19 @@ const pageMarkup = `
           <button type="button" class="tl-icon-btn tl-close-page" data-act="close-page" aria-label="Close tours" title="Close">${CLOSE_SVG}</button>
         </div>
         <div class="tl-row tl-row-controls">
-          <select class="tl-control tl-sort" aria-label="Sort by"></select>
-          <button type="button" class="tl-control tl-filter-btn" data-act="filter" aria-expanded="false" aria-controls="tour-list-filters">${FILTER_SVG}<span>Filter</span><b class="tl-count" hidden></b></button>
+          <div class="tl-sort">
+            <button type="button" class="tl-control tl-sort-btn" data-act="sort-menu" aria-expanded="false" aria-controls="tour-list-sort"></button>
+            <div class="tl-sort-menu" id="tour-list-sort" role="group" aria-label="Sort by" hidden>
+              ${(Object.keys(SORT_LABELS) as TourListSort[])
+                .map((key) => `<button type="button" class="tl-sort-option" data-sort="${key}">${SORT_LABELS[key]}${CHECK_SVG}</button>`)
+                .join('')}
+              <div class="tl-sort-dir" role="group" aria-label="Direction">
+                <button type="button" data-dir="asc">${UP_SVG}Ascending</button>
+                <button type="button" data-dir="desc">${DOWN_SVG}Descending</button>
+              </div>
+            </div>
+          </div>
+          <button type="button" class="tl-control tl-filter-btn" data-act="filter" aria-label="Filter" aria-expanded="false" aria-controls="tour-list-filters">${FILTER_SVG}<span>Filter</span><b class="tl-count" hidden></b></button>
           <button type="button" class="tl-switch" data-act="weather" role="switch"><span>Weather</span><i></i></button>
         </div>
         <div class="tl-day" role="group" aria-label="Day">
@@ -338,9 +364,14 @@ const pageMarkup = `
           ${LIMITS.map(
             ({ key, label, min, max, step }) => `
               <div class="tl-limit">
-                <label for="tour-list-${key}">${label}</label>
-                <div class="slider-hit in-panel"><input type="range" id="tour-list-${key}" data-limit="${key}" min="${min}" max="${max}" step="${step}" /></div>
-                <output for="tour-list-${key}"></output>
+                <span>${label}</span>
+                <output for="tour-list-${key}-min tour-list-${key}-max"></output>
+                <div class="slider-hit in-panel tl-range">${(['min', 'max'] as const)
+                  .map(
+                    (end) =>
+                      `<input type="range" id="tour-list-${key}-${end}" data-limit="${key}" data-end="${end}" aria-label="${label} ${end}" min="${min}" max="${max}" step="${step}" />`
+                  )
+                  .join('')}</div>
               </div>`
           ).join('')}
           <div class="tl-filter-foot"><span class="tl-shown" role="status"></span><button type="button" class="tl-text-btn" data-act="reset">Reset</button></div>
@@ -453,6 +484,7 @@ export class TourListPanel {
     // The history entry stays: going back is not finished before the caller changes the address
     this.hasHistoryEntry = false;
     this.sheet = null;
+    this.toggleSortMenu(false);
     this.dialog.close();
     this.leaveHut();
     this.root.remove();
@@ -495,15 +527,18 @@ export class TourListPanel {
     for (const chip of this.root.querySelectorAll<HTMLElement>('[data-chip]')) {
       chip.setAttribute('aria-pressed', String(state.attributes.has(chip.dataset.chip as TourAttribute)));
     }
-    const sort = this.find<HTMLSelectElement>('.tl-sort');
-    fill(
-      sort,
-      (Object.keys(SORT_LABELS) as TourListSort[])
-        .filter((key) => state.withWeather || key !== 'weather')
-        .map((key) => `<option value="${key}">${SORT_LABELS[key]}</option>`)
-        .join('')
-    );
-    sort.value = effectiveSort(state);
+    const sort = effectiveSort(state);
+    const isDescending = effectiveDescending(state);
+    const sortButton = this.find('.tl-sort-btn');
+    fill(sortButton, `${isDescending ? DOWN_SVG : UP_SVG}<span>${SORT_LABELS[sort]}</span>${CHEVRON_SVG}`);
+    sortButton.setAttribute('aria-label', `Sort by ${SORT_LABELS[sort]}, ${isDescending ? 'descending' : 'ascending'}`);
+    for (const option of this.root.querySelectorAll<HTMLElement>('[data-sort]')) {
+      option.hidden = option.dataset.sort === 'weather' && !state.withWeather;
+      option.setAttribute('aria-pressed', String(option.dataset.sort === sort));
+    }
+    for (const option of this.root.querySelectorAll<HTMLElement>('[data-dir]')) {
+      option.setAttribute('aria-pressed', String((option.dataset.dir === 'desc') === isDescending));
+    }
 
     this.find('[data-act="weather"]').setAttribute('aria-checked', String(state.withWeather));
     const day = this.find('.tl-day');
@@ -517,13 +552,17 @@ export class TourListPanel {
     const badge = this.find('.tl-count');
     badge.hidden = count === 0;
     badge.textContent = String(count);
-    for (const { key, off, text } of LIMITS) {
-      const input = this.find<HTMLInputElement>(`[data-limit="${key}"]`);
-      const value = state[key] ?? off;
-      if (Number(input.value) !== value) input.value = String(value);
-      const label = state[key] === null ? 'Any' : text(value);
-      input.setAttribute('aria-valuetext', label);
-      input.closest('.tl-limit')!.querySelector('output')!.textContent = label;
+    for (const { key, min, max, text } of LIMITS) {
+      const range = state.limits[key];
+      const [low, high] = this.limitInputs(key);
+      low.value = String(range.min ?? min);
+      high.value = String(range.max ?? max);
+      low.setAttribute('aria-valuetext', range.min === null ? 'Any' : text(range.min));
+      high.setAttribute('aria-valuetext', range.max === null ? 'Any' : text(range.max));
+      const share = (input: HTMLInputElement) => String((Number(input.value) - min) / (max - min));
+      low.parentElement!.style.setProperty('--from', share(low));
+      low.parentElement!.style.setProperty('--to', share(high));
+      low.closest('.tl-limit')!.querySelector('output')!.textContent = rangeText(range, text);
     }
     this.find('.tl-shown').textContent = `${shownCount} of ${items.length}`;
     this.find<HTMLButtonElement>('[data-act="reset"]').disabled = count === 0;
@@ -698,8 +737,18 @@ export class TourListPanel {
     history.back();
   }
 
-  private resetLimits(): Partial<TourListState> {
-    return { maxClimbM: null, maxDriveMin: null, minBenefit: null };
+  private limitInputs(key: LimitKey): [HTMLInputElement, HTMLInputElement] {
+    return [this.find(`[data-limit="${key}"][data-end="min"]`), this.find(`[data-limit="${key}"][data-end="max"]`)];
+  }
+
+  private changeSort(change: Pick<TourListState, 'sort' | 'isDescending'>): void {
+    this.changeState(change);
+    this.scroller.scrollTop = 0;
+  }
+
+  private toggleSortMenu(isOpen = this.find('.tl-sort-menu').hidden): void {
+    this.find('.tl-sort-menu').hidden = !isOpen;
+    this.find('.tl-sort-btn').setAttribute('aria-expanded', String(isOpen));
   }
 
   private toggleFilters(isOpen = this.find('.tl-filters').hidden): void {
@@ -717,6 +766,8 @@ export class TourListPanel {
         return this.callbacks.onAdd();
       case 'close-page':
         return this.callbacks.onClose();
+      case 'sort-menu':
+        return this.toggleSortMenu();
       case 'filter':
         return this.toggleFilters();
       case 'weather':
@@ -726,9 +777,9 @@ export class TourListPanel {
       case 'next-day':
         return this.callbacks.onChangeDay(1);
       case 'reset':
-        return this.changeState(this.resetLimits());
+        return this.changeState({ limits: NO_LIMITS });
       case 'reset-all':
-        return this.changeState({ ...this.resetLimits(), attributes: new Set() });
+        return this.changeState({ limits: NO_LIMITS, attributes: new Set() });
       case 'compare':
         return this.openSheet({ kind: 'compare', ids: [...this.picked] });
       case 'close':
@@ -782,6 +833,18 @@ export class TourListPanel {
     this.root.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
       if (target === this.dialog) return this.closeSheet();
+      if (!this.find('.tl-sort-menu').hidden && !target.closest('.tl-sort')) {
+        this.toggleSortMenu(false);
+        // A tap on the list only closes the menu
+        if (this.scroller.contains(target)) return;
+      }
+      const option = target.closest<HTMLElement>('[data-sort], [data-dir]');
+      if (option && this.view) {
+        const sort = option.dataset.sort as TourListSort | undefined;
+        if (!sort) return this.changeSort({ sort: effectiveSort(this.view.state), isDescending: option.dataset.dir === 'desc' });
+        if (sort !== effectiveSort(this.view.state)) this.changeSort({ sort, isDescending: startsDescending(sort) });
+        return;
+      }
       const button = target.closest<HTMLElement>('[data-act]');
       if (button) return this.act(button.dataset.act!, button);
       const chip = target.closest<HTMLElement>('[data-chip]');
@@ -795,17 +858,22 @@ export class TourListPanel {
       if (body) this.act('open', body);
     });
 
-    const sort = this.find<HTMLSelectElement>('.tl-sort');
-    sort.addEventListener('change', () => {
-      this.changeState({ sort: sort.value as TourListSort });
-      this.scroller.scrollTop = 0;
-    });
-    for (const { key, off } of LIMITS) {
-      const input = this.find<HTMLInputElement>(`[data-limit="${key}"]`);
-      attachTouchSlider(input.parentElement!, input, { scrolls: true });
-      input.addEventListener('input', () => {
-        const value = Number(input.value);
-        this.changeState({ [key]: value === off ? null : value });
+    for (const { key, min, max, step } of LIMITS) {
+      const [low, high] = this.limitInputs(key);
+      attachTouchSlider(low.parentElement!, [low, high], { scrolls: true });
+      const change = (range: Partial<LimitRange>) => {
+        if (!this.view) return;
+        const { limits } = this.view.state;
+        this.changeState({ limits: { ...limits, [key]: { ...limits[key], ...range } } });
+      };
+      // The handles stay a step apart
+      low.addEventListener('input', () => {
+        const value = Math.min(Number(low.value), Number(high.value) - step);
+        change({ min: value <= min ? null : value });
+      });
+      high.addEventListener('input', () => {
+        const value = Math.max(Number(high.value), Number(low.value) + step);
+        change({ max: value >= max ? null : value });
       });
     }
 
@@ -834,7 +902,10 @@ export class TourListPanel {
       // Not while something else, such as the search, has the focus
       const { activeElement } = document;
       if (activeElement && activeElement !== document.body && !this.page.contains(activeElement)) return;
-      if (this.find('.tl-filters').hidden) this.callbacks.onClose();
+      if (!this.find('.tl-sort-menu').hidden) {
+        this.toggleSortMenu(false);
+        this.find('.tl-sort-btn').focus();
+      } else if (this.find('.tl-filters').hidden) this.callbacks.onClose();
       else {
         this.toggleFilters(false);
         this.find('.tl-filter-btn').focus();

@@ -249,6 +249,35 @@ async function toggle(id: string): Promise<void> {
   await page.locator('#layer-card-close').click();
 }
 
+test('keeps the legend behind open panels', async () => {
+  await open(12, 'temp');
+  /** Points of the panel where the legend is drawn on top of it. */
+  const blocked = (panel: string) =>
+    page.locator(panel).evaluate((el) => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      let count = 0;
+      for (let x = 5; x < width; x += 10) {
+        for (let y = 5; y < height; y += 10) {
+          if (document.elementFromPoint(left + x, top + y)?.closest('#legend-bar-mount')) count++;
+        }
+      }
+      return count;
+    });
+  const reachesBottom = async (panel: string) => {
+    const box = (await page.locator(panel).boundingBox())!;
+    const bar = (await page.locator('#bottom-bar-mount').boundingBox())!;
+    expect(box.y + box.height).toBeCloseTo(bar.y, 0);
+  };
+  await page.locator('#layer-card-toggle').click();
+  await reachesBottom('#layer-card-expanded');
+  expect(await blocked('#layer-card-expanded')).toBe(0);
+  await page.locator('#layer-card-close').click();
+  await page.locator('#tool-settings-btn').click();
+  await reachesBottom('#settings-panel');
+  expect(await blocked('#settings-panel')).toBe(0);
+  await page.locator('#settings-close-btn').click();
+});
+
 test('shows one overlay at a time without internet', async () => {
   await open(12, 'temp,slope&base=satellite');
   const on = () =>
@@ -259,6 +288,8 @@ test('shows one overlay at a time without internet', async () => {
 
   // What the layer shows and the state of its data are on a card of its own
   await page.locator('#layer-card-toggle').click();
+  const terrain = page.locator('#layer-card-expanded .panel-section', { hasText: 'Terrain' });
+  await expect(terrain.locator('.layer-item-label')).toHaveText(['Restricted', 'Slope Angle', 'Shadow']);
   const bar = page.locator('.maplibregl-ctrl-scale');
   await expect(bar).toBeHidden();
   await page.locator('#scale-toggle').setChecked(true);
@@ -438,9 +469,42 @@ test('lists the huts, filters and compares them, and plans one without internet'
   await expect(cards.first()).toContainText('Seethalerhütte');
   await expect(cards.first()).toContainText('31.3');
 
+  // The worst hut first, then the shortest climb, which starts with the lowest value by itself
+  await page.locator('[data-act=sort-menu]').click();
+  await page.locator('[data-dir=asc]').click();
+  await expect(cards.first()).not.toContainText('Seethalerhütte');
+  await page.locator('[data-sort=climb]').click();
+  const climbs = async () =>
+    (await cards.locator('.tl-mini', { hasText: 'Climb' }).locator('b').allTextContents()).filter((t) => t !== '–').map(parseFloat);
+  const rising = await climbs();
+  expect(rising).toEqual([...rising].sort((a, b) => a - b));
+  await page.locator('[data-dir=desc]').click();
+  expect((await climbs())[0]).toBe(rising.at(-1));
+  await page.screenshot({ path: test.info().outputPath('sort.png') });
+
+  // From 1000 to 1500 m
+  await page.locator('[data-act=filter]').click();
+  await expect(page.locator('.tl-sort-menu')).toBeHidden();
+  for (const [end, value] of [['min', '1000'], ['max', '1500']]) {
+    await page.locator(`[data-limit=climb][data-end=${end}]`).evaluate((el: HTMLInputElement, v) => {
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
+  }
+  await expect(page.locator('.tl-limit').first()).toContainText('1000 m – 1500 m');
+  const within = await climbs();
+  expect(within.length).toBeGreaterThan(0);
+  expect(within.every((climb) => climb >= 1000 && climb <= 1500)).toBe(true);
+  await page.locator('[data-act=reset]').click();
+  await page.locator('[data-act=filter]').click();
+  await page.locator('[data-act=sort-menu]').click();
+  await page.locator('[data-sort=benefit]').click();
+  await page.keyboard.press('Escape');
+  await expect(cards.first()).toContainText('Seethalerhütte');
+
   await page.screenshot({ path: test.info().outputPath('list.png') });
   await page.locator('[data-act=filter]').click();
-  await page.locator('[data-limit=minBenefit]').evaluate((el: HTMLInputElement) => {
+  await page.locator('[data-limit=benefit][data-end=min]').evaluate((el: HTMLInputElement) => {
     el.value = '5';
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));

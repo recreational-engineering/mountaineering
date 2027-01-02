@@ -78,7 +78,7 @@
   left: var(--dock-l);
   right: var(--dock-r);
   bottom: 0;
-  z-index: var(--z-overlay);
+  z-index: calc(var(--z-overlay) - 1);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -182,7 +182,7 @@
   text-shadow: 0 0 3px #000, 0 0 3px #000;
 }
 
-/* Phones and portrait tablets: the panel becomes a sheet stacked on the legend */
+/* Phones and portrait tablets: the panel becomes a sheet at the bottom */
 @media (max-width: 820px) and (orientation: portrait), (max-width: 560px) {
   :root {
     --top-h: 44px;
@@ -249,11 +249,10 @@
     display: none;
   }
 
-  /* The open menu ends above the legend, so switching the legend on shows it at once */
-  .map-stage:has(.layer-card-expanded) .layer-card-mount {
-    position: relative;
-    flex: 1;
-    min-height: 0;
+  /* An open panel covers the legend. The small card of a pin stays above it */
+  .map-stage:has(.drawer-panel) .legend-bar-mount {
+    position: absolute;
+    bottom: 0;
   }
 
   /* Beside the zoom buttons, above whatever is at the bottom. It takes no room of its own */

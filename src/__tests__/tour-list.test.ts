@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { costBenefit, type HutFacts } from '../tour/catalog';
 import {
   DEFAULT_TOUR_LIST_STATE,
+  NO_LIMITS,
   activeFilterCount,
   effectiveSort,
+  startsDescending,
   visibleTours,
   type TourListItem,
   type TourListState,
@@ -45,34 +47,38 @@ describe('filtering the tour list', () => {
 
   it('keeps the limits, including their own value, and leaves out what is not known', () => {
     const tours = [item('a', { climbM: 900, driveMinutes: 60 }), item('b', { climbM: 901, driveMinutes: 61 }), item('c', { climbM: null, driveMinutes: null })];
-    expect(ids(tours, { maxClimbM: 900 })).toEqual(['a']);
-    expect(ids(tours, { maxDriveMin: 60 })).toEqual(['a']);
+    expect(ids(tours, { limits: { ...NO_LIMITS, climb: { min: null, max: 900 } } })).toEqual(['a']);
+    expect(ids(tours, { limits: { ...NO_LIMITS, drive: { min: null, max: 60 } } })).toEqual(['a']);
+    expect(ids(tours, { limits: { ...NO_LIMITS, climb: { min: 901, max: null } } })).toEqual(['b']);
+    expect(ids(tours, { limits: { ...NO_LIMITS, climb: { min: 900, max: 901 } } })).toEqual(['a', 'b']);
+    expect(ids(tours, { limits: { ...NO_LIMITS, climb: { min: 0, max: null } } })).toEqual(['a', 'b']);
   });
 
   it('filters by Cost Benefit', () => {
     const tours = [item('good', {}, { climbM: 200 }), item('bad', {}, { climbM: 2000 }), item('unknown', {}, { food: null }), item('tour')];
     const good = costBenefit({ ...HUT, climbM: 200 })!.score;
-    expect(ids(tours, { minBenefit: good })).toEqual(['good']);
+    expect(ids(tours, { limits: { ...NO_LIMITS, benefit: { min: good, max: null } } })).toEqual(['good']);
     expect(ids(tours)).toHaveLength(4);
   });
 
   it('counts the active limits', () => {
     expect(activeFilterCount(state({ attributes: new Set(['hut']) }))).toBe(0);
-    expect(activeFilterCount(state({ maxClimbM: 900, minBenefit: 5 }))).toBe(2);
+    expect(activeFilterCount(state({ limits: { ...NO_LIMITS, climb: { min: 500, max: 900 }, benefit: { min: 5, max: null } } }))).toBe(2);
   });
 });
 
 describe('sorting the tour list', () => {
-  it('puts the best first and missing values last, for every order', () => {
+  it('puts the best first by itself, turns around on request, and keeps missing values last', () => {
     const items = [
       item('none', { weather: null, climbM: null, driveMinutes: null }, { pano: null }),
       item('low', { weather: 0, climbM: 200, driveMinutes: 30 }, { pano: 1 }),
       item('high', { weather: 90, climbM: 1500, driveMinutes: 200 }, { pano: 3 }),
     ];
-    expect(ids(items, { sort: 'weather' })).toEqual(['high', 'low', 'none']);
-    expect(ids(items, { sort: 'benefit' })).toEqual(['high', 'low', 'none']);
-    expect(ids(items, { sort: 'climb' })).toEqual(['low', 'high', 'none']);
-    expect(ids(items, { sort: 'drive' })).toEqual(['low', 'high', 'none']);
+    for (const sort of ['weather', 'benefit', 'climb', 'drive'] as const) {
+      expect(startsDescending(sort)).toBe(sort === 'weather' || sort === 'benefit');
+      expect(ids(items, { sort, isDescending: true })).toEqual(['high', 'low', 'none']);
+      expect(ids(items, { sort, isDescending: false })).toEqual(['low', 'high', 'none']);
+    }
   });
 
   it('sorts equal and unknown values by name and leaves the given list alone', () => {
@@ -85,6 +91,7 @@ describe('sorting the tour list', () => {
     const items = [item('sunny', { weather: 90 }, { pano: 1 }), item('worth it', { weather: 10 }, { pano: 3 })];
     expect(ids(items)).toEqual(['sunny', 'worth it']);
     expect(ids(items, { withWeather: false })).toEqual(['worth it', 'sunny']);
+    expect(ids(items, { withWeather: false, isDescending: false })).toEqual(['worth it', 'sunny']);
     expect(effectiveSort(state({ withWeather: false }))).toBe('benefit');
     expect(effectiveSort(state({ withWeather: false, sort: 'climb' }))).toBe('climb');
   });

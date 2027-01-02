@@ -49,6 +49,45 @@ function setup(options: { scrolls?: boolean; step?: string; thumb?: number } = {
   return { input, log, send };
 }
 
+/** A range 200 px wide from x = 100, without a handle width, so that x - 100 is twice the value. */
+function setupRange(from: string, to: string) {
+  vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '0px' }));
+  const inputs = [from, to].map((value) =>
+    Object.assign(new EventTarget(), {
+      value,
+      min: '0',
+      max: '100',
+      step: '1',
+      disabled: false,
+      focus: () => {},
+      getBoundingClientRect: () => ({ left: 100, width: 200 }),
+    })
+  );
+  const hitArea = Object.assign(new EventTarget(), { setPointerCapture: () => {} });
+  attachTouchSlider(hitArea as unknown as HTMLElement, inputs as unknown as [HTMLInputElement, HTMLInputElement], { scrolls: true });
+  return (startX: number, endX: number) => {
+    for (const [type, clientX] of [['pointerdown', startX], ['pointermove', endX], ['pointerup', endX]] as const) {
+      hitArea.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { clientX, pointerId: 1, pointerType: 'touch', button: 0 }));
+    }
+    return inputs.map((input) => input.value);
+  };
+}
+
+describe('dragging a range with two handles', () => {
+  it('moves the nearer handle and leaves the other one', () => {
+    const drag = setupRange('20', '80');
+    expect(drag(140, 160)).toEqual(['30', '80']);
+    expect(drag(260, 240)).toEqual(['30', '70']);
+    expect(drag(120, 120)).toEqual(['10', '70']);
+  });
+
+  it('opens handles that lie under one finger in the direction of the drag', () => {
+    expect(setupRange('50', '51')(203, 183)).toEqual(['40', '51']);
+    expect(setupRange('50', '51')(199, 219)).toEqual(['50', '61']);
+    expect(setupRange('99', '100')(300, 260)).toEqual(['79', '100']);
+  });
+});
+
 describe('dragging a slider with a finger', () => {
   it('places the handle and the value consistently', () => {
     const scale: SliderScale = { left: 100, width: 214, thumbWidth: 14, min: 0, max: 23, step: null };
@@ -222,12 +261,11 @@ describe('layer card', () => {
       onChangeBasemap: vi.fn(),
       onToggleLayer,
       onChangeOpacity,
-      onToggleSnowlineMask: vi.fn(),
       onToggleScale: vi.fn(),
       onToggleLocation: vi.fn(),
       onResetNorth: vi.fn(),
     });
-    card.sync('winter', 'topo', layers, true);
+    card.sync('winter', 'topo', layers);
     container.querySelector('#layer-card-toggle').dispatchEvent(new Event('click'));
     expect(builds).toBe(2);
 
@@ -237,7 +275,7 @@ describe('layer card', () => {
     slider.dispatchEvent(new Event('input'));
     expect(onChangeOpacity).toHaveBeenCalledWith(0.8);
     layers.temp.status = 'live';
-    card.sync('winter', 'satellite', layers, true);
+    card.sync('winter', 'satellite', layers);
     expect(builds).toBe(2);
     expect(container.querySelector('#layer-opacity')).toBe(slider);
     expect(slider.value).toBe('80');
@@ -260,12 +298,15 @@ describe('layer card', () => {
     expect(builds).toBe(2);
 
     card.setNewSnow(false);
-    card.sync('winter', 'satellite', layers, true);
+    card.sync('winter', 'satellite', layers);
     expect(markup).not.toContain('new-snow');
     expect(markup.match(/id="layer-item-[a-z0-9-]+/g)!.map((m) => m.slice(15))).toEqual([
-      'cloud', 'wind', 'temp', 'precip', 'sun',
-      'avalanche-detail', 'avalanche-official', 'slope', 'snow-height', 'snow-quality', 'satellite-snow',
-      'zones',
+      'cloud', 'wind', 'temp', 'precip',
+      'avalanche-detail', 'avalanche-official', 'snow-height', 'snow-quality', 'satellite-snow',
+      'zones', 'slope', 'sun',
     ]);
+    card.sync('summer', 'satellite', layers);
+    expect(markup).toContain('>Terrain<');
+    expect(markup).not.toContain('layer-item-slope');
   });
 });
