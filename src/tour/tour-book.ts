@@ -1,3 +1,4 @@
+import { startsDescending, type TourListState } from './tour-list';
 import type { SavedTour, TourWaypoint } from '../types';
 import type { CatalogFile, CatalogTour } from './catalog';
 import { computeTourStats, isOutAndBack } from './planner';
@@ -163,14 +164,17 @@ export class TourBook {
 
 const STATE_KEY = 'mt_tour_list_v1';
 
-export function loadListState<T extends object>(fallback: T): T {
+export function loadListState(fallback: TourListState): TourListState {
   try {
-    const raw = JSON.parse(localStorage.getItem(STATE_KEY) ?? 'null') as { withWeather?: unknown; sort?: unknown } | null;
-    const isSort = ['weather', 'benefit', 'climb', 'drive'].includes(String(raw?.sort));
+    const raw = JSON.parse(localStorage.getItem(STATE_KEY) ?? 'null') as { withWeather?: unknown; sort?: unknown; isDescending?: unknown } | null;
+    const sort = (['weather', 'benefit', 'climb', 'drive'] as const).find((s) => s === raw?.sort);
     return {
       ...fallback,
       ...(typeof raw?.withWeather === 'boolean' && { withWeather: raw.withWeather }),
-      ...(isSort && { sort: raw!.sort }),
+      ...(sort && {
+        sort,
+        isDescending: typeof raw?.isDescending === 'boolean' ? raw.isDescending : startsDescending(sort),
+      }),
     };
   } catch {
     return fallback;
@@ -178,9 +182,9 @@ export function loadListState<T extends object>(fallback: T): T {
 }
 
 /** Filters start open each time, so that no tour is missing without a visible reason. */
-export function saveListState({ withWeather, sort }: { withWeather: boolean; sort: string }): void {
+export function saveListState({ withWeather, sort, isDescending }: TourListState): void {
   try {
-    localStorage.setItem(STATE_KEY, JSON.stringify({ withWeather, sort }));
+    localStorage.setItem(STATE_KEY, JSON.stringify({ withWeather, sort, isDescending }));
   } catch {
     // Private windows can refuse to store
   }
