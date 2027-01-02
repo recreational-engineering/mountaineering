@@ -33,6 +33,8 @@ let context: BrowserContext;
 let profile: string;
 let internet: FakeInternet;
 let page: Page;
+/** When the download started. */
+let downloadedAt: Date;
 const errors: string[] = [];
 
 const view = (zoom: number, extra = '') =>
@@ -93,6 +95,7 @@ test.afterAll(async () => {
 });
 
 test('downloads the area, and shows how far it is', async () => {
+  downloadedAt = new Date();
   await open(13.2);
   await page.locator('#tool-settings-btn').click();
   const button = page.locator('#settings-cache-view-btn');
@@ -556,6 +559,10 @@ test('says so when a download is not possible, and stays usable', async () => {
 });
 
 test('names the day of the saved avalanche bulletin on the day after the download', async () => {
-  await context.clock.install({ time: Date.now() + 86_400_000 });
+  // Counted from the download, because midnight may have passed since then. The app does not offer older days.
+  const nextDay = new Date(downloadedAt);
+  nextDay.setDate(nextDay.getDate() + 1);
+  nextDay.setHours(12, 0, 0, 0);
+  await context.clock.install({ time: nextDay });
   await checkBulletinDay();
 });
