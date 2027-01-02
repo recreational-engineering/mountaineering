@@ -341,6 +341,43 @@ test('changes hour and day, searches and shows tours without internet', async ()
   await expect(page.locator('#tour-open-list-btn')).toBeVisible();
 });
 
+test('hides the time for overlays without one and brings it back for a forecast, a point and a tour', async () => {
+  await open(12, 'satellite-snow');
+  const time = page.locator('#time-hour-slider');
+  await expect(page.locator('#legend-satellite-snow')).toContainText('Newest image Mon 28 Dec');
+  await expect(time).toBeHidden();
+  await page.screenshot({ path: test.info().outputPath('satellite-snow.png') });
+  await page.locator('#tool-settings-btn').click();
+  await expect(page.locator('#settings-panel')).toBeVisible();
+  await expect(time).toBeHidden();
+  await page.locator('#settings-close-btn').click();
+  await page.locator('#tool-tour-btn').click();
+  await expect(time).toBeVisible();
+  await page.locator('#tour-panel-close').click();
+  await expect(time).toBeHidden();
+  const { width, height } = page.viewportSize()!;
+  await page.mouse.click(width / 2, height * 0.6);
+  await page.locator('#inspector-expand-btn').click();
+  await expect(time).toBeVisible();
+  await page.locator('#inspector-close-btn').click();
+  await expect(time).toBeHidden();
+  const canvas = page.locator('#map canvas');
+  const withoutTime = await canvas.boundingBox();
+  await toggle('temp');
+  await expect(time).toBeVisible();
+  for (const id of ['slope', 'zones']) {
+    await toggle(id);
+    await expect(time).toBeHidden();
+    // The map must not move when the bar comes or goes
+    expect(await canvas.boundingBox()).toEqual(withoutTime);
+    await page.screenshot({ path: test.info().outputPath(`${id}.png`) });
+  }
+  await expect(page.locator('#legend-zones')).toContainText(/Rules on \w+ \d+ \w+/);
+  await toggle('zones');
+  await expect(time).toBeVisible();
+  expect(await canvas.boundingBox()).toEqual(withoutTime);
+});
+
 /** The list has no button of its own in the top bar. */
 async function openTourList() {
   await page.locator('#tool-tour-btn').click();
